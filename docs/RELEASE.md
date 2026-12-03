@@ -12,13 +12,13 @@
    `FiyeroT <me@fiyero.xyz>` (`git config user.name FiyeroT; git config user.email me@fiyero.xyz`):
    она попадает в `From:` патчей и в коммиты.
    ```sh
-   git checkout -b pe-1.14 v1.14.6
+   git checkout -b pe-1.14 v1.14.7
    git am -3 /path/podkop-engine/patches/v1.14/*.patch     # конфликты — поправить, git am --continue
-   git format-patch v1.14.6 -o /path/podkop-engine/patches/v1.14/   # заменить старые файлы
+   git format-patch v1.14.7 -o /path/podkop-engine/patches/v1.14/   # заменить старые файлы
    ```
    Форк — это тег плюс патчи и ничего больше: ветка `podkop-engine-<ветка>` в podkop-net/sing-box
    продвигается только коммитами, которые становятся патчами этого репозитория. На 1.12 и 1.13
-   новые коммиты форка — новые файлы в конце серии (`git format-patch v1.14.6..<коммит>`); старые
+   новые коммиты форка — новые файлы в конце серии (`git format-patch v1.14.7..<коммит>`); старые
    файлы при этом меняются только в счётчике `[PATCH n/N]`.
    На 1.14 (с r25) серия — один патч на функцию, по слоям (`00xx`–`06xx`, см. [PATCHES.md](PATCHES.md)):
    исправление функции вливается в её патч (`git commit --fixup` и `git rebase --autosquash`),
@@ -42,9 +42,9 @@
    [FiyeroT/sing-vmess](https://github.com/FiyeroT/sing-vmess),
    [podkop-net/quic-go](https://github.com/podkop-net/quic-go) и
    [podkop-net/sing-quic](https://github.com/podkop-net/sing-quic): директивы `replace` в `go.mod`,
-   патчи `go.mod: …`. Исправление в библиотеке — это коммит в ветке форка (все три: `pdk-1.14.6`, с r30),
-   новый тег (sing-vmess: `v0.2.9-pdk.N`, quic-go: `v0.61.0-sing-box-mod.15-pdk.N`, sing-quic:
-   `v0.7.2-pdk.N` — upstream 6fa4bb84d0bd, которую берёт sing-box 1.14.6) и новые строки
+   патчи `go.mod: …`. Исправление в библиотеке — это коммит в ветке форка (все три: `pdk-1.14.7`, с r31),
+   новый тег (sing-vmess: `v0.2.9-pdk.N`, quic-go: `v0.61.0-sing-box-mod.16-pdk.N`, sing-quic:
+   `v0.7.2-pdk.N` — upstream ffca1ff8aeb0, которую берёт sing-box 1.14.7) и новые строки
    `go.mod` и `go.sum` в sing-box. Тег должен быть опубликован до сборки: SDK берёт модули через
    прокси Go. `replace` из go.mod зависимости не действует в модуле, который её требует:
    podkop-experimental повторяет их в своём go.mod, `sdk/check-engine.sh` там это сверяет.

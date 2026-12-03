@@ -1,13 +1,13 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.6` plus the 71 patches of `patches/v1.14`: the branch
-`podkop-engine-1.14` of podkop-net/sing-box at `d9a9a9a216d731cf4fb0e267bee0b098a232ad1e`
-(`SB_1_14_FORK_COMMIT` in `versions.env`, release r30), the commit podkop-experimental pins in its
+nothing else. The 1.14 line is `v1.14.7` plus the 72 patches of `patches/v1.14`: the branch
+`podkop-engine-1.14` of podkop-net/sing-box at `b9cfee67d4f05eae7a5b983a5f1559b7796f1586`
+(`SB_1_14_FORK_COMMIT` in `versions.env`, release r31), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
-`git checkout -b pe-1.14 v1.14.6 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
+`git checkout -b pe-1.14 v1.14.7 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
 package applies the same files with quilt. Each entry below says what a patch changes; the patch
 has the code, its header the reasons and the measurements. "since rN" is the podkop-engine release
 in which the feature first shipped, on any line (r22 and r23 were never released; their changes
@@ -24,7 +24,7 @@ layer × 100 + place in the layer.
 | 01 | 0101–0102 | upstream changes carried back to the tag (0102: sing-box 1.15's certificate pin, since r28) |
 | 02 | 0201–0215 | hooks: the few lines of upstream files that a module of layer 03 needs, one patch per module |
 | 03 | 0301–0317 | own modules: new files only |
-| 04 | 0401–0423 | behaviour changes in upstream files, with new files beside them |
+| 04 | 0401–0424 | behaviour changes in upstream files, with new files beside them |
 | 05 | 0501–0505 | added in r26: CPU and size (log lines, goroutine stacks, QUIC suites, CLI tools); upstream lines and new files in one patch |
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
@@ -49,7 +49,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.6 — 71 patches
+## 1.14.7 — 72 patches
 
 ### Layer 00: build
 
@@ -95,7 +95,8 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - **0202** `dns-nat` → 0302: `route/dns.go`; also the `dns.IsLoggedFailure` checks of 0304. [patch](../patches/v1.14/0202-route-hooks-in-upstream-files-the-DNS-of-a-NAT-sessi.patch)
 - **0203** `listener-udp` → 0303: `common/listener/listener.go`, `listener_udp.go`; the queue of 64
   becomes `udpOutputQueueSize` = 1024 here, the whole change. [patch](../patches/v1.14/0203-listener-hooks-in-upstream-files-an-output-queue-of-.patch)
-- **0204** `dns-log` → 0304: `dns/client.go`, `dns/router.go`; also the `ipv6IfNoIPv4` field of
+- **0204** `dns-log` → 0304: `dns/client.go`, `dns/router.go` (since r31 also the two lines sing-box
+  1.14.7 writes for a failed exchange of the rules mode); also the `ipv6IfNoIPv4` field of
   0310. [patch](../patches/v1.14/0204-dns-hooks-in-upstream-files-a-failed-exchange-logged.patch)
 - **0205** `box-memory` → 0305: `box.go`; also drops the `Close` from the error path of `Start`,
   which 0420 puts back. [patch](../patches/v1.14/0205-box-hooks-in-upstream-files-the-Go-memory-limit-foll.patch)
@@ -215,7 +216,7 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 
 #### 0313 route: a chain with a URL test is dialed through the URL test
 `route-chain` · since r18 · hooks: 0212 · [patch](../patches/v1.14/0313-route-a-chain-with-a-URL-test-is-dialed-through-the-.patch)
-- sing-box (still 1.14.6) dials the member a group selected, past the group; here a chain is dialed
+- sing-box (still 1.14.7) dials the member a group selected, past the group; here a chain is dialed
   through its first URL test group, which judges the dials of its members itself.
   This patch is the test; the change is in 0212.
 
@@ -510,6 +511,16 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - What was learned (`DownloadMemory`) lives with the box, or longer when the embedding program
   keeps it.
 
+#### 0424 socks, http: a proxy that accepts and answers nothing ends the dial after the TCP timeout
+`proxy-handshake-timeout` · since r31 · [patch](../patches/v1.14/0424-socks-http-a-proxy-that-accepts-and-answers-nothing-.patch)
+- sing-box 1.14.7 dropped the 15 s the SOCKS and HTTP clients gave the handshake with the proxy: it
+  waits as long as the caller's context, and the context of a routed connection has no end. Through
+  a proxy that accepts the connection and answers nothing a connection ended after 15.0 s with
+  1.14.6 and was still open after 60 s with 1.14.7.
+- The `socks` and `http` outbounds dial through `dialer.NewHandshakeTimeout`
+  (`common/dialer/handshake_timeout.go`): every dial of the client ends after `C.TCPTimeout` (15 s),
+  the connection to the proxy included. The connection a dial returns outlives the bound.
+
 ### Layer 05: CPU and size (r26)
 
 #### 0501 route, dns: the debug line of a matched rule built only when it is logged
@@ -675,6 +686,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `detector` | 0421 | per-server handshake outcomes for a block detector |
 | `http-client-fallback` | 0422 | fallback HTTP clients for rule-set downloads |
 | `http-client-downloader` | 0423 | download ways of an HTTP client (`outbounds`) |
+| `proxy-handshake-timeout` | 0424 | 15 s for the dial of a SOCKS or HTTP proxy |
 | `rule-match-log` | 0501 | matched-rule debug line built lazily |
 | `dns-question-line` | 0502 | DNS exchange debug line built lazily |
 | `slim-tools` | 0503 | no networkquality, STUN, schema in podkop-engine |

@@ -164,9 +164,9 @@ inbound connection`).
 
 ### The version
 
-The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.6-pdk-r30`); podkop-exp
+The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.7-pdk-r31`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.6-pdk-d9a9a9a216d7`) and reads both up to `-pdk-`.
+(`1.14.7-pdk-b9cfee67d4f0`) and reads both up to `-pdk-`.
 
 ## Clash API
 
