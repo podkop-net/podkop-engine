@@ -1,7 +1,7 @@
-From 8c48aca1d253df343badadda70d1af080dc677c0 Mon Sep 17 00:00:00 2001
+From a6b3eb0a72fd10d87314114a5bfca7a5be2b5f44 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 10/71] xhttp, hooks in upstream files: the client of Xray's
+Subject: [PATCH 10/72] xhttp, hooks in upstream files: the client of Xray's
  XHTTP transport
 
 The lines of upstream files that "xhttp: the client of Xray's XHTTP transport" needs; the feature
@@ -28,7 +28,7 @@ index c3089a6cf..1811df5f2 100644
 +	V2RayTransportTypeXHTTP       = "xhttp"
  )
 diff --git a/go.mod b/go.mod
-index ae49e0267..281190163 100644
+index ace08b290..e8e829d58 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -20,6 +20,7 @@ require (

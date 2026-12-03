@@ -1,7 +1,7 @@
-From d9a9a9a216d731cf4fb0e267bee0b098a232ad1e Mon Sep 17 00:00:00 2001
+From b9cfee67d4f05eae7a5b983a5f1559b7796f1586 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Tue, 24 Nov 2026 23:26:55 +0300
-Subject: [PATCH 71/71] box: a test of what a program that embeds this sing-box
+Subject: [PATCH 72/72] box: a test of what a program that embeds this sing-box
  relies on
 
 podkop-experimental builds this sing-box into its backend, and calls what the fork adds to

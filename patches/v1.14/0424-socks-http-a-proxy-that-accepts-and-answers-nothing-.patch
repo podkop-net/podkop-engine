@@ -1,0 +1,268 @@
+From d0fdd8c7bbe6f4ec1838bc274226fd880b900af5 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 3 Dec 2026 23:21:29 +0300
+Subject: [PATCH 60/72] socks, http: a proxy that accepts and answers nothing
+ ends the dial after the TCP timeout
+
+Up to sing-box 1.14.6 the SOCKS and HTTP clients of sing gave the handshake with the proxy
+C.TCPTimeout (15 s). 1.14.7 removed that timeout: the handshake waits as long as the caller's
+context, and the context of a routed connection has no end. Through a proxy that accepts the
+connection and answers nothing (a local SOCKS whose program hangs), a connection of the LAN ended
+after 15.0 s with 1.14.6 and was still open after 60 s with 1.14.7 (lab/r31/follow.py).
+
+The outbounds dial through dialer.NewHandshakeTimeout, which ends every dial of the client after
+C.TCPTimeout, the connection to the proxy included. The clients tie only the handshake to the
+context, so the connection they return outlives the bound.
+
+Pdk-Feature: proxy-handshake-timeout
+Pdk-Zone: protocols
+Pdk-Layer: 04
+---
+ common/dialer/handshake_timeout.go      |  44 +++++++++
+ common/dialer/handshake_timeout_test.go | 121 ++++++++++++++++++++++++
+ protocol/http/outbound.go               |   8 +-
+ protocol/socks/outbound.go              |   6 +-
+ 4 files changed, 174 insertions(+), 5 deletions(-)
+ create mode 100644 common/dialer/handshake_timeout.go
+ create mode 100644 common/dialer/handshake_timeout_test.go
+
+diff --git a/common/dialer/handshake_timeout.go b/common/dialer/handshake_timeout.go
+new file mode 100644
+index 000000000..7ad22a9dc
+--- /dev/null
++++ b/common/dialer/handshake_timeout.go
+@@ -0,0 +1,44 @@
++package dialer
++
++import (
++	"context"
++	"net"
++	"time"
++
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// handshakeTimeout bounds every dial of a proxy client (podkop-engine). Up to sing-box 1.14.6 the
++// SOCKS and HTTP clients of sing gave the handshake with the proxy C.TCPTimeout; since 1.14.7
++// they wait as long as the caller's context, and the context of a routed connection has no
++// end: through a proxy that accepts the connection and answers nothing, a connection stayed
++// open until its client gave up (lab/r31/follow.py: 15.0 s with 1.14.6, still open after 60 s
++// with 1.14.7). The bound covers the connection to the proxy too, which the old one did not.
++//
++// The clients tie only the handshake to the context: the connection they return outlives it.
++type handshakeTimeout struct {
++	N.Dialer
++	timeout time.Duration
++}
++
++// NewHandshakeTimeout is client with every dial ended after timeout.
++func NewHandshakeTimeout(client N.Dialer, timeout time.Duration) N.Dialer {
++	return &handshakeTimeout{client, timeout}
++}
++
++func (d *handshakeTimeout) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	ctx, cancel := context.WithTimeout(ctx, d.timeout)
++	defer cancel()
++	return d.Dialer.DialContext(ctx, network, destination)
++}
++
++func (d *handshakeTimeout) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	ctx, cancel := context.WithTimeout(ctx, d.timeout)
++	defer cancel()
++	return d.Dialer.ListenPacket(ctx, destination)
++}
++
++func (d *handshakeTimeout) Upstream() any {
++	return d.Dialer
++}
+diff --git a/common/dialer/handshake_timeout_test.go b/common/dialer/handshake_timeout_test.go
+new file mode 100644
+index 000000000..4c7eb1405
+--- /dev/null
++++ b/common/dialer/handshake_timeout_test.go
+@@ -0,0 +1,121 @@
++package dialer
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/protocol/socks"
++)
++
++// A SOCKS server that accepts and answers nothing: the dial ends at the bound, with the error
++// of the deadline, while the caller's context has no end.
++func TestHandshakeTimeoutSilentProxy(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	held := make(chan net.Conn, 4)
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			held <- conn
++		}
++	}()
++	defer func() {
++		for {
++			select {
++			case conn := <-held:
++				conn.Close()
++			default:
++				return
++			}
++		}
++	}()
++	client := socks.NewClient(N.SystemDialer, M.SocksaddrFromNet(listener.Addr()), socks.Version5, "", "")
++	bounded := NewHandshakeTimeout(client, 200*time.Millisecond)
++	start := time.Now()
++	conn, err := bounded.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddrHostPort("handshake.test", 80))
++	took := time.Since(start)
++	if err == nil {
++		conn.Close()
++		t.Fatal("a dial through a proxy that answers nothing succeeded")
++	}
++	if !errors.Is(err, context.DeadlineExceeded) {
++		t.Fatalf("the error is not the deadline's: %v", err)
++	}
++	if took < 150*time.Millisecond || took > 2*time.Second {
++		t.Fatalf("the dial ended after %v, the bound is 200 ms", took)
++	}
++}
++
++// A proxy that answers: the connection outlives the bound of its dial. The server of the test
++// speaks SOCKS5 without authentication, accepts any CONNECT, and writes "late" 400 ms after it.
++func TestHandshakeTimeoutKeepsConnection(t *testing.T) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	go func() {
++		conn, err := listener.Accept()
++		if err != nil {
++			return
++		}
++		defer conn.Close()
++		greeting := make([]byte, 2)
++		if _, err = io.ReadFull(conn, greeting); err != nil {
++			return
++		}
++		if _, err = io.ReadFull(conn, make([]byte, greeting[1])); err != nil {
++			return
++		}
++		conn.Write([]byte{5, 0})
++		request := make([]byte, 4)
++		if _, err = io.ReadFull(conn, request); err != nil {
++			return
++		}
++		var rest int
++		switch request[3] {
++		case 1:
++			rest = 4 + 2
++		case 4:
++			rest = 16 + 2
++		case 3:
++			length := make([]byte, 1)
++			if _, err = io.ReadFull(conn, length); err != nil {
++				return
++			}
++			rest = int(length[0]) + 2
++		}
++		if _, err = io.ReadFull(conn, make([]byte, rest)); err != nil {
++			return
++		}
++		conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
++		time.Sleep(400 * time.Millisecond)
++		conn.Write([]byte("late"))
++		time.Sleep(time.Second)
++	}()
++	client := socks.NewClient(N.SystemDialer, M.SocksaddrFromNet(listener.Addr()), socks.Version5, "", "")
++	bounded := NewHandshakeTimeout(client, 200*time.Millisecond)
++	conn, err := bounded.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddrHostPort("handshake.test", 80))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer conn.Close()
++	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
++	buffer := make([]byte, 4)
++	_, err = io.ReadFull(conn, buffer)
++	if err != nil || string(buffer) != "late" {
++		t.Fatalf("400 ms after a dial bounded at 200 ms the connection read %q, %v", buffer, err)
++	}
++}
+diff --git a/protocol/http/outbound.go b/protocol/http/outbound.go
+index c25b3d83c..767a7b1af 100644
+--- a/protocol/http/outbound.go
++++ b/protocol/http/outbound.go
+@@ -26,7 +26,7 @@ func RegisterOutbound(registry *outbound.Registry) {
+ type Outbound struct {
+ 	outbound.Adapter
+ 	logger logger.ContextLogger
+-	client *sHTTP.Client
++	client N.Dialer
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.HTTPOutboundOptions) (adapter.Outbound, error) {
+@@ -47,14 +47,16 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	return &Outbound{
+ 		Adapter: outbound.NewAdapterWithDialerOptions(C.TypeHTTP, tag, []string{N.NetworkTCP}, options.DialerOptions),
+ 		logger:  logger,
+-		client: sHTTP.NewClient(sHTTP.Options{
++		// a proxy that accepts and answers nothing ends the dial after C.TCPTimeout, as the
++		// client of sing did up to 1.14.6 (podkop-engine)
++		client: dialer.NewHandshakeTimeout(sHTTP.NewClient(sHTTP.Options{
+ 			Dialer:   detour,
+ 			Server:   options.ServerOptions.Build(),
+ 			Username: options.Username,
+ 			Password: options.Password,
+ 			Path:     options.Path,
+ 			Headers:  options.Headers.Build(),
+-		}),
++		}), C.TCPTimeout),
+ 	}, nil
+ }
+ 
+diff --git a/protocol/socks/outbound.go b/protocol/socks/outbound.go
+index 344c79888..b2e872290 100644
+--- a/protocol/socks/outbound.go
++++ b/protocol/socks/outbound.go
+@@ -30,7 +30,7 @@ type Outbound struct {
+ 	outbound.Adapter
+ 	dnsRouter adapter.DNSRouter
+ 	logger    logger.ContextLogger
+-	client    *socks.Client
++	client    N.Dialer
+ 	resolve   bool
+ 	uotClient *uot.Client
+ }
+@@ -50,11 +50,13 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	// a proxy that accepts and answers nothing ends the dial after C.TCPTimeout, as the client
++	// of sing did up to 1.14.6 (podkop-engine)
+ 	outbound := &Outbound{
+ 		Adapter:   outbound.NewAdapterWithDialerOptions(C.TypeSOCKS, tag, options.Network.Build(), options.DialerOptions),
+ 		dnsRouter: service.FromContext[adapter.DNSRouter](ctx),
+ 		logger:    logger,
+-		client:    socks.NewClient(outboundDialer, options.ServerOptions.Build(), version, options.Username, options.Password),
++		client:    dialer.NewHandshakeTimeout(socks.NewClient(outboundDialer, options.ServerOptions.Build(), version, options.Username, options.Password), C.TCPTimeout),
+ 		resolve:   version == socks.Version4,
+ 	}
+ 	uotOptions := common.PtrValueOrDefault(options.UDPOverTCP)
+-- 
+2.53.0
+

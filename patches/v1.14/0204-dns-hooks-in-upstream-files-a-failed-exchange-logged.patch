@@ -1,7 +1,7 @@
-From fc596e52864d8da728355885a5b612de7d8a31b5 Mon Sep 17 00:00:00 2001
+From c5727c2973aa875d6309d2613889b990cd0987df Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 08/71] dns, hooks in upstream files: a failed exchange logged
+Subject: [PATCH 08/72] dns, hooks in upstream files: a failed exchange logged
  once per server, with a count
 
 The lines of upstream files that "dns: a failed exchange logged once per server, with a count"
@@ -12,8 +12,8 @@ Pdk-Zone: core
 Pdk-Layer: 02
 ---
  dns/client.go |  2 ++
- dns/router.go | 10 ++++++----
- 2 files changed, 8 insertions(+), 4 deletions(-)
+ dns/router.go | 14 ++++++++------
+ 2 files changed, 10 insertions(+), 6 deletions(-)
 
 diff --git a/dns/client.go b/dns/client.go
 index c6930ac14..f51e989ba 100644
@@ -29,7 +29,7 @@ index c6930ac14..f51e989ba 100644
  
  type ClientOptions struct {
 diff --git a/dns/router.go b/dns/router.go
-index d45f23d2b..9ba7d1830 100644
+index 9834ad6c6..2593a6d4e 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -1253,10 +1253,12 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon
@@ -49,6 +49,24 @@ index d45f23d2b..9ba7d1830 100644
  			}
  		}
  		if responseCheck != nil && rejected {
+@@ -1282,7 +1284,7 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
+ 	} else if !exchangeCtx.legacyDNSMode {
+ 		exchangeResult := r.exchangeWithRules(ctx, exchangeCtx.rules, message, options, true)
+ 		response, transport, err = exchangeResult.response, exchangeResult.transport, exchangeResult.err
+-		if err != nil && exchangeResult.rejectAction == nil {
++		if err != nil && exchangeResult.rejectAction == nil && !IsLoggedFailure(err) {
+ 			r.logger.ErrorContext(ctx, E.Cause(err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
+ 		}
+ 	} else {
+@@ -1311,7 +1313,7 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
+ 		})
+ 	} else if !exchangeCtx.legacyDNSMode {
+ 		r.exchangeWithRulesAsync(ctx, exchangeCtx.rules, message, options, true, func(result exchangeWithRulesResult) {
+-			if result.err != nil && result.rejectAction == nil {
++			if result.err != nil && result.rejectAction == nil && !IsLoggedFailure(result.err) {
+ 				r.logger.ErrorContext(ctx, E.Cause(result.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
+ 			}
+ 			r.finishExchangeAsync(message, options, result.transport, result.response, result.err, callback)
 -- 
 2.53.0
 

@@ -1,7 +1,7 @@
-From 9a11007d0e751df88fe732800c5a9eb5c66a835c Mon Sep 17 00:00:00 2001
+From d2baa060dc2894c9c3ce4ee322350235d2737df5 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 44/71] route: no direct dial back to the inbound a connection
+Subject: [PATCH 44/72] route: no direct dial back to the inbound a connection
  came in on
 
 A direct dial back to the inbound a connection came in on is refused, and the refusals are counted,
@@ -26,7 +26,7 @@ Pdk-Layer: 04
  create mode 100644 route/route_loop_test.go
 
 diff --git a/adapter/inbound.go b/adapter/inbound.go
-index 2092ed4f5..a86d8c020 100644
+index e611ed545..bb97ca233 100644
 --- a/adapter/inbound.go
 +++ b/adapter/inbound.go
 @@ -22,6 +22,14 @@ type Inbound interface {

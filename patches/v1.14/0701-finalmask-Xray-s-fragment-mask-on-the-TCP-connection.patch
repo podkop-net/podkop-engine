@@ -1,7 +1,7 @@
-From 3312bec45ba30b14c217e4fde4f8c95b9be47092 Mon Sep 17 00:00:00 2001
+From 46fb1bfc201316db789aedffc0fda1d6c66bf61b Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:16:35 +0300
-Subject: [PATCH 68/71] finalmask: Xray's fragment mask on the TCP connections
+Subject: [PATCH 69/72] finalmask: Xray's fragment mask on the TCP connections
  of an outbound; fm and pcs in links
 
 The dialer option finalmask {"tcp": [{"type": "fragment", ...}]} puts Xray's fragment mask
@@ -90,7 +90,7 @@ index c5b410ff5..50cf01695 100644
 +	"dialer.finalmask",
  }
 diff --git a/common/dialer/default.go b/common/dialer/default.go
-index 23d8b168c..54e87a1ed 100644
+index e8901b014..d0d1b949a 100644
 --- a/common/dialer/default.go
 +++ b/common/dialer/default.go
 @@ -12,6 +12,7 @@ import (
@@ -123,7 +123,7 @@ index 23d8b168c..54e87a1ed 100644
  		dialer4:                tcpDialer4,
  		dialer6:                tcpDialer6,
  		udpDialer4:             udpDialer4,
-@@ -509,6 +517,8 @@ func (d *DefaultDialer) trackConn(ctx context.Context, destination M.Socksaddr,
+@@ -497,6 +505,8 @@ func (d *DefaultDialer) trackConn(ctx context.Context, destination M.Socksaddr,
  			return nil, err
  		}
  		conn = &udpConn{Conn: conn, rawConn: rawConn}

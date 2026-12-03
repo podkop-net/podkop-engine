@@ -1,7 +1,7 @@
-From c4566a64fbe2256c9860667abc47403636762a9b Mon Sep 17 00:00:00 2001
+From bbb200304ce1280e77165c17e26fee4ee9493d72 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 46/71] urltest: the group of this fork, in a package of its
+Subject: [PATCH 46/72] urltest: the group of this fork, in a package of its
  own
 
 The urltest group of podkop-engine in protocol/group/urltestgroup, registered for the type urltest
@@ -62,7 +62,7 @@ Pdk-Layer: 04
  option/group.go                               |   16 +
  protocol/group/selector_release.go            |    9 +
  protocol/group/selector_release_test.go       |   34 +
- protocol/group/urltestgroup/urltest.go        | 1011 +++++++++++++++++
+ protocol/group/urltestgroup/urltest.go        | 1016 +++++++++++++++++
  .../group/urltestgroup/urltest_balance.go     |  405 +++++++
  .../group/urltestgroup/urltest_box_test.go    |   98 ++
  .../group/urltestgroup/urltest_download.go    |  218 ++++
@@ -80,7 +80,7 @@ Pdk-Layer: 04
  .../group/urltestgroup/urltest_probe_test.go  |  390 +++++++
  .../group/urltestgroup/urltest_r20_test.go    |  231 ++++
  .../urltestgroup/urltest_references_test.go   |   69 ++
- .../group/urltestgroup/urltest_response.go    |  443 ++++++++
+ .../group/urltestgroup/urltest_response.go    |  443 +++++++
  .../urltestgroup/urltest_response_test.go     |  522 +++++++++
  protocol/group/urltestgroup/urltest_rest.go   |   94 ++
  .../group/urltestgroup/urltest_rest_test.go   |  386 +++++++
@@ -90,7 +90,7 @@ Pdk-Layer: 04
  protocol/group/urltestgroup/urltest_use.go    |   59 +
  .../group/urltestgroup/urltest_use_test.go    |  328 ++++++
  route/network.go                              |    9 +
- 44 files changed, 9893 insertions(+), 15 deletions(-)
+ 44 files changed, 9898 insertions(+), 15 deletions(-)
  create mode 100644 common/urltest/download.go
  create mode 100644 common/urltest/download_test.go
  create mode 100644 common/urltest/history_detail.go
@@ -1478,10 +1478,10 @@ index 000000000..8068637ec
 +func (m *releaseMember) Network() []string { return []string{N.NetworkTCP, N.NetworkUDP} }
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
 new file mode 100644
-index 000000000..d37cf39c5
+index 000000000..d2bcdb17b
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest.go
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1016 @@
 +package urltestgroup
 +
 +import (
@@ -1564,10 +1564,15 @@ index 000000000..d37cf39c5
 +	if len(outbound.tags) == 0 && len(outbound.fallbackTags) == 0 {
 +		return nil, E.New("missing tags")
 +	}
-+	for i, tag := range outbound.tags {
-+		if slices.Contains(outbound.tags[:i], tag) {
++	// by a set, as upstream's group checks since 1.14.7: a list of thousands of members is
++	// not compared member by member
++	tagSet := make(map[string]struct{}, len(outbound.tags))
++	for _, tag := range outbound.tags {
++		_, loaded := tagSet[tag]
++		if loaded {
 +			return nil, E.New("duplicate tag: ", tag)
 +		}
++		tagSet[tag] = struct{}{}
 +	}
 +	if len(outbound.fallbackTags) > 0 {
 +		listed := make(map[string]bool, len(all))
@@ -10425,10 +10430,10 @@ index 000000000..aa693a676
 +	loss.requireNoProbe(t, "a fallback was probed before the switch to it")
 +}
 diff --git a/route/network.go b/route/network.go
-index 1ff6e49e1..5912cdeb2 100644
+index 8a347568d..d89211392 100644
 --- a/route/network.go
 +++ b/route/network.go
-@@ -453,6 +453,15 @@ func (r *NetworkManager) UpdateWIFIState(ctx context.Context) {
+@@ -471,6 +471,15 @@ func (r *NetworkManager) UpdateWIFIState(ctx context.Context) {
  }
  
  func (r *NetworkManager) ResetNetwork(ctx context.Context) {

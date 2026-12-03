@@ -1,7 +1,7 @@
-From e2700bdb600df2e66966a717a8806a0393ddefd3 Mon Sep 17 00:00:00 2001
+From 684ba905f6310c8d03840714221ee68e1adb0450 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 40/71] dns: the provider's DNS as the fallback of a server
+Subject: [PATCH 40/72] dns: the provider's DNS as the fallback of a server
  reached through the WAN
 
 When a server reached through the WAN fails, the query goes to the DNS of the provider, taken from
@@ -2317,7 +2317,7 @@ index 000000000..311ca7e16
 +	}
 +}
 diff --git a/dns/router.go b/dns/router.go
-index fbb3be4ee..d5ddff909 100644
+index 876928ec5..a81f9c6aa 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -54,6 +54,10 @@ type Router struct {
@@ -2354,7 +2354,7 @@ index fbb3be4ee..d5ddff909 100644
  			r.logger.ErrorContext(ctx, E.Cause(future.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
  		}
  		if future.tag == "" {
-@@ -1366,7 +1376,7 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
+@@ -1372,7 +1382,7 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
  				r.logger.DebugContext(ctx, "lookup rejected for ", domain)
  			} else if errors.Is(err, ErrNotCached) {
  				r.logger.DebugContext(ctx, "cache-only lookup missed for ", domain)
@@ -2363,7 +2363,7 @@ index fbb3be4ee..d5ddff909 100644
  				r.logger.ErrorContext(ctx, E.Cause(err, "lookup failed for ", domain))
  			}
  		}
-@@ -1498,6 +1508,12 @@ func (r *Router) LookupECHPublicName(domain string) string {
+@@ -1504,6 +1514,12 @@ func (r *Router) LookupECHPublicName(domain string) string {
  func (r *Router) ResetNetwork() {
  	for _, transport := range r.transport.Transports() {
  		transport.Reset()
@@ -2405,7 +2405,7 @@ index 377c1250a..057150483 100644
 +	return a.fallback
 +}
 diff --git a/protocol/direct/outbound.go b/protocol/direct/outbound.go
-index 1c50dd689..843b29112 100644
+index cc44c1303..fb037b7fb 100644
 --- a/protocol/direct/outbound.go
 +++ b/protocol/direct/outbound.go
 @@ -52,6 +52,7 @@ type Outbound struct {

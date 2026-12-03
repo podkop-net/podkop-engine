@@ -1,7 +1,7 @@
-From c54e3c142c82c996a25a4c8ad57a18a0320f827f Mon Sep 17 00:00:00 2001
+From 59c57250ab067d73bf7b033a3db06fdbfec0b20d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 51/71] vless: VLESS Encryption of Xray for the outbound; a
+Subject: [PATCH 51/72] vless: VLESS Encryption of Xray for the outbound; a
  flow where it cannot work
 
 VLESS Encryption of Xray for the outbound, with Vision over it; a flow over a transport it does not
@@ -44,7 +44,7 @@ Pdk-Layer: 04
  create mode 100644 protocol/vless/encryption_test.go
 
 diff --git a/go.mod b/go.mod
-index 281190163..0e6478a50 100644
+index e8e829d58..b0de9f884 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -81,6 +81,7 @@ require (

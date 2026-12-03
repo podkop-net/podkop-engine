@@ -1,7 +1,7 @@
-From 489dae3262b39af430c380b93ced6535a3176c06 Mon Sep 17 00:00:00 2001
+From 32d415ab4ef555786ae299014ef93e8dc5eb3d30 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:05 +0300
-Subject: [PATCH 64/71] go.mod: quic-go of the podkop-engine fork, Chrome's
+Subject: [PATCH 65/72] go.mod: quic-go of the podkop-engine fork, Chrome's
  QUIC suites in the order of the CPU
 
 The ClientHello of the Chrome QUIC parrot (hysteria2, xhttp over HTTP/3) offered AES-GCM first on
@@ -22,27 +22,27 @@ Pdk-Layer: 05
  2 files changed, 6 insertions(+)
 
 diff --git a/go.mod b/go.mod
-index 0e6478a50..ea3b2e7c3 100644
+index b0de9f884..213c1ae96 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -200,3 +200,7 @@ require (
  )
  
- replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.3
+ replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4
 +
 +// Chrome's QUIC ClientHello in the order of the CPU: ChaCha20 first without AES hardware, as Chrome
 +// does
-+replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.15-pdk.1
++replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1
 diff --git a/go.sum b/go.sum
-index ced8a3ad1..97eee4013 100644
+index b8cc94704..d0c64d3c5 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -232,6 +232,8 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
  github.com/pkg/sftp v1.13.10 h1:+5FbKNTe5Z9aspU88DPIKJ9z2KZoaGCu6Sr6kKR/5mU=
  github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1HbeGA=
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-+github.com/podkop-net/quic-go v0.61.0-sing-box-mod.15-pdk.1 h1:aIb3IFFEOOfgJBsE/ZeOq6Rqif2SfTSPuCMtJagOV7w=
-+github.com/podkop-net/quic-go v0.61.0-sing-box-mod.15-pdk.1/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1 h1:9b4Myx0MglpMpof30ndbD5pNfdf50YwRNa0XxSH+l3c=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
  github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
  github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=

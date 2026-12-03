@@ -1,7 +1,7 @@
-From 6cfe99150f3ca441ede4a8650d7baa67d4339c7f Mon Sep 17 00:00:00 2001
+From a777f5cc0746d85395a39916d8b3c97adf0cb72c Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 21:14:28 +0300
-Subject: [PATCH 61/71] dns: the question of the exchange debug line formatted
+Subject: [PATCH 62/72] dns: the question of the exchange debug line formatted
  only when it is logged
 
 The router logged every query as "exchange <question>" with the question formatted before the
@@ -86,7 +86,7 @@ index 000000000..75a294992
 +	t.Logf("allocations a dropped debug line: lazy %v, eager %v", lazy, eager)
 +}
 diff --git a/dns/router.go b/dns/router.go
-index e76119cd3..91619bf83 100644
+index 9562b221e..cde45a3ab 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -1092,7 +1092,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx

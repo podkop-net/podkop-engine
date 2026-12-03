@@ -1,7 +1,7 @@
-From 5208cf0968f01aaab61cf6c13be6fe3e9f96fc19 Mon Sep 17 00:00:00 2001
+From ce13a2c47867e13c0e18ec5154d424a9deeb850a Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 37/71] tls: uTLS and REALITY clients as Xray and the browsers
+Subject: [PATCH 37/72] tls: uTLS and REALITY clients as Xray and the browsers
  do
 
 REALITY keeps the X25519MLKEM768 key share and announces Xray's client version; the uTLS hellos of
@@ -28,7 +28,7 @@ Pdk-Layer: 04
 ---
  common/tls/client.go                   |  25 +-
  common/tls/client_read_wait_test.go    |  83 ++++++
- common/tls/reality_client.go           |  74 ++++-
+ common/tls/reality_client.go           |  72 ++++-
  common/tls/reality_fingerprint_test.go | 398 +++++++++++++++++++++++++
  common/tls/reality_server.go           |   5 +
  common/tls/utls_client.go              |  55 +++-
@@ -36,14 +36,14 @@ Pdk-Layer: 04
  common/tls/utls_spec_test.go           | 102 +++++++
  docs/configuration/shared/tls.md       |   5 +
  docs/configuration/shared/tls.zh.md    |   4 +
- 10 files changed, 1015 insertions(+), 16 deletions(-)
+ 10 files changed, 1013 insertions(+), 16 deletions(-)
  create mode 100644 common/tls/client_read_wait_test.go
  create mode 100644 common/tls/reality_fingerprint_test.go
  create mode 100644 common/tls/utls_spec.go
  create mode 100644 common/tls/utls_spec_test.go
 
 diff --git a/common/tls/client.go b/common/tls/client.go
-index c6f05fc1b..6e1a63ddb 100644
+index 991e8f1b1..1d4826501 100644
 --- a/common/tls/client.go
 +++ b/common/tls/client.go
 @@ -7,10 +7,12 @@ import (
@@ -59,7 +59,7 @@ index c6f05fc1b..6e1a63ddb 100644
  	"github.com/sagernet/sing-box/option"
  	E "github.com/sagernet/sing/common/exceptions"
  	"github.com/sagernet/sing/common/logger"
-@@ -119,6 +121,28 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
+@@ -122,6 +124,28 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
  	return tlsConn, nil
  }
  
@@ -88,8 +88,8 @@ index c6f05fc1b..6e1a63ddb 100644
  type Dialer interface {
  	N.Dialer
  	DialTLSContext(ctx context.Context, destination M.Socksaddr) (Conn, error)
-@@ -176,7 +200,6 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
- 		conn.Close()
+@@ -181,7 +205,6 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
+ 		}
  		return nil, err
  	}
 -	return tlsConn, nil
@@ -186,18 +186,10 @@ index 000000000..8f6fdb43d
 +	require.Equal(t, Conn(conn), withReadWait(conn))
 +}
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index ccb69aa1c..77aa9d43b 100644
+index c280e4900..3314b9a0c 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
-@@ -43,6 +43,7 @@ import (
- var _ ConfigCompat = (*RealityClientConfig)(nil)
- 
- type RealityClientConfig struct {
-+	ctx       context.Context
- 	uClient   *UTLSClientConfig
- 	publicKey []byte
- 	shortID   [8]byte
-@@ -56,8 +57,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+@@ -57,8 +57,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  	if options.UTLS == nil || !options.UTLS.Enabled {
  		return nil, E.New("uTLS is required by reality client")
  	}
@@ -210,7 +202,7 @@ index ccb69aa1c..77aa9d43b 100644
  	}
  
  	uClient, err := newUTLSClient(ctx, logger, serverAddress, options, allowEmptyServerName, nil, false)
-@@ -73,6 +76,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+@@ -74,6 +76,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  		return nil, E.New("invalid public_key")
  	}
  	var shortID [8]byte
@@ -221,11 +213,11 @@ index ccb69aa1c..77aa9d43b 100644
  	decodedLen, err := hex.Decode(shortID[:], []byte(options.Reality.ShortID))
  	if err != nil {
  		return nil, E.Cause(err, "decode short_id")
-@@ -81,7 +88,18 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+@@ -82,7 +88,18 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  		return nil, E.New("invalid short_id")
  	}
  
--	var config Config = &RealityClientConfig{uClient.(*UTLSClientConfig), publicKey, shortID}
+-	var config Config = &RealityClientConfig{ctx, uClient.(*UTLSClientConfig), publicKey, shortID}
 +	realityConfig := &RealityClientConfig{ctx: ctx, uClient: uClient.(*UTLSClientConfig), publicKey: publicKey, shortID: shortID, outcome: new(detectOutcomeWriter)}
 +	realityConfig.fingerprint = options.UTLS.Fingerprint
 +	if realityConfig.fingerprint == "" {
@@ -241,7 +233,7 @@ index ccb69aa1c..77aa9d43b 100644
  	if options.KernelRx || options.KernelTx {
  		if !C.IsLinux {
  			return nil, E.New("kTLS is only supported on Linux")
-@@ -150,14 +168,41 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -151,14 +168,41 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	if err != nil {
  		return nil, err
  	}
@@ -286,7 +278,7 @@ index ccb69aa1c..77aa9d43b 100644
  	binary.BigEndian.PutUint32(hello.SessionId[4:], uint32(nowTime.Unix()))
  	copy(hello.SessionId[8:], e.shortID[:])
  	if debug.Enabled {
-@@ -171,7 +216,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -172,7 +216,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	if keyShareKeys == nil {
  		return nil, E.New("nil KeyShareKeys")
  	}
@@ -299,7 +291,7 @@ index ccb69aa1c..77aa9d43b 100644
  	if ecdheKey == nil {
  		return nil, E.New("nil ecdheKey")
  	}
-@@ -198,6 +248,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -199,6 +248,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  
  	err = uConn.HandshakeContext(ctx)
  	if err != nil {
@@ -311,11 +303,11 @@ index ccb69aa1c..77aa9d43b 100644
  		return nil, err
  	}
  
-@@ -207,9 +262,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -208,9 +262,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  
  	if !verifier.verified {
- 		realityClientFallback(ctx, uConn, e.uClient.ServerName(), e.uClient.id)
--		return nil, E.New("reality verification failed")
+ 		go realityClientFallback(e.ctx, e.HandshakeTimeout(), uConn, e.uClient.ServerName(), e.uClient.id)
+-		return nil, errRealityVerificationFailed
 +		return nil, e.verificationFailed(nil)
  	}
  
@@ -323,15 +315,7 @@ index ccb69aa1c..77aa9d43b 100644
  	return &realityClientConnWrapper{uConn}, nil
  }
  
-@@ -243,6 +299,7 @@ func realityClientFallback(ctx context.Context, uConn net.Conn, serverName strin
- 
- func (e *RealityClientConfig) Clone() Config {
- 	return &RealityClientConfig{
-+		e.ctx,
- 		e.uClient.Clone().(*UTLSClientConfig),
- 		e.publicKey,
- 		e.shortID,
-@@ -256,6 +313,8 @@ type realityVerifier struct {
+@@ -265,6 +320,8 @@ type realityVerifier struct {
  	currentTime time.Time
  	authKey     []byte
  	verified    bool
@@ -340,7 +324,7 @@ index ccb69aa1c..77aa9d43b 100644
  }
  
  func (c *realityVerifier) VerifyPeerCertificate(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
-@@ -279,6 +338,7 @@ func (c *realityVerifier) VerifyPeerCertificate(rawCerts [][]byte, verifiedChain
+@@ -288,6 +345,7 @@ func (c *realityVerifier) VerifyPeerCertificate(rawCerts [][]byte, verifiedChain
  		opts.Intermediates.AddCert(cert)
  	}
  	if _, err := certs[0].Verify(opts); err != nil {
@@ -769,10 +753,10 @@ index 8ad59e144..6c04cfc57 100644
  			if err != nil {
  				return nil, E.Cause(err, "decode short_id[", i, "]: ", shortIDString)
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 54bc4778a..8a8da68b9 100644
+index 53fed5956..0d69cc663 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
-@@ -91,7 +91,11 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
+@@ -92,7 +92,11 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -785,7 +769,7 @@ index 54bc4778a..8a8da68b9 100644
  }
  
  func (c *UTLSClientConfig) SetSessionIDGenerator(generator func(clientHello []byte, sessionID []byte) error) {
-@@ -175,6 +179,11 @@ type utlsALPNWrapper struct {
+@@ -176,6 +180,11 @@ type utlsALPNWrapper struct {
  }
  
  func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
@@ -797,8 +781,8 @@ index 54bc4778a..8a8da68b9 100644
  	if len(c.nextProtocols) > 0 {
  		err := c.BuildHandshakeState()
  		if err != nil {
-@@ -191,7 +200,34 @@ func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
- 			}
+@@ -203,7 +212,34 @@ func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
+ 			return err
  		}
  	}
 -	return c.utlsConnWrapper.HandshakeContext(ctx)
@@ -833,7 +817,7 @@ index 54bc4778a..8a8da68b9 100644
  }
  
  func NewUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions) (Config, error) {
-@@ -363,17 +399,20 @@ var (
+@@ -375,17 +411,20 @@ var (
  func init() {
  	modernFingerprints := []utls.ClientHelloID{
  		utls.HelloChrome_Auto,
@@ -858,7 +842,7 @@ index 54bc4778a..8a8da68b9 100644
  	randomizedFingerprint.Seed, _ = utls.NewPRNGSeed()
  	randomizedFingerprint.Weights = &weights
  }
-@@ -385,11 +424,11 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
+@@ -397,11 +436,11 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
  	case "chrome", "":
  		return utls.HelloChrome_Auto, nil
  	case "firefox":

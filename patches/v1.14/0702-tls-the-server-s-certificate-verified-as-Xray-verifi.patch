@@ -1,7 +1,7 @@
-From d858cc2ab3de3ad2da12222f0f8470469b362258 Mon Sep 17 00:00:00 2001
+From ff7c88eab0cb7f81709aea481f2dfc1e549c69d8 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 18:34:03 +0300
-Subject: [PATCH 69/71] tls: the server's certificate verified as Xray verifies
+Subject: [PATCH 70/72] tls: the server's certificate verified as Xray verifies
  it: other names, a pinned CA
 
 certificate_server_name is a list of names: the server's certificate is verified against the
@@ -784,10 +784,10 @@ index 000000000..f76cc1b4a
 +	require.ErrorContains(t, err, "certificate_server_name is unavailable in reality")
 +}
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index f8581a2c8..cafc262fc 100644
+index c02bef9a7..a694274c7 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
-@@ -131,6 +131,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+@@ -133,6 +133,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  	if options.UTLS == nil || !options.UTLS.Enabled {
  		return nil, E.New("uTLS is required by reality client")
  	}
@@ -879,10 +879,10 @@ index 559df943c..000841363 100644
  		return SystemTLSValidated{}, E.New("certificate_sha256 or certificate_public_key_sha256 is conflict with certificate or certificate_path")
  	}
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 7001b9650..868595504 100644
+index 542560785..b571fae37 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
-@@ -44,6 +44,9 @@ type UTLSClientConfig struct {
+@@ -45,6 +45,9 @@ type UTLSClientConfig struct {
  	fallback *utlsFallback
  	// the ClientHello without the X25519MLKEM768 key share: a candidate of the fallback
  	noMLKEM bool
@@ -892,7 +892,7 @@ index 7001b9650..868595504 100644
  }
  
  func (c *UTLSClientConfig) ServerName() string {
-@@ -52,6 +55,9 @@ func (c *UTLSClientConfig) ServerName() string {
+@@ -53,6 +56,9 @@ func (c *UTLSClientConfig) ServerName() string {
  
  func (c *UTLSClientConfig) SetServerName(serverName string) {
  	c.serverName = serverName
@@ -902,7 +902,7 @@ index 7001b9650..868595504 100644
  	if c.disableSNI {
  		c.config.ServerName = ""
  		if c.verifyServerName {
-@@ -122,6 +128,7 @@ func (c *UTLSClientConfig) Clone() Config {
+@@ -123,6 +129,7 @@ func (c *UTLSClientConfig) Clone() Config {
  		spoofMethod:           c.spoofMethod,
  		fallback:              c.fallback,
  		noMLKEM:               c.noMLKEM,
@@ -910,7 +910,7 @@ index 7001b9650..868595504 100644
  	}
  	cloned.SetServerName(cloned.serverName)
  	return cloned
-@@ -252,6 +259,10 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+@@ -264,6 +271,10 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
  	if serverName == "" && !options.Insecure && !allowEmptyServerName {
  		return nil, errMissingServerName
  	}
@@ -921,7 +921,7 @@ index 7001b9650..868595504 100644
  
  	var tlsConfig utls.Config
  	tlsConfig.Time = ntp.TimeFuncFromContext(ctx)
-@@ -318,6 +329,12 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+@@ -330,6 +341,12 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
  		}
  		tlsConfig.RootCAs = certPool
  	}
@@ -934,7 +934,7 @@ index 7001b9650..868595504 100644
  	var clientCertificate []byte
  	if len(options.ClientCertificate) > 0 {
  		clientCertificate = []byte(strings.Join(options.ClientCertificate, "\n"))
-@@ -366,7 +383,8 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+@@ -378,7 +395,8 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
  		config:                &tlsConfig,
  		serverName:            serverName,
  		disableSNI:            options.DisableSNI,

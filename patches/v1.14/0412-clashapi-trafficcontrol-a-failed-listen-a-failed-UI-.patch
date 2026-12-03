@@ -1,7 +1,7 @@
-From fb69d5a82c71dc57908950ad3ed4702249ed46c1 Mon Sep 17 00:00:00 2001
+From e6affa5cb48ba03d1a6a251ba56cb3e8a01dc0f1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 48/71] clashapi, trafficcontrol: a failed listen, a failed UI,
+Subject: [PATCH 48/72] clashapi, trafficcontrol: a failed listen, a failed UI,
  records of connections
 
 A failed listen of the external controller does not fail the start, an external UI that fails to

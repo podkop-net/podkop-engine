@@ -1,7 +1,7 @@
-From ec348242aec29f326dc8b8beb360448475db6f1a Mon Sep 17 00:00:00 2001
+From 65e0525d1d7c55b9ce290e6b903e74c642195a01 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 06/71] route, hooks in upstream files: the DNS of a NAT
+Subject: [PATCH 06/72] route, hooks in upstream files: the DNS of a NAT
  session answered off the reading loop
 
 The lines of upstream files that "route: the DNS of a NAT session answered off the reading loop"

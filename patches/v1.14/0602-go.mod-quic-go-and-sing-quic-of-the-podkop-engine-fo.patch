@@ -1,7 +1,7 @@
-From bef4229d2001d99ca482882ea881959a3a8d06b3 Mon Sep 17 00:00:00 2001
+From 5cce6bd486109f04ed345aafa18b60ee5929066a Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:12 +0300
-Subject: [PATCH 66/71] go.mod: quic-go and sing-quic of the podkop-engine
+Subject: [PATCH 67/72] go.mod: quic-go and sing-quic of the podkop-engine
  forks, the statistics of a QUIC connection
 
 The loss of a member over QUIC is counted by the packets of its QUIC connection.
@@ -24,29 +24,29 @@ Pdk-Layer: 06
  2 files changed, 6 insertions(+), 6 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index ea3b2e7c3..52f3e91a0 100644
+index 213c1ae96..aa13160f1 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -202,5 +202,8 @@ require (
- replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.3
+ replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4
  
  // Chrome's QUIC ClientHello in the order of the CPU: ChaCha20 first without AES hardware, as Chrome
 -// does
 +// does; the count of the peer's packets of a connection (ConnectionStats)
- replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.15-pdk.1
+ replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1
 +
 +// the statistics of the current QUIC connection of a hysteria2 or tuic client
-+replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.2
++replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.3
 diff --git a/go.sum b/go.sum
-index 97eee4013..c5437cf14 100644
+index d0c64d3c5..5a8541c6c 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -234,6 +234,8 @@ github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1Hbe
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
- github.com/podkop-net/quic-go v0.61.0-sing-box-mod.15-pdk.1 h1:aIb3IFFEOOfgJBsE/ZeOq6Rqif2SfTSPuCMtJagOV7w=
- github.com/podkop-net/quic-go v0.61.0-sing-box-mod.15-pdk.1/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.2 h1:1LU7jofbsWC1y7EF8mYZYq3g7Gj0cInJd25X+aWquKs=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.2/go.mod h1:AOO1skHj0z1Iwz58ozMfJNY7p5dVg9O/HiSyWKTyrwY=
+ github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1 h1:9b4Myx0MglpMpof30ndbD5pNfdf50YwRNa0XxSH+l3c=
+ github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
++github.com/podkop-net/sing-quic v0.7.2-pdk.3 h1:CPEvx4Tnhy14NUyoJOOY2nTTJDoaJYr1+EKBqHBugpg=
++github.com/podkop-net/sing-quic v0.7.2-pdk.3/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
  github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
  github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
@@ -54,25 +54,25 @@ index 97eee4013..c5437cf14 100644
  github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077/go.mod h1:xLnfdiJbSp8rNqYEdIW/6eDO4mVoogml14Bh2hSiFpM=
  github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b h1:dgnXJAbP71bzUrl31YvQNO3DGqQq20tz7h8MaroD4fY=
  github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b/go.mod h1:8kslHG4VvYNihcco+i6uxIX7qbT8A56T0y5q7U44ZaQ=
--github.com/sagernet/quic-go v0.61.0-sing-box-mod.15 h1:bBw8CvMTBPw5kwJiF8dqZRUgJaJFnDkQxRxXv78mlEM=
--github.com/sagernet/quic-go v0.61.0-sing-box-mod.15/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
- github.com/sagernet/sing v0.9.7-0.20261127131305-db09250ecaed h1:gqJ4tOSPOhEwSU7hPrjojkLjAIJGS4FUMmsvcJb51JU=
- github.com/sagernet/sing v0.9.7-0.20261127131305-db09250ecaed/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
- github.com/sagernet/sing-cloudflared v0.1.4-0.20261125132439-71e2e5ed8ed0 h1:xGM1kyl4+0Tq2AIjGgKjRROd+Nwb4RGYA4UbyEg5Pq4=
-@@ -332,8 +332,6 @@ github.com/sagernet/sing-openconnect v0.1.1-0.20261126032024-f641df2c35c6 h1:55l
- github.com/sagernet/sing-openconnect v0.1.1-0.20261126032024-f641df2c35c6/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
+-github.com/sagernet/quic-go v0.61.0-sing-box-mod.16 h1:lbYSW7JcDaNnBKIc6x4c8FHGrQXQ9i5DuYXQrzbe5QA=
+-github.com/sagernet/quic-go v0.61.0-sing-box-mod.16/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
+ github.com/sagernet/sing v0.9.7-0.20261130041537-fdbcdfd4788f h1:RulJqs59FFyEs2pPprr1++pseyFbg/FEasLPAmq6ap4=
+ github.com/sagernet/sing v0.9.7-0.20261130041537-fdbcdfd4788f/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
+ github.com/sagernet/sing-cloudflared v0.1.4-0.20261130041832-2a193a6e353e h1:zKD+YKmsUuHibhrC0R8rdAiovCMYGNNjK/l875uZ2lg=
+@@ -332,8 +332,6 @@ github.com/sagernet/sing-openconnect v0.1.1-0.20261130041732-0b1d63c5595c h1:/+R
+ github.com/sagernet/sing-openconnect v0.1.1-0.20261130041732-0b1d63c5595c/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261125120933-494cce526aab h1:EvPC5IZLG3xkq9eCALjDnMc88HI8IGQR9QfmgivE7mE=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261125120933-494cce526aab/go.mod h1:PWX7WygD8jpwfqfaGNySXpJYTn0SOwjBI1BKHHC2+Bw=
--github.com/sagernet/sing-quic v0.7.2-0.20261126024618-6fa4bb84d0bd h1:jIAfNxfT9t/+SAyPRfE6etO88W7Usjx5wRHtTw/AXaI=
--github.com/sagernet/sing-quic v0.7.2-0.20261126024618-6fa4bb84d0bd/go.mod h1:AOO1skHj0z1Iwz58ozMfJNY7p5dVg9O/HiSyWKTyrwY=
+-github.com/sagernet/sing-quic v0.7.2-0.20261130061349-ffca1ff8aeb0 h1:Oc4PALE0jEbB+OBO2gNiku7msKj/Ia/Jnkap0xNFixs=
+-github.com/sagernet/sing-quic v0.7.2-0.20261130061349-ffca1ff8aeb0/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
  github.com/sagernet/sing-shadowsocks v0.2.9-0.20260929204512-65740e0f0e3e h1:LKgE/uuqp/D2kgxYViOz8vf4slaCUfpFywXjtuwD5gU=
  github.com/sagernet/sing-shadowsocks v0.2.9-0.20260929204512-65740e0f0e3e/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
- github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261110092058-52ade8ab7e95 h1:nuxgfThM++EpCxofrB8chW9UF6p317rnLPGH7O1qXP4=
-@@ -346,7 +344,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261126024553-adc31e26d330 h1:ZyIZMMum+/Q
- github.com/sagernet/sing-tun v0.9.7-0.20261126024553-adc31e26d330/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
+ github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261130040933-46f0d2cda3d6 h1:tsAY2wJFtiHSz43b/xomPtZ1C0EIRWPyz40ihbVkBts=
+@@ -346,7 +344,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de h1:4S0YeF7bzu0
+ github.com/sagernet/sing-tun v0.9.7-0.20261130044644-dcdf1d3ba7de/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
  github.com/sagernet/sing-usbip v0.0.0-20260817040617-28bd42667eca h1:5wA+IE0Fq1CGVLOgSpm0gKKZ03HzugcJ2JyhmDqeX6A=
  github.com/sagernet/sing-usbip v0.0.0-20260817040617-28bd42667eca/go.mod h1:ADAZZU85MnM91XNhd2TdZRTaIbA7RjTZuQ1KCHcUbNg=
--github.com/sagernet/sing-vmess v0.2.9-0.20261124075649-4acc92a6f6c6/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
+-github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1 h1:XkJcivBC9V4wBjiGXIXZ229aZCU1hzcbp6kSkkyQ478=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1/go.mod h1:NjhsCEWedJm7eFLyhuBgIEzwfhRmytrUoiLluxs5Sk8=
  github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261019070639-79c1732442a9 h1:Phb4IDqGdP2Wg8VDComdDy2uMg1ZN3gs0kpJHp6C8O8=

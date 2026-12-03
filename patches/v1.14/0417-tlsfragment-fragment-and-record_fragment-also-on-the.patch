@@ -1,7 +1,7 @@
-From 08e168e3a1d0c403d0cc8339722a1957e1d76465 Mon Sep 17 00:00:00 2001
+From 04cc4a1e07266bd0967b642938547b89897d0299 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 53/71] tlsfragment: fragment and record_fragment, also on the
+Subject: [PATCH 53/72] tlsfragment: fragment and record_fragment, also on the
  ClientHello of REALITY
 
 The fragmenting of a ClientHello does not hold the socket while it waits for an acknowledgment and
@@ -29,7 +29,7 @@ Pdk-Layer: 04
  create mode 100644 common/tlsfragment/wait_linux_test.go
 
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index 0e8170ac9..e7ae4c593 100644
+index 95b8a990c..7f81b3b02 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
 @@ -27,6 +27,8 @@ import (
@@ -41,7 +41,7 @@ index 0e8170ac9..e7ae4c593 100644
  	C "github.com/sagernet/sing-box/constant"
  	"github.com/sagernet/sing-box/option"
  	"github.com/sagernet/sing/common/debug"
-@@ -231,9 +233,16 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -233,9 +235,16 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	uConfig.InsecureSkipVerify = true
  	uConfig.SessionTicketsDisabled = true
  	uConfig.VerifyPeerCertificate = verifier.VerifyPeerCertificate

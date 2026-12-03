@@ -1,7 +1,7 @@
-From b74f70251ec0b115815a9bd6dddca0927e487743 Mon Sep 17 00:00:00 2001
+From 1d6ab98f23ac03a592cd6bf990cecaa75772ae8f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:00:56 +0300
-Subject: [PATCH 04/71] tls: certificate_sha256, a pin of the whole server
+Subject: [PATCH 04/72] tls: certificate_sha256, a pin of the whole server
  certificate
 
 Upstream e7ad8a875 (sing-box 1.15.0-alpha.13), carried back as it is: certificate_sha256 for
@@ -785,10 +785,10 @@ index 5fc89959f..5b8682ce1 100644
  		timeFunc:                   ntp.TimeFuncFromContext(ctx),
  		store:                      validated.Store,
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 9cc1dbbb6..54bc4778a 100644
+index 73444b606..53fed5956 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
-@@ -219,13 +219,13 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+@@ -231,13 +231,13 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
  			return nil, E.New("disable_sni is unsupported in reality")
  		}
  	}

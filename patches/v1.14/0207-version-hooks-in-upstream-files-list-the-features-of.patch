@@ -1,7 +1,7 @@
-From 91f11ea3c12836d03a701889c4f376d4f97db546 Mon Sep 17 00:00:00 2001
+From cba557e6e826071b919cf87901968d02d132f225 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 11/71] version, hooks in upstream files: list the features of
+Subject: [PATCH 11/72] version, hooks in upstream files: list the features of
  this build
 
 The lines of upstream files that "version: list the features of this build" needs; the feature
