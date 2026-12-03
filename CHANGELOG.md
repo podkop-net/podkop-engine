@@ -8,6 +8,16 @@ previous release and what it means for a user; a line is named only where a chan
 line. What each patch does: [docs/PATCHES.md](docs/PATCHES.md); the options: [docs/FEATURES.md](docs/FEATURES.md);
 full notes and packages: [GitHub releases](https://github.com/podkop-net/podkop-engine/releases).
 
+## r31 — not released yet
+
+sing-box 1.14.7
+
+- **upstream:** sing-box 1.14.7 (was 1.14.6). DNS over TCP and TLS no longer waits on a connection the server dropped: an idle shared connection is closed, and a query is asked again on a new one. A group of thousands of members is checked for duplicate names without comparing each pair (the group of this engine too). The Brutal pacing of Hysteria 2 counts ACK-only packets. With `route.default_interface` the network is reset only when that interface changes.
+- **socks, http:** a proxy that accepts the connection and answers nothing ends the dial after 15 s, as up to 1.14.6. sing-box 1.14.7 dropped that limit: a connection through such a proxy ended after 15.0 s with r30 and was still open after 60 s with plain 1.14.7.
+- **reality:** after a failed verification the request a browser would make runs in the background (upstream 1.14.7), so the fingerprint fallback tries its next ClientHello at once and no longer up to 2 s later. Here the request has 2 s, not the 15 s of the handshake timeout. Tested against Xray-core 24.11.21–26.11.9: the same results as r30.
+- **dns:** a failed exchange is still logged once per server, with a count. The line sing-box 1.14.7 writes for every failed query is left out for a failure that log has taken: 60 queries to a server that answers nothing give 1 line (61 with plain 1.14.7).
+- **embedding:** nothing removed, nothing changed.
+
 ## r30 — 2026-11-28
 
 sing-box 1.14.6
