@@ -1,11 +1,13 @@
-From c8b18f8e5bc98658c0474a4a02e46b7d46a9a2cc Mon Sep 17 00:00:00 2001
+From cc827b599abf147eac81bbd27fe5e675748b82ed Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
 Subject: [PATCH 33/75] box: outbounds replaced while the box runs
 
 Outbounds are replaced while the box runs: a group that takes the tag of another starts from what it
 knew, the replaced one lets go of its members a while later, a detour finds the outbound of its tag
-at every dial.
+at every dial. A DNS server whose detour is replaced or taken out closes the connections it dialed
+through the outbound of before (r31): they carry many queries, and the retired outbound, which
+tests and chooses no more, would never end them.
 
 Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   fe08b588e box: outbounds replaced while the box runs
@@ -19,14 +21,14 @@ Pdk-Layer: 03
  adapter/lifecycle_podkop_test.go         |  65 +++
  adapter/outbound/manager_podkop.go       |  90 ++++
  adapter/outbound/manager_podkop_test.go  | 112 +++++
- box_podkop.go                            | 583 +++++++++++++++++++++++
- box_podkop_test.go                       | 418 ++++++++++++++++
+ box_podkop.go                            | 604 +++++++++++++++++++++++
+ box_podkop_test.go                       | 535 ++++++++++++++++++++
  common/dialer/detour_podkop.go           |  20 +
  common/dialer/detour_podkop_test.go      |  65 +++
- export_podkop_test.go                    |  33 ++
+ export_podkop_test.go                    |  46 ++
  protocol/group/urltestgroup/swap.go      | 227 +++++++++
- protocol/group/urltestgroup/swap_test.go | 214 +++++++++
- 11 files changed, 1867 insertions(+)
+ protocol/group/urltestgroup/swap_test.go | 214 ++++++++
+ 11 files changed, 2018 insertions(+)
  create mode 100644 adapter/lifecycle_podkop.go
  create mode 100644 adapter/lifecycle_podkop_test.go
  create mode 100644 adapter/outbound/manager_podkop.go
@@ -372,10 +374,10 @@ index 000000000..4964ff1d3
 +}
 diff --git a/box_podkop.go b/box_podkop.go
 new file mode 100644
-index 000000000..a5570b2ea
+index 000000000..04c2656a9
 --- /dev/null
 +++ b/box_podkop.go
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,604 @@
 +package box
 +
 +import (
@@ -705,6 +707,12 @@ index 000000000..a5570b2ea
 +		hot.draining = true
 +		go s.drainOutbounds(drainEvery)
 +	}
++	// A DNS server that dials through an outbound that was replaced or taken out holds the
++	// connections it dialed through the one of before (a DNS over HTTPS or TLS connection carries
++	// many queries, a UDP one too), and would go on asking through an outbound that is retired:
++	// one that tests and chooses no more, so nothing ever closes them. They are closed here, and
++	// the next query of the server dials through the outbound that has the tag now.
++	s.resetDNSServersThrough(changed)
 +	// the reference manager looks at the outbounds again: which keep their idle connections
 +	if history := service.PtrFromContext[urltest.HistoryStorage](ctx); history != nil {
 +		history.NotifyUpdated()
@@ -714,6 +722,21 @@ index 000000000..a5570b2ea
 +	update.Removed = len(removed)
 +	update.Kept = len(hot.kept)
 +	return update, nil
++}
++
++// resetDNSServersThrough closes the connections of the DNS servers whose detour is one of the
++// outbounds. The servers without a detour, and those through an outbound that stays, keep theirs.
++func (s *Box) resetDNSServersThrough(outbounds map[string]bool) {
++	for _, transport := range s.dnsTransport.Transports() {
++		referrer, isReferrer := transport.(adapter.Referrer)
++		if !isReferrer {
++			continue
++		}
++		detours, _ := referrer.References()
++		if slices.ContainsFunc(detours, func(tag string) bool { return outbounds[tag] }) {
++			transport.Reset()
++		}
++	}
 +}
 +
 +type hotEntry struct {
@@ -961,14 +984,16 @@ index 000000000..a5570b2ea
 +}
 diff --git a/box_podkop_test.go b/box_podkop_test.go
 new file mode 100644
-index 000000000..fcf7a27b3
+index 000000000..addfb13fb
 --- /dev/null
 +++ b/box_podkop_test.go
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,535 @@
 +package box_test
 +
 +import (
 +	"context"
++	"encoding/binary"
++	"io"
 +	"net"
 +	"net/http"
 +	"net/http/httptest"
@@ -993,6 +1018,7 @@ index 000000000..fcf7a27b3
 +	N "github.com/sagernet/sing/common/network"
 +	"github.com/sagernet/sing/service"
 +
++	mDNS "github.com/miekg/dns"
 +	"github.com/stretchr/testify/require"
 +)
 +
@@ -1059,6 +1085,12 @@ index 000000000..fcf7a27b3
 +}
 +
 +func newHotTest(t *testing.T) *hotTest {
++	return newHotTestWith(t, "")
++}
++
++// newHotTestWith is newHotTest with more of the configuration: fields of its top level, each
++// followed by a comma.
++func newHotTestWith(t *testing.T, more string) *hotTest {
 +	t.Cleanup(box.DrainEvery(time.Hour))
 +	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +		w.WriteHeader(http.StatusNoContent)
@@ -1088,6 +1120,7 @@ index 000000000..fcf7a27b3
 +	test := &hotTest{t: t, ctx: ctx, history: history, link: server.URL, target: listener.Addr().String()}
 +	options, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{
 +		"log": {"level": "error"},
++		`+more+`
 +		"outbounds": [
 +			{"type": "direct", "tag": "direct-out"},
 +			{"type": "testserver", "tag": "s1"},
@@ -1202,6 +1235,113 @@ index 000000000..fcf7a27b3
 +	require.Equal(t, box.OutboundUpdate{Added: 0, Replaced: 2, Removed: 1, Kept: 6}, update)
 +	_, loaded := h.box.Outbound().Outbound("s1")
 +	require.False(t, loaded)
++}
++
++// dnsOverTCP is a DNS server over TCP that answers every query with no record, and counts the
++// connections it was given and those of them the client closed.
++type dnsOverTCP struct {
++	listener net.Listener
++	accepted atomic.Int32
++	closed   atomic.Int32
++}
++
++func newDNSOverTCP(t *testing.T) *dnsOverTCP {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { listener.Close() })
++	server := &dnsOverTCP{listener: listener}
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			server.accepted.Add(1)
++			go func() {
++				defer conn.Close()
++				defer server.closed.Add(1)
++				for {
++					var size [2]byte
++					if _, err := io.ReadFull(conn, size[:]); err != nil {
++						return
++					}
++					packed := make([]byte, binary.BigEndian.Uint16(size[:]))
++					if _, err := io.ReadFull(conn, packed); err != nil {
++						return
++					}
++					var query, reply mDNS.Msg
++					if query.Unpack(packed) != nil {
++						return
++					}
++					reply.SetReply(&query)
++					packed, _ = reply.Pack()
++					if _, err := conn.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(packed))), packed...)); err != nil {
++						return
++					}
++				}
++			}()
++		}
++	}()
++	return server
++}
++
++func (d *dnsOverTCP) port() string {
++	_, port, _ := net.SplitHostPort(d.listener.Addr().String())
++	return port
++}
++
++// A DNS server that goes through an outbound keeps a connection for its queries. When the
++// outbound is replaced, the connection it dialed through the one of before is closed with the
++// update, and its next query dials through the outbound that has the tag now; a DNS server
++// without a detour, and one through an outbound that stays, keep the connection they have.
++func TestUpdateOutboundsResetsTheDNSServersThroughThem(t *testing.T) {
++	through, stays, plain := newDNSOverTCP(t), newDNSOverTCP(t), newDNSOverTCP(t)
++	h := newHotTestWith(t, `"dns": {
++		"servers": [
++			{"type": "tcp", "tag": "through", "server": "127.0.0.1", "server_port": `+through.port()+`, "detour": "sel"},
++			{"type": "tcp", "tag": "stays", "server": "127.0.0.1", "server_port": `+stays.port()+`, "detour": "s1"},
++			{"type": "tcp", "tag": "plain", "server": "127.0.0.1", "server_port": `+plain.port()+`}
++		],
++		"rules": [
++			{"domain": "through.test", "action": "route", "server": "through"},
++			{"domain": "stays.test", "action": "route", "server": "stays"}
++		],
++		"final": "plain"
++	},`)
++	ask := func(server string) error {
++		query := new(mDNS.Msg)
++		query.SetQuestion("name.test.", mDNS.TypeTXT)
++		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		_, err := h.box.ExchangeDNS(ctx, server, query)
++		return err
++	}
++	servers := map[string]*dnsOverTCP{"through": through, "stays": stays, "plain": plain}
++	// a server over TCP is first asked on a connection of each query, until a probe has found
++	// that it answers several on one: from then on its queries share a connection that stays
++	for tag, server := range servers {
++		require.Eventually(t, func() bool {
++			before := server.accepted.Load()
++			return ask(tag) == nil && server.accepted.Load() == before && before-server.closed.Load() == 1
++		}, 10*time.Second, 20*time.Millisecond, "%s: one connection for its queries", tag)
++	}
++	type counts struct{ accepted, closed int32 }
++	before := make(map[string]counts)
++	for tag, server := range servers {
++		before[tag] = counts{server.accepted.Load(), server.closed.Load()}
++	}
++
++	// s2, the group and the selector are replaced; s1 stays
++	h.replaceS2()
++	require.Eventually(t, func() bool { return through.closed.Load() == through.accepted.Load() }, 5*time.Second, 10*time.Millisecond,
++		"the connection through the selector of before is closed with the update")
++	for tag := range servers {
++		require.NoError(t, ask(tag), tag)
++	}
++	require.Greater(t, through.accepted.Load(), before["through"].accepted, "a new connection through the selector of now")
++	for _, tag := range []string{"stays", "plain"} {
++		require.Equal(t, before[tag], counts{servers[tag].accepted.Load(), servers[tag].closed.Load()}, "%s: the connection of before", tag)
++	}
 +}
 +
 +// What the groups found through an outbound that is replaced is not kept for the one that takes
@@ -1482,17 +1622,21 @@ index 000000000..68b4058fc
 +}
 diff --git a/export_podkop_test.go b/export_podkop_test.go
 new file mode 100644
-index 000000000..5e1e7a413
+index 000000000..6bb6f3b1b
 --- /dev/null
 +++ b/export_podkop_test.go
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,46 @@
 +package box
 +
 +import (
++	"context"
++	"os"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/common/trafficcontrol"
 +	"github.com/sagernet/sing/service"
++
++	mDNS "github.com/miekg/dns"
 +)
 +
 +// What the tests of UpdateOutbounds (box_podkop_test.go) look at.
@@ -1519,6 +1663,15 @@ index 000000000..5e1e7a413
 +}
 +
 +var DrainMin, DrainMax = drainMin, drainMax
++
++// ExchangeDNS asks the DNS server of the tag itself, past the rules.
++func (s *Box) ExchangeDNS(ctx context.Context, server string, message *mDNS.Msg) (*mDNS.Msg, error) {
++	transport, loaded := s.dnsTransport.Transport(server)
++	if !loaded {
++		return nil, os.ErrNotExist
++	}
++	return transport.Exchange(ctx, message)
++}
 diff --git a/protocol/group/urltestgroup/swap.go b/protocol/group/urltestgroup/swap.go
 new file mode 100644
 index 000000000..591206b69

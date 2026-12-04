@@ -1,4 +1,4 @@
-From 758e6133eaa50dad56fa4e99e807c673836f4513 Mon Sep 17 00:00:00 2001
+From c3668f79d1b86a0703c9a59abb53de322b6aba1a Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 43/75] sniff: bounded, panic-safe, buffers given back

@@ -1,4 +1,4 @@
-From 33dff4643decd8bae86c1b7c730f4cfe76e64d2e Mon Sep 17 00:00:00 2001
+From c6b20af22d45cf75a4c4c64a6bc73f75570e14ed Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
 Subject: [PATCH 40/75] dns: the provider's DNS as the fallback of a server

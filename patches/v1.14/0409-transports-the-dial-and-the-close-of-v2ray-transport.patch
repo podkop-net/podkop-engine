@@ -1,4 +1,4 @@
-From 2bb56d21a233377562c6b75918391d7ae9c794ee Mon Sep 17 00:00:00 2001
+From b6f74a566a229c64a61ece8058318bbaea9b9b59 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 45/75] transports: the dial and the close of v2ray transports

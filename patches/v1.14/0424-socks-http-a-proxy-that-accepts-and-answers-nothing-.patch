@@ -1,4 +1,4 @@
-From 9d7624635464c69e46e70408d9e1bb0fa98e1909 Mon Sep 17 00:00:00 2001
+From 0dacaec71d1ff0a695a3e968bea9bc5751d7083b Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 3 Dec 2026 23:21:29 +0300
 Subject: [PATCH 60/75] socks, http: a proxy that accepts and answers nothing

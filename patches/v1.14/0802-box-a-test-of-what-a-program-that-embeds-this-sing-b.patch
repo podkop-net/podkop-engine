@@ -1,4 +1,4 @@
-From 92e6a5c02dd82d64ce83dd9e5916c4353348b9fc Mon Sep 17 00:00:00 2001
+From b9eb1cda5d2e7c43bcc0d33eda25fa3be64b3226 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Tue, 24 Nov 2026 23:26:55 +0300
 Subject: [PATCH 72/75] box: a test of what a program that embeds this sing-box

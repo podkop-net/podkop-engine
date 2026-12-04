@@ -1,4 +1,4 @@
-From 7b3a1c42ca326730130d18b629cac9eb82402eba Mon Sep 17 00:00:00 2001
+From b061f8d6e2728cba341c68f3d6b450a9456cbe5f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 57/75] detector: what a block detector reads of each server

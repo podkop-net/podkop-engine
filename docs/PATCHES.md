@@ -242,6 +242,13 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   refused; a refused or failed update changes nothing.
 - Since r28 a `balance` group gets its balancer back when the update that replaced it is undone
   (a later start stage failed); before, it balanced no more.
+- Since r31 a DNS server whose `detour` is an outbound the update replaces or removes is reset
+  (`Box.resetDNSServersThrough`, by the `References` of the transport): the connections it dialed
+  through the outbound of before are closed, and its next query dials through the outbound that
+  has the tag now. Such a connection (DNS over HTTPS, TLS, TCP, UDP) carries many queries, and
+  the replaced outbound is retired, so nothing ended it: the server kept asking through a group
+  that no longer tests or chooses, on the member it was on at the time of the update. The servers
+  without a detour, or through an outbound that stays, keep their connections.
 
 #### 0315 route: a connection a block outbound refused is logged at debug
 `route-block-log` · since r19 · [patch](../patches/v1.14/0315-route-a-connection-a-block-outbound-refused-is-logge.patch)

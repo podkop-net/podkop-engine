@@ -1,4 +1,4 @@
-From c5efaba5287528c223911446e5163e62612a59c3 Mon Sep 17 00:00:00 2001
+From bdd9d6e0c9911bb581a4a3efac66dd1e4650cda5 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
 Subject: [PATCH 35/75] dns: the transports group and provider
