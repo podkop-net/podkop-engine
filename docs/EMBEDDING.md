@@ -43,7 +43,7 @@ this form.
 | `(*fakeip.TableStore).Peek(domain string, isIPv6 bool) (netip.Addr, bool)` (package `dns/transport/fakeip`) | 0405 | r25 | the FakeIP address of a name, without giving one |
 | `adapter.CacheFile.LoadDetectOutcome(key string) (flags byte, fingerprint string, at time.Time, loaded bool)`; the flags `adapter.DetectNoAnswer`, `DetectRefused`, `DetectFailed` | 0421 | r21 | the block detector: what the handshakes with a server met (key: [below](#the-key-of-a-servers-record)) |
 | `(*trafficcontrol.Manager).DetectFlows() map[string]trafficcontrol.DetectFlowSample`, `ForgetDetectFlows(tags []string)`; `DetectFlowSample{Cuts []DetectFlow, LastBigAt, LastDataAt}`, `DetectFlow{Download, Upload, CreatedAt, ClosedAt, PendingSince}`; `(*trafficcontrol.TrackerMetadata).PendingSince() time.Time` | 0421 | r21 | the block detector: the closed and the open connections of each outbound |
-| `(*urltest.HistoryStorage).LoadURLTestFailure(tag string) (time.Time, bool)`, `LoadDownloadResult(tag string) (urltest.DownloadResult, bool)`, `urltest.DownloadResult{At, Received, Stopped}` | 0410 | r21 | the block detector and the page: the last failed URL test, the last download check |
+| `(*urltest.HistoryStorage).LoadURLTestFailure(tag string) (time.Time, bool)`, `LoadDownloadResult(tag string) (urltest.DownloadResult, bool)`, `urltest.DownloadResult{At, Received, Stopped}` | 0410 | r21 | the block detector and the page: the last failed URL test, the last download check. Since r31 a check that stopped may have `Received` 0: its connection stopped before the answer began |
 | `httpclient.DownloadMemory`, `httpclient.NewDownloadMemory()`, `(*DownloadMemory).Forget(way string)`, `SetExcluded(tags []string)` | 0423 | r26 | what the downloaders learned of the ways, kept for the process across instances |
 | `adapter.HTTPDownloaders` (`ResolveDownloader(*option.HTTPClientOptions) (HTTPDownloader, error)`), implemented by `*httpclient.Manager`; `adapter.HTTPDownloader` (`Ways(host string) ([]string, bool)`, `Record(host, way string, err error, took time.Duration, bytes int64)`) | 0423 | r26 | downloads subscriptions and mask lists itself, through the ways of a client |
 | `log.PlatformWriterLevel` (`Level() log.Level`), `log.PlatformWriterColors` (`DisableColors() bool`) | 0411 | r15 | implemented by its platform writer (`box.Options.PlatformLogWriter`): lines of the configured level only, without colours |
@@ -60,6 +60,8 @@ this form.
 | `adapter.DetectOutcomeKey(fingerprint, serverName string, destination M.Socksaddr) string` | 0421 | r29 | the key of the record of a server |
 | `rule.RemoteStart{Empty bool}` | 0402 | r29 | the empty start of remote rule sets for a box, without the environment |
 | `urltest.ContextWithTest(ctx) context.Context` | 0410 | r29 | marks its own dials through a group as tests |
+| `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool` | 0903 | r31 | not used yet: tells that the cache file could not be opened and the box runs without it |
+| `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseSilent(outbound string, since time.Time) int`, `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
 
 How the program reaches them, which decides how a change shows up:
 
@@ -69,6 +71,11 @@ How the program reaches them, which decides how a change shows up:
   FakeIP, `adapter.HTTPDownloaders` on `service.FromContext[adapter.HTTPClientManager]`. A change
   still builds and the feature is quietly gone; podkop-exp's `fork.go` turns it back into a build
   error.
+- **By behaviour** of the box, since r31: a cache file that cannot be opened no longer fails
+  `Start` with `initialize cache-file: …` (0903): the box starts, logs
+  `cache-file: open cache file <path>: running without it, nothing is kept over a restart: <cause>`
+  at the error level, and `StartError` tells the cause. A program that took the failed start for
+  the sign of a bad cache path asks `StartError` after the start.
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
@@ -166,7 +173,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.7-pdk-r31`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.7-pdk-b9cfee67d4f0`) and reads both up to `-pdk-`.
+(`1.14.7-pdk-657af5736d98`) and reads both up to `-pdk-`.
 
 ## Clash API
 

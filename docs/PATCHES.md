@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.7` plus the 72 patches of `patches/v1.14`: the branch
-`podkop-engine-1.14` of podkop-net/sing-box at `b9cfee67d4f05eae7a5b983a5f1559b7796f1586`
+nothing else. The 1.14 line is `v1.14.7` plus the 75 patches of `patches/v1.14`: the branch
+`podkop-engine-1.14` of podkop-net/sing-box at `657af5736d98414305d157fae88527e4b8c4b1ac`
 (`SB_1_14_FORK_COMMIT` in `versions.env`, release r31), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -29,6 +29,7 @@ layer × 100 + place in the layer.
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
+| 09 | 0901–0903 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened; same form as 05 |
 
 Every patch ends with three trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its
 hooks in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`,
@@ -49,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.7 — 72 patches
+## 1.14.7 — 75 patches
 
 ### Layer 00: build
 
@@ -167,6 +168,10 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - `Close` is a reset; idle pooled connections close with those of an unreferenced outbound (since
   r18). Also defines `tls.QUICClientOptions` of 0311. An error XHTTP hides still tells
   `tls.ErrRealityVerification` (since r29).
+- r31: over HTTP/3 a finished request takes its release off the context of the request. The packets
+  a session uploads are requests under one context, the session's, which kept a function for each
+  until the session ended: 17 MB an hour at 1 MB/s of upload on an OpenWrt VM
+  (`TestXHTTPHTTP3RequestLeavesNothingOnContext`).
 
 #### 0307 tools decode-link: share links to outbounds
 `decode-link` · since r11 · [patch](../patches/v1.14/0307-tools-decode-link-share-links-to-outbounds.patch)
@@ -219,6 +224,11 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - sing-box (still 1.14.7) dials the member a group selected, past the group; here a chain is dialed
   through its first URL test group, which judges the dials of its members itself.
   This patch is the test; the change is in 0212.
+- r31: `route/choice.go`, `resolveConnection`: the chain of a routed connection asks a group that
+  chooses the outbound of each connection itself (`adapter.OutboundChooser`, the URL test of 0410)
+  for its choice, and the context carries the choice to the dial through the group; the chain is
+  what the records of the connection are made of. Hooks in 0212 (`route/route.go`,
+  `adapter/experimental.go`).
 
 #### 0314 box: outbounds replaced while the box runs
 `hot-swap` · since r19 · hooks: 0213 · [patch](../patches/v1.14/0314-box-outbounds-replaced-while-the-box-runs.patch)
@@ -260,6 +270,9 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - Since r28 the far end cannot hold the probe or grow its memory: the counter keeps a bounded
   number of holes and fills (past either the probe is not counted), and the drain after the stop
   ends at the first packet stamped after it, at a limit at the latest.
+- r31: the protocol of the capture socket is in the byte order of the network on a big-endian
+  processor too. `htons` swapped the bytes whatever the processor: on MIPS of ath79 the socket was
+  bound to a protocol no packet has, and the capture of every probe counted nothing.
 
 ### Layer 04: behaviour changes in upstream files
 
@@ -299,6 +312,12 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   closed while its new content is stored holds none. The rules of a set no rule uses are dropped and
   its metadata kept (upstream drops both): a program reads what a list holds also of a rule that is
   off.
+- r31: the times of the updates (`rule_set_updater.go`). A set is due by the clock of the wall, read
+  again within an hour: a router that starts with an old clock and sets it later kept the wait it
+  counted at the start. A failed update is tried again after 5 s, doubling to 30 min and never above
+  `update_interval`: a set with a list waited a whole interval, one without was tried every 30 s for
+  ever, through every way of its download. A network reset tries what failed at once
+  (`RuleSetUpdater.ResetNetwork`, called by `Router.ResetNetwork`).
 
 #### 0403 dns: the TCP, TLS and HTTPS transports under loss
 `dns-transport` · since r5 · [patch](../patches/v1.14/0403-dns-the-TCP-TLS-and-HTTPS-transports-under-loss.patch)
@@ -400,6 +419,31 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   testing its members from then (not those that passed within the `loss_interval`). A group that
   was idle begins with a round at its first connection (the router touches the group twice for a
   connection, attached and dialed; the round was skipped).
+- r31: the member of a connection is chosen once (`urltest_choice.go`): `ChooseOutbound`
+  (`adapter.OutboundChooser`) for the router, and the dial takes the choice of its context. In the
+  mode `balance`, and while the test of the selected member was pending, the records of a connection
+  named another member than it went through. A balance counts a connection when it is dialed.
+- r31: the download test runs on its own (`startDownloadTest`), not in the selection and under its
+  lock, where each member that stayed frozen took the 15 s of the test's limit while every other
+  selection waited. The selection keeps the member in use and is made again when the test is done.
+  The test gives up 5 s after its connection, having brought something, stopped bringing more, and
+  that is a download that stopped whatever came before: part of the body, the headers, or only the
+  TLS handshake with the server of the link. Through a protocol that delivers whole frames (a
+  Shadowsocks chunk holds up to 16 KB) a connection frozen after 16 KB ends there, and the test
+  waited for its limit and said "could not run", which holds a member back from nothing. A
+  connection that brought nothing at all is still the test's own failure. A member that stays frozen
+  is tested after 1, 3, then 7 rounds; the test before a switch is made once for a test result of
+  the member.
+- r31: a member whose own server was not reached (`urltest.DialError` through a protocol whose dial
+  contacts only its server) is not tested with a second URL; one that stays down rests from the
+  periodic rounds for 1, 3, then 7 rounds while another outbound answers (`urltest_dead.go`).
+- r31: what the connections of the members in use tell (`urltest_stalled.go`, with the records of
+  0421): three connections that ended after 4–48 KB with no end from the server, in different 2 s,
+  and none that carried more since, bring a download test of the member in use; a download that stops
+  freezes it, and the selection leaves it. Before, a member that began to freeze connections while in
+  use stayed in use. After a test that passed, or could not run, the next one waits an interval, then
+  twice as long each time, up to 8 intervals. And the connections left open on a member the group has
+  left as down, with nothing received since, are closed; one that still receives is left alone.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -443,6 +487,10 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   handshake; www.microsoft.com answered nothing in 20 s). An ECH rejection is retried with the
   server's ECH configuration (upstream's `DialTLSContext`), not taken for a failure of the
   fingerprint (r30).
+- r31: the dial loop is in `dial_fallback.go`, and upstream's `dialContext` is one line. The
+  ClientHello is watched whether the search follows the attempt or rests, and one that goes
+  unanswered while it rests is sent once more over a new connection; before, such a dial waited for
+  the handshake timeout, 15 s (`TestIntegrationHelloWatchedWhileTheFallbackRests`: 0.85 s).
 
 #### 0415 vless: VLESS Encryption of Xray for the outbound; a flow where it cannot work
 `vless` · since r13 (encryption since r14) · [patch](../patches/v1.14/0415-vless-VLESS-Encryption-of-Xray-for-the-outbound-a-fl.patch)
@@ -492,6 +540,13 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - Since r28 the outcome of one server is written four times at once, then once in ten seconds
   (the latest state): a path that let some handshakes through and not others wrote the cache
   file, on flash, for every connection.
+- r31: `DetectFlowSample.BandEnds` keeps every connection that ended in the band with no end from
+  the server, whether its client was waiting or not (a download writes nothing while it waits and
+  leaves no cut), and `Manager.OnBandEnd` tells who listens; `DetectFlowsOf`; `CloseSilent` and
+  `TrackerMetadata.LastDownload` (a packet connection too), for a group that has left an outbound.
+  A connection whose client ended the stream first and whose server's end did not follow within 3 s
+  is kept there as given up (`adapter.LocalEOFMarker`, a hook in `route/conn.go`): through a server
+  that cuts connections on the way it stays open for minutes, and its close told nothing in time.
 
 #### 0422 http client: fallback clients, through which a remote rule-set repeats a failed download
 `http-client-fallback` · since r25 · [patch](../patches/v1.14/0422-http-client-fallback-clients-through-which-a-remote-.patch)
@@ -510,6 +565,9 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   1 MiB), three at once at most; the first list that parses wins.
 - What was learned (`DownloadMemory`) lives with the box, or longer when the embedding program
   keeps it.
+- r31: `adapter.HTTPDownloadFinal`: the answer of the server itself that the file is not there (404
+  or 410 over HTTPS) ends the download of a rule-set: no other way and no fallback client is tried,
+  and the way that brought the answer is not held to have failed.
 
 #### 0424 socks, http: a proxy that accepts and answers nothing ends the dial after the TCP timeout
 `proxy-handshake-timeout` · since r31 · [patch](../patches/v1.14/0424-socks-http-a-proxy-that-accepts-and-answers-nothing-.patch)
@@ -623,6 +681,42 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - `embedder_test.go`: a configuration and a box as podkop-experimental makes them, with everything
   of [EMBEDDING.md](EMBEDDING.md).
 
+### Layer 09: answers where there were none, and a start without the cache file (r31)
+
+#### 0901 dns: a failed exchange is answered SERVFAIL, a server that stopped answering is not waited for
+`dns-failure-answer` · since r31 · [patch](../patches/v1.14/0901-dns-a-failed-exchange-is-answered-SERVFAIL-a-server-.patch)
+- The callers that answer askers (hijack-dns of a NAT session, of a packet and of a connection:
+  `route/dns.go`, `route/dns_nat.go`, `protocol/dns/handle.go`) send SERVFAIL for an exchange that
+  failed (`dns.FailureResponse`); sing-box sent nothing, the asker waited for its own timeout, and
+  dnsmasq kept each such query for 10 s among the 150 it forwards at a time. A query that a rule
+  dropped still gets nothing.
+- `dns/client_silent.go`: a server that failed two queries in a row (counted as 0404 counts them) is
+  taken for silent: a query to it fails at once (`dns.ErrServerSilent`) and still goes out in the
+  background, 16 at a time at most; the first response ends the state, and a network reset does. An
+  exchange fails only when the timeout of the client ends, 10 s, which is as long as dnsmasq keeps
+  the query: SERVFAIL alone came too late. A transport that answers from what it holds (FakeIP,
+  hosts) is never taken for silent: its error is about the question.
+
+#### 0902 dns: a rule-set of addresses only in a rule matched before the response is taken and matches nothing
+`dns-address-only-set` · since r31 · [patch](../patches/v1.14/0902-dns-a-rule-set-of-addresses-only-in-a-rule-matched-b.patch)
+- A rule-set that holds only destination addresses, in a DNS rule without `match_response`, can
+  match no query. sing-box 1.14 refuses it as a use of the legacy address filter: the box does not
+  start (an inline or a local set, a remote one from the cache file), or the remote set is
+  downloaded, refused and downloaded again every 30 s. `dns/address_only_rule_set.go`,
+  `dns/router.go`: the set is taken, matches nothing in that rule, and a warning tells it once per
+  set.
+
+#### 0903 cachefile: a cache file that cannot be opened does not fail the start; a start with nothing to clean writes nothing
+`cachefile-start` · since r31 · [patch](../patches/v1.14/0903-cachefile-a-cache-file-that-cannot-be-opened-does-no.patch)
+- `experimental/cachefile/start_error.go`: a cache file that cannot be opened (a read-only
+  filesystem; jffs2, where bbolt cannot map the file: "invalid argument") is an error in the log and
+  `CacheFile.StartError()`, and the box starts without it: remote rule-sets are downloaded at every
+  start, FakeIP addresses start over, what a group chose is forgotten. Before, the start failed,
+  and every restart after it. The FakeIP store and the remote rule-sets do without such a file with
+  one line (`adapter.CacheFileUnopened`).
+- The transaction that deletes unknown buckets is made only when there is one: it was a write to
+  the file at every start.
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -699,3 +793,6 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `certificate-server-name` | 0702 | `certificate_server_name`, a pinned CA; `vcn` in links |
 | `listener-held` | 0801 | connections an inbound still holds end with it |
 | `embedder-test` | 0802 | test of what an embedding program relies on |
+| `dns-failure-answer` | 0901 | SERVFAIL for a failed DNS exchange; a silent server is not waited for |
+| `dns-address-only-set` | 0902 | a rule-set of addresses only in a DNS rule matches nothing |
+| `cachefile-start` | 0903 | the box starts without a cache file that cannot be opened |
