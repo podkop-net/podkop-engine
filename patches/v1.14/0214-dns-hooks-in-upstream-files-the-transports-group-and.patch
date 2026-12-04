@@ -1,7 +1,7 @@
-From 1b1b4a167122c5dda1100882a94a7ef2d91b77d7 Mon Sep 17 00:00:00 2001
+From 8e835d8778dbb88026eba95a0c975d605fa11bfb Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 18/72] dns, hooks in upstream files: the transports group and
+Subject: [PATCH 18/75] dns, hooks in upstream files: the transports group and
  provider
 
 The lines of upstream files that "dns: the transports group and provider" needs; the feature itself

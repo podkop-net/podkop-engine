@@ -1,7 +1,7 @@
-From 762f850d5a96a9c4392ebe5d2ebd8adaba7ff10c Mon Sep 17 00:00:00 2001
+From 9a9fb994124ec7bd437415cd6f960d93e53ac8eb Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 36/72] probesock: the TCP of a probe connection, for the loss
+Subject: [PATCH 36/75] probesock: the TCP of a probe connection, for the loss
  of a member
 
 The probe sockets of the loss mode: the retransmissions and reordering of a probe connection told
@@ -19,14 +19,14 @@ Pdk-Feature: probesock
 Pdk-Zone: groups
 Pdk-Layer: 03
 ---
- common/probesock/capture_linux.go      | 398 +++++++++++++++++++++++++
- common/probesock/capture_linux_test.go | 298 ++++++++++++++++++
+ common/probesock/capture_linux.go      | 404 +++++++++++++++++++++++++
+ common/probesock/capture_linux_test.go | 307 +++++++++++++++++++
  common/probesock/capture_other.go      |  35 +++
  common/probesock/count.go              | 209 +++++++++++++
- common/probesock/count_test.go         | 383 ++++++++++++++++++++++++
+ common/probesock/count_test.go         | 383 +++++++++++++++++++++++
  common/probesock/probesock.go          | 189 ++++++++++++
  common/probesock/window_linux_test.go  |  57 ++++
- 7 files changed, 1569 insertions(+)
+ 7 files changed, 1584 insertions(+)
  create mode 100644 common/probesock/capture_linux.go
  create mode 100644 common/probesock/capture_linux_test.go
  create mode 100644 common/probesock/capture_other.go
@@ -37,10 +37,10 @@ Pdk-Layer: 03
 
 diff --git a/common/probesock/capture_linux.go b/common/probesock/capture_linux.go
 new file mode 100644
-index 000000000..39a575caa
+index 000000000..6a685ee7e
 --- /dev/null
 +++ b/common/probesock/capture_linux.go
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,404 @@
 +//go:build linux
 +
 +package probesock
@@ -207,8 +207,14 @@ index 000000000..39a575caa
 +	return c, nil
 +}
 +
++// htons is a 16-bit value as the kernel reads it in the byte order of the network: the
++// bytes swapped on a little-endian processor, the value itself on a big-endian one (MIPS
++// of ath79). Swapped there, the protocol of the packet socket named one no packet has, and
++// the capture of every probe counted nothing.
 +func htons(value uint16) uint16 {
-+	return value<<8 | value>>8
++	var bytes [2]byte
++	binary.BigEndian.PutUint16(bytes[:], value)
++	return binary.NativeEndian.Uint16(bytes[:])
 +}
 +
 +func (c *capture) setup() error {
@@ -441,10 +447,10 @@ index 000000000..39a575caa
 +}
 diff --git a/common/probesock/capture_linux_test.go b/common/probesock/capture_linux_test.go
 new file mode 100644
-index 000000000..b9f32135d
+index 000000000..575f1144b
 --- /dev/null
 +++ b/common/probesock/capture_linux_test.go
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,307 @@
 +//go:build linux
 +
 +package probesock
@@ -460,6 +466,7 @@ index 000000000..b9f32135d
 +	"sync/atomic"
 +	"testing"
 +	"time"
++	"unsafe"
 +
 +	"github.com/sagernet/sing/common/control"
 +
@@ -496,6 +503,14 @@ index 000000000..b9f32135d
 +	if err != nil && strings.Contains(err.Error(), "operation not permitted") {
 +		t.Skip("no CAP_NET_RAW: ", err)
 +	}
++}
++
++// The kernel reads the protocol of a packet socket in the byte order of the network: the
++// high byte first in memory, whatever the order of the processor. (The tests of the capture
++// below are the proof on a big-endian one: with the bytes swapped there they count nothing.)
++func TestHtonsBytes(t *testing.T) {
++	value := htons(unix.ETH_P_ALL)
++	require.Equal(t, [2]byte{0x00, 0x03}, *(*[2]byte)(unsafe.Pointer(&value)))
 +}
 +
 +// The probe connection of a context: a small receive buffer, and every byte of it counted

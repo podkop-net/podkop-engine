@@ -1,0 +1,662 @@
+From 530ef81128ec7297c27b23a313c460e8b49e696e Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 4 Dec 2026 08:30:18 +0300
+Subject: [PATCH 73/75] dns: a failed exchange is answered SERVFAIL, a server
+ that stopped answering is not waited for
+
+sing-box sends nothing back for a query whose exchange failed. The asker waits
+for its own timeout, and a forwarder in front of sing-box keeps the query as
+long: dnsmasq for 10 s, at most 150 at a time, after which it refuses every new
+name, those sing-box answers at once (FakeIP, the cache) included. On an OpenWrt
+VM with the DNS server silent and 40 queries a second of names it could not
+resolve, a name answered from FakeIP got through 11 times of 30
+(lab/runs/2026-12-03-vm-confirm, F17).
+
+The callers that answer askers (hijack-dns of a NAT session, of a packet and of
+a connection) now send SERVFAIL for a failed exchange (dns.FailureResponse). A
+query that a rule dropped still gets nothing.
+
+SERVFAIL alone comes when the timeout of the client ends, 10 s, as long as
+dnsmasq keeps the query. So a server that failed two queries in a row, counted
+as the fallback counts them (queries that fail together are one failure), is
+taken for silent: a query to it fails at once and still goes to the server in
+the background, at most 16 at a time; the first response ends the state, and a
+network reset does. A response with an error code is a response.
+
+Pdk-Feature: dns-failure-answer
+Pdk-Zone: core
+Pdk-Layer: 09
+---
+ dns/client.go             |   5 +-
+ dns/client_silent.go      | 230 ++++++++++++++++++++++++++++++++++++++
+ dns/client_silent_test.go | 226 +++++++++++++++++++++++++++++++++++++
+ dns/router.go             |   3 +
+ protocol/dns/handle.go    |   3 +
+ route/dns.go              |   1 +
+ route/dns_nat.go          |   2 +
+ route/dns_nat_test.go     |  38 +++++++
+ 8 files changed, 506 insertions(+), 2 deletions(-)
+ create mode 100644 dns/client_silent.go
+ create mode 100644 dns/client_silent_test.go
+
+diff --git a/dns/client.go b/dns/client.go
+index f78e7a47f..3f401c8fb 100644
+--- a/dns/client.go
++++ b/dns/client.go
+@@ -53,6 +53,7 @@ type Client struct {
+ 	cacheLock         compatible.Map[dnsExchangeKey, chan struct{}]
+ 	backgroundRefresh compatible.Map[dnsCacheKey, struct{}]
+ 	failures          failureLog
++	silent            silentServers
+ 	ipv6IfNoIPv4      bool
+ }
+ 
+@@ -767,7 +768,7 @@ func stripDNSPadding(response *dns.Msg) {
+ }
+ 
+ func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg) (*dns.Msg, error) {
+-	response, err := c.exchangeTransport(ctx, transport, message)
++	response, err := c.exchangeWatched(ctx, transport, message)
+ 	if err == nil {
+ 		stripDNSPadding(response)
+ 		return response, nil
+@@ -780,7 +781,7 @@ func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNST
+ }
+ 
+ func (c *Client) exchangeToTransportAsync(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, callback func(response *dns.Msg, err error)) {
+-	c.exchangeTransportAsync(ctx, transport, message, func(response *dns.Msg, err error) {
++	c.exchangeWatchedAsync(ctx, transport, message, func(response *dns.Msg, err error) {
+ 		if err == nil {
+ 			stripDNSPadding(response)
+ 			callback(response, nil)
+diff --git a/dns/client_silent.go b/dns/client_silent.go
+new file mode 100644
+index 000000000..5ee01877c
+--- /dev/null
++++ b/dns/client_silent.go
+@@ -0,0 +1,230 @@
++package dns
++
++import (
++	"context"
++	"errors"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	R "github.com/sagernet/sing-box/route/rule"
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/logger"
++
++	mDNS "github.com/miekg/dns"
++)
++
++// A failed exchange is answered, and a DNS server that has stopped answering is not
++// waited for by every query (podkop-engine).
++//
++// sing-box sends nothing back for a query whose exchange failed. The asker then waits
++// for its own timeout, and a forwarder in front of sing-box keeps the query for as long:
++// dnsmasq for 10 s, no more than 150 of them at a time, after which it refuses every
++// new name, the ones sing-box would have answered at once (FakeIP, the cache) included.
++// FailureResponse is what the callers that answer askers send instead: SERVFAIL, the
++// answer of a resolver that could not get one.
++//
++// That alone comes too late while a server answers nothing: the exchange fails when the
++// timeout of the client ends, 10 s by default, which is as long as dnsmasq keeps the
++// query. So after silentAfter failures in a row the server is taken for silent. A
++// failure is an exchange that brought no response: a timeout, a refused or broken
++// connection, the fallback of the server included (client_fallback.go: the provider did
++// not answer either). A response with an error code is a response. Failures are counted
++// as the fallback counts them: queries that fail together are one failure, the second
++// is a query that started after the first was counted. That makes two timeouts one
++// after the other with no response between them, some 20 s without any answer.
++//
++// A query to a silent server fails at once. It still goes to the server in the
++// background, no more than silentProbes of them at a time: the first response ends the
++// state, and the query after it is answered as usual. A network reset ends it too. What
++// the state costs when it is wrong is the one query that found it: that takes two
++// timeouts in a row first.
++const (
++	silentAfter = fallbackDownAfter
++	// silentProbes: a probe lives for the timeout of the client at most, so while
++	// queries come a new one leaves every 0.6 s on average (10 s / 16), and a server
++	// that is back is found within that. It is a bound on what a dead server costs, not
++	// a measured time: the number is that of the queries one connection of a DNS
++	// transport carries at a time (transport/multiplexer.go).
++	silentProbes = 16
++)
++
++// ErrServerSilent is the failure of a query that was not sent to wait: its server has
++// answered nothing for silentAfter queries in a row.
++var ErrServerSilent = E.New("the server has stopped answering")
++
++type silentServers struct {
++	access  sync.Mutex
++	servers map[string]*silentServer
++}
++
++type silentServer struct {
++	failures  int
++	countedAt time.Time // the last failure counted
++	silent    bool
++	probes    int // in flight
++}
++
++func (s *silentServers) isSilent(tag string) bool {
++	s.access.Lock()
++	defer s.access.Unlock()
++	server := s.servers[tag]
++	return server != nil && server.silent
++}
++
++// begin tells whether the server is silent, and then whether the query goes out as a
++// probe.
++func (s *silentServers) begin(tag string) (silent bool, probe bool) {
++	s.access.Lock()
++	defer s.access.Unlock()
++	server := s.servers[tag]
++	if server == nil || !server.silent {
++		return false, false
++	}
++	if server.probes >= silentProbes {
++		return true, false
++	}
++	server.probes++
++	return true, true
++}
++
++// done takes the end of an exchange that started at startAt: err is what the transport
++// returned, ctx the context of the query. A probe only tells that the server responds:
++// one that fails was sent to a server already taken for silent, perhaps before it came
++// back, and is no failure in a row.
++func (s *silentServers) done(ctx context.Context, logger logger.ContextLogger, tag string, startAt time.Time, err error, probe bool) {
++	var rcodeError RcodeError
++	answered := err == nil || errors.As(err, &rcodeError)
++	var wasSilent, becameSilent bool
++	s.access.Lock()
++	server := s.servers[tag]
++	if probe && server != nil {
++		server.probes--
++	}
++	switch {
++	case answered:
++		if server != nil {
++			wasSilent = server.silent
++			server.failures, server.silent = 0, false
++		}
++	case probe, errors.Is(err, context.Canceled), errors.Is(err, ErrServerSilent):
++		// a query its asker gave up says nothing about the server
++	default:
++		if server == nil {
++			if s.servers == nil {
++				s.servers = make(map[string]*silentServer)
++			}
++			server = &silentServer{}
++			s.servers[tag] = server
++		}
++		if !server.silent && startAt.After(server.countedAt) {
++			server.failures++
++			server.countedAt = time.Now()
++			if server.failures >= silentAfter {
++				server.silent, becameSilent = true, true
++			}
++		}
++	}
++	if server != nil && !server.silent && server.failures == 0 && server.probes == 0 {
++		delete(s.servers, tag)
++	}
++	s.access.Unlock()
++	if logger == nil {
++		return
++	}
++	if wasSilent {
++		logger.WarnContext(stateContext(ctx), "server ", tag, " answers again")
++	}
++	if becameSilent {
++		logger.WarnContext(stateContext(ctx), E.Cause(err, "server ", tag, " failed ", silentAfter, " times in a row: queries to it fail at once until it answers"))
++	}
++}
++
++// reset forgets the servers: sing-box has left the network they were silent on.
++func (s *silentServers) reset() {
++	s.access.Lock()
++	for tag, server := range s.servers {
++		server.failures, server.silent = 0, false
++		server.countedAt = time.Now()
++		if server.probes == 0 {
++			delete(s.servers, tag)
++		}
++	}
++	s.access.Unlock()
++}
++
++// answersItself tells a transport that answers from what it holds and asks no server
++// (FakeIP, hosts). Its error is about the query (FakeIP gives addresses only, and refuses
++// a TXT or an SRV question), not the silence of a server: it is never taken for silent.
++func answersItself(transport adapter.DNSTransport) bool {
++	switch transport.Type() {
++	case C.DNSTypeFakeIP, C.DNSTypeHosts:
++		return true
++	}
++	return false
++}
++
++// exchangeWatched is exchangeTransport for a server that may be silent.
++func (c *Client) exchangeWatched(ctx context.Context, transport adapter.DNSTransport, message *mDNS.Msg) (*mDNS.Msg, error) {
++	if answersItself(transport) {
++		return c.exchangeTransport(ctx, transport, message)
++	}
++	tag := transport.Tag()
++	silent, probe := c.silent.begin(tag)
++	if silent {
++		if probe {
++			go c.probeSilent(ctx, transport, message.Copy())
++		}
++		return nil, ErrServerSilent
++	}
++	startAt := time.Now()
++	response, err := c.exchangeTransport(ctx, transport, message)
++	c.silent.done(ctx, c.logger, tag, startAt, err, false)
++	return response, err
++}
++
++func (c *Client) exchangeWatchedAsync(ctx context.Context, transport adapter.DNSTransport, message *mDNS.Msg, callback func(response *mDNS.Msg, err error)) {
++	if answersItself(transport) {
++		c.exchangeTransportAsync(ctx, transport, message, callback)
++		return
++	}
++	tag := transport.Tag()
++	silent, probe := c.silent.begin(tag)
++	if silent {
++		if probe {
++			go c.probeSilent(ctx, transport, message.Copy())
++		}
++		callback(nil, ErrServerSilent)
++		return
++	}
++	startAt := time.Now()
++	c.exchangeTransportAsync(ctx, transport, message, func(response *mDNS.Msg, err error) {
++		c.silent.done(ctx, c.logger, tag, startAt, err, false)
++		callback(response, err)
++	})
++}
++
++// probeSilent sends the query of an asker who was not kept waiting: only whether the
++// server responds is taken from it. It does not end with the asker, and not later than
++// the box.
++func (c *Client) probeSilent(ctx context.Context, transport adapter.DNSTransport, message *mDNS.Msg) {
++	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
++	defer cancel()
++	if c.ctx != nil {
++		defer context.AfterFunc(c.ctx, cancel)()
++	}
++	startAt := time.Now()
++	_, err := c.exchangeTransport(ctx, transport, message)
++	c.silent.done(ctx, c.logger, transport.Tag(), startAt, err, true)
++}
++
++// FailureResponse is what an asker is sent for a query whose exchange failed: SERVFAIL
++// in place of the error. A query that a rule dropped keeps its error and gets nothing,
++// as the rule says.
++func FailureResponse(message *mDNS.Msg, response *mDNS.Msg, err error) (*mDNS.Msg, error) {
++	if err == nil || errors.Is(err, R.ErrDrop) || R.IsRejected(err) || len(message.Question) == 0 {
++		return response, err
++	}
++	return FixedResponseStatus(message, mDNS.RcodeServerFailure), nil
++}
+diff --git a/dns/client_silent_test.go b/dns/client_silent_test.go
+new file mode 100644
+index 000000000..fabb146a7
+--- /dev/null
++++ b/dns/client_silent_test.go
+@@ -0,0 +1,226 @@
++package dns
++
++import (
++	"context"
++	"sync"
++	"testing"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	R "github.com/sagernet/sing-box/route/rule"
++	E "github.com/sagernet/sing/common/exceptions"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// silentTestTimeout is the timeout of the client of these tests: a server that answers
++// nothing fails a query after it.
++const silentTestTimeout = 300 * time.Millisecond
++
++func newSilentTest() (*Client, *fallbackTestTransport) {
++	transport := &fallbackTestTransport{TransportAdapter: NewTransportAdapter("test", "remote", nil)}
++	return &Client{ctx: context.Background(), timeout: silentTestTimeout}, transport
++}
++
++// silentTestHangs is a server that answers nothing: the query ends with its deadline.
++func silentTestHangs(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++	<-ctx.Done()
++	return nil, E.Cause(ctx.Err(), "read")
++}
++
++func silentTestExchange(client *Client, transport *fallbackTestTransport) (*mDNS.Msg, error, time.Duration) {
++	ctx, cancel := context.WithTimeout(context.Background(), client.timeout)
++	defer cancel()
++	startAt := time.Now()
++	response, err := client.exchangeToTransport(ctx, transport, freshTestQuery())
++	return response, err, time.Since(startAt)
++}
++
++// Two queries to a server that answers nothing wait for their timeout, one after the
++// other. The third fails at once and still reaches the server; when the server answers
++// again, the query after its first answer is answered.
++func TestSilentServerFailsAtOnce(t *testing.T) {
++	t.Parallel()
++	client, transport := newSilentTest()
++	transport.serve(silentTestHangs)
++	for i := 0; i < silentAfter; i++ {
++		_, err, took := silentTestExchange(client, transport)
++		require.Error(t, err)
++		require.NotErrorIs(t, err, ErrServerSilent, "query %d", i)
++		require.GreaterOrEqual(t, took, silentTestTimeout, "query %d", i)
++	}
++	asked := transport.asked()
++	require.Equal(t, silentAfter, asked)
++	_, err, took := silentTestExchange(client, transport)
++	require.ErrorIs(t, err, ErrServerSilent)
++	require.Less(t, took, silentTestTimeout/2)
++	require.Eventually(t, func() bool { return transport.asked() == asked+1 }, time.Second, 5*time.Millisecond, "the query did not go out in the background")
++
++	transport.serve(fallbackTestAnswers)
++	// the probe on its way fails with its deadline; the next query is the probe that is answered
++	_, err, _ = silentTestExchange(client, transport)
++	require.ErrorIs(t, err, ErrServerSilent)
++	require.Eventually(t, func() bool { return !client.silent.isSilent("remote") }, time.Second, 5*time.Millisecond, "an answer did not end the state")
++	response, err, _ := silentTestExchange(client, transport)
++	require.NoError(t, err)
++	require.Len(t, response.Answer, 1)
++	require.Eventually(t, func() bool {
++		client.silent.access.Lock()
++		defer client.silent.access.Unlock()
++		return len(client.silent.servers) == 0
++	}, 2*time.Second, 5*time.Millisecond, "the state of a server that answers is kept")
++}
++
++// Queries that fail together are one failure, however many they are: the server is not
++// taken for silent after a single timeout.
++func TestSilentServerCountsABatchOnce(t *testing.T) {
++	t.Parallel()
++	client, transport := newSilentTest()
++	transport.serve(silentTestHangs)
++	var group sync.WaitGroup
++	for i := 0; i < 8; i++ {
++		group.Add(1)
++		go func() {
++			defer group.Done()
++			silentTestExchange(client, transport)
++		}()
++	}
++	group.Wait()
++	require.False(t, client.silent.isSilent("remote"))
++	_, err, took := silentTestExchange(client, transport)
++	require.NotErrorIs(t, err, ErrServerSilent)
++	require.GreaterOrEqual(t, took, silentTestTimeout)
++}
++
++// What is not the server's silence is not counted: a response with an error code, a
++// query its asker gave up, and a response between two failures starts the count over.
++func TestSilentServerCountsNoAnswerOnly(t *testing.T) {
++	t.Parallel()
++	client, transport := newSilentTest()
++	transport.serve(fallbackTestServfail)
++	for i := 0; i < 2*silentAfter; i++ {
++		response, err, _ := silentTestExchange(client, transport)
++		require.NoError(t, err)
++		require.Equal(t, mDNS.RcodeServerFailure, response.Rcode)
++	}
++	transport.serve(func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++		return nil, RcodeError(mDNS.RcodeRefused)
++	})
++	for i := 0; i < 2*silentAfter; i++ {
++		response, err, _ := silentTestExchange(client, transport)
++		require.NoError(t, err)
++		require.Equal(t, mDNS.RcodeRefused, response.Rcode)
++	}
++	transport.serve(silentTestHangs)
++	for i := 0; i < 2*silentAfter; i++ {
++		ctx, cancel := context.WithCancel(context.Background())
++		time.AfterFunc(20*time.Millisecond, cancel)
++		_, err := client.exchangeToTransport(ctx, transport, freshTestQuery())
++		require.ErrorIs(t, err, context.Canceled)
++	}
++	for i := 0; i < 2*silentAfter; i++ {
++		transport.serve(silentTestHangs)
++		_, err, _ := silentTestExchange(client, transport)
++		require.Error(t, err)
++		require.NotErrorIs(t, err, ErrServerSilent, "round %d", i)
++		transport.serve(fallbackTestAnswers)
++		_, err, _ = silentTestExchange(client, transport)
++		require.NoError(t, err)
++	}
++}
++
++// No more than silentProbes queries are on their way to a silent server, and the path of
++// the queries hijacked from clients fails at once as well.
++func TestSilentServerBoundsItsProbes(t *testing.T) {
++	t.Parallel()
++	client, transport := newSilentTest()
++	client.timeout = 2 * time.Second
++	transport.serve(fallbackTestFails)
++	for i := 0; i < silentAfter; i++ {
++		_, err, _ := silentTestExchange(client, transport)
++		require.ErrorIs(t, err, errFallbackTestServer)
++		time.Sleep(time.Millisecond) // the next one starts after this one was counted
++	}
++	asked := transport.asked()
++	transport.serve(silentTestHangs)
++	errs := make(chan error, 3*silentProbes)
++	for i := 0; i < 3*silentProbes; i++ {
++		client.exchangeToTransportAsync(context.Background(), transport, freshTestQuery(), func(response *mDNS.Msg, err error) {
++			errs <- err
++		})
++	}
++	for i := 0; i < 3*silentProbes; i++ {
++		select {
++		case err := <-errs:
++			require.ErrorIs(t, err, ErrServerSilent)
++		case <-time.After(time.Second):
++			t.Fatal("a query to a silent server waited")
++		}
++	}
++	require.Eventually(t, func() bool { return transport.asked() == asked+silentProbes }, time.Second, 5*time.Millisecond)
++	time.Sleep(50 * time.Millisecond)
++	require.Equal(t, asked+silentProbes, transport.asked())
++	// a network reset ends the state
++	client.silent.reset()
++	require.False(t, client.silent.isSilent("remote"))
++}
++
++// FakeIP refuses the questions it has no address for (TXT, SRV): that is an answer about
++// the question, and FakeIP is never taken for a server that stopped answering. Before this
++// was told apart, two such questions in a row made the next address question fail.
++func TestSilentServerIsNoTransportThatAnswersItself(t *testing.T) {
++	t.Parallel()
++	client := &Client{ctx: context.Background(), timeout: silentTestTimeout}
++	transport := &fallbackTestTransport{TransportAdapter: NewTransportAdapter(C.DNSTypeFakeIP, "fakeip", nil)}
++	refuses := E.New("only IP queries are supported by fakeip")
++	transport.serve(func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++		if message.Question[0].Qtype != mDNS.TypeA {
++			return nil, refuses
++		}
++		return fallbackTestAnswers(ctx, message)
++	})
++	text := new(mDNS.Msg)
++	text.SetQuestion("example.com.", mDNS.TypeTXT)
++	for i := 0; i < 3*silentAfter; i++ {
++		_, err := client.exchangeToTransport(context.Background(), transport, text)
++		require.ErrorIs(t, err, refuses)
++		time.Sleep(time.Millisecond)
++	}
++	require.False(t, client.silent.isSilent("fakeip"))
++	response, err, _ := silentTestExchange(client, transport)
++	require.NoError(t, err)
++	require.Len(t, response.Answer, 1)
++	errs := make(chan error, 1)
++	client.exchangeToTransportAsync(context.Background(), transport, text, func(response *mDNS.Msg, err error) { errs <- err })
++	require.ErrorIs(t, <-errs, refuses)
++}
++
++// The asker of a failed exchange is sent SERVFAIL; nothing for a query a rule dropped.
++func TestFailureResponse(t *testing.T) {
++	t.Parallel()
++	query := freshTestQuery()
++	query.Id = 4242
++	answer := new(mDNS.Msg).SetReply(query)
++	response, err := FailureResponse(query, answer, nil)
++	require.NoError(t, err)
++	require.Same(t, answer, response)
++
++	for _, failure := range []error{context.DeadlineExceeded, ErrServerSilent, &loggedFailure{E.New("connection refused")}} {
++		response, err = FailureResponse(query, nil, failure)
++		require.NoError(t, err)
++		require.True(t, response.Response)
++		require.Equal(t, uint16(4242), response.Id)
++		require.Equal(t, mDNS.RcodeServerFailure, response.Rcode)
++		require.Equal(t, query.Question, response.Question)
++		_, err = response.Pack()
++		require.NoError(t, err)
++	}
++
++	response, err = FailureResponse(query, nil, R.ErrDrop)
++	require.ErrorIs(t, err, R.ErrDrop)
++	require.Nil(t, response)
++	response, err = FailureResponse(query, nil, &R.RejectedError{Cause: R.ErrDrop})
++	require.True(t, R.IsRejected(err))
++	require.Nil(t, response)
++}
+diff --git a/dns/router.go b/dns/router.go
+index cde45a3ab..634c5a5b6 100644
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -1513,6 +1513,9 @@ func (r *Router) ResetNetwork() {
+ 	if r.providers != nil {
+ 		r.providers.forget() // the output device may have changed
+ 	}
++	if client, isClient := r.client.(*Client); isClient {
++		client.silent.reset()
++	}
+ }
+ 
+ func defaultRuleNeedsLegacyDNSModeFromAddressFilter(rule option.DefaultDNSRule) bool {
+diff --git a/protocol/dns/handle.go b/protocol/dns/handle.go
+index 51dd74500..c3b045ebd 100644
+--- a/protocol/dns/handle.go
++++ b/protocol/dns/handle.go
+@@ -48,6 +48,7 @@ func NewDNSConnection(ctx context.Context, router adapter.DNSRouter, conn net.Co
+ 		}
+ 		metadataInQuery := metadata
+ 		router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {
++			response, err = dns.FailureResponse(&message, response, err)
+ 			if err != nil {
+ 				conn.Close()
+ 				return
+@@ -139,6 +140,7 @@ func NewDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
+ 			}
+ 			metadataInQuery := metadata
+ 			router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {
++				response, err = dns.FailureResponse(&message, response, err)
+ 				if err != nil {
+ 					cancel(err)
+ 					return
+@@ -212,6 +214,7 @@ func newDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
+ 			}
+ 			metadataInQuery := metadata
+ 			router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {
++				response, err = dns.FailureResponse(&message, response, err)
+ 				if err != nil {
+ 					cancel(err)
+ 					return
+diff --git a/route/dns.go b/route/dns.go
+index cacab2a9f..232938fa7 100644
+--- a/route/dns.go
++++ b/route/dns.go
+@@ -60,6 +60,7 @@ func (r *Router) HijackDNSPacket(ctx context.Context, payload []byte, writer N.P
+ 	destination := metadata.Destination
+ 	metadata.Destination = M.Socksaddr{}
+ 	r.dns.ExchangeAsync(adapter.WithContext(ctx, &metadata), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, exchangeErr error) {
++		response, exchangeErr = dns.FailureResponse(&message, response, exchangeErr)
+ 		if exchangeErr == nil {
+ 			exchangeErr = r.writeDNSPacketResponse(&message, response, writer, destination)
+ 		}
+diff --git a/route/dns_nat.go b/route/dns_nat.go
+index a14995a22..431ff6e8a 100644
+--- a/route/dns_nat.go
++++ b/route/dns_nat.go
+@@ -112,6 +112,8 @@ func (h *dnsNatHandler) NewPacketEx(buffer *buf.Buffer, destination M.Socksaddr)
+ 	// DNS rules and the exchange are deeper than the stack a new goroutine has.
+ 	warm.Go(func() {
+ 		h.router.dns.ExchangeAsync(adapter.WithContext(h.ctx, &metadata), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, exchangeErr error) {
++			// a failed exchange is answered SERVFAIL (dns/client_silent.go)
++			response, exchangeErr = dns.FailureResponse(&message, response, exchangeErr)
+ 			if exchangeErr == nil {
+ 				exchangeErr = h.router.writeDNSPacketResponse(&message, response, h.conn, destination)
+ 			}
+diff --git a/route/dns_nat_test.go b/route/dns_nat_test.go
+index a63788369..01fb1263d 100644
+--- a/route/dns_nat_test.go
++++ b/route/dns_nat_test.go
+@@ -11,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	R "github.com/sagernet/sing-box/route/rule"
+ 	"github.com/sagernet/sing/common/buf"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+@@ -309,3 +310,40 @@ func TestDNSNatHandlerGetsThePacketsOfNewSessions(t *testing.T) {
+ 	}
+ 	require.Zero(t, strange.Load(), "packets handed over with another address")
+ }
++
++// failingDNSRouter fails every query with err.
++type failingDNSRouter struct {
++	adapter.DNSRouter
++	err error
++}
++
++func (r failingDNSRouter) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options adapter.DNSQueryOptions, callback func(response *mDNS.Msg, err error)) {
++	callback(nil, r.err)
++}
++
++// A query whose exchange failed is answered SERVFAIL: its asker (dnsmasq) is not left to
++// wait for its own timeout. A query that a rule dropped gets nothing.
++func TestDNSNatAnswersAFailedExchange(t *testing.T) {
++	router, _ := newLoggedRouter(t)
++	router.dns = failingDNSRouter{err: context.DeadlineExceeded}
++	conn := newQueuedNatConn()
++	handler := &dnsNatHandler{router: router, ctx: context.Background(), conn: conn}
++	handler.NewPacketEx(natPacket(dnsQuery(t, "failed.example.")).Buffer, natDestination)
++	select {
++	case answer := <-conn.answers:
++		require.True(t, answer.message.Response)
++		require.Equal(t, mDNS.RcodeServerFailure, answer.message.Rcode)
++		require.Equal(t, "failed.example.", answer.message.Question[0].Name)
++		require.Equal(t, natDestination, answer.destination)
++	case <-time.After(3 * time.Second):
++		t.Fatal("a failed exchange was not answered")
++	}
++
++	router.dns = failingDNSRouter{err: R.ErrDrop}
++	handler.NewPacketEx(natPacket(dnsQuery(t, "dropped.example.")).Buffer, natDestination)
++	select {
++	case answer := <-conn.answers:
++		t.Fatal("a dropped query was answered: ", answer.message)
++	case <-time.After(200 * time.Millisecond):
++	}
++}
+-- 
+2.53.0
+

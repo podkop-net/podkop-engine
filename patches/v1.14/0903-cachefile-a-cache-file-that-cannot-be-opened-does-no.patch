@@ -1,0 +1,416 @@
+From 657af5736d98414305d157fae88527e4b8c4b1ac Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 4 Dec 2026 08:35:54 +0300
+Subject: [PATCH 75/75] cachefile: a cache file that cannot be opened does not
+ fail the start; a start with nothing to clean writes nothing
+
+The cache file holds what makes a start quicker and steadier (the content of
+remote rule-sets, the FakeIP table, the choices of groups); nothing in it is
+needed to run. sing-box refused to start when it could not open the file:
+"initialize cache-file: ... read-only file system" on a read-only filesystem,
+"initialize cache-file: invalid argument" on jffs2, which cannot map a file the
+way bbolt opens it. Every restart failed the same way, so a router had no proxy
+until its storage was repaired; on jffs2 a new installation never started
+(lab/runs/2026-12-03-vm-confirm, F31 and F104).
+
+The failure is now logged as an error and kept (CacheFile.StartError), and the
+box starts. The cache works without the file as it already does after a damaged
+database could not be replaced: nothing is read, every save fails with
+"database not open". Remote rule-sets are then downloaded at every start, FakeIP
+addresses start over, what a group chose is forgotten; a program that embeds
+sing-box reads StartError to tell its user.
+
+A start also wrote to the file every time: the transaction that deletes unknown
+buckets was made whether or not there was one, and a write transaction of bbolt
+writes its pages. The buckets are looked at in a read transaction first.
+
+Pdk-Feature: cachefile-start
+Pdk-Zone: core
+Pdk-Layer: 09
+---
+ adapter/experimental.go                    | 13 ++++
+ dns/transport/fakeip/table_store.go        | 10 ++-
+ experimental/cachefile/cache.go            | 47 +++++++------
+ experimental/cachefile/start_error.go      | 67 +++++++++++++++++++
+ experimental/cachefile/start_error_test.go | 77 ++++++++++++++++++++++
+ route/rule/rule_set_no_cache_file_test.go  | 72 ++++++++++++++++++++
+ route/rule/rule_set_remote.go              |  5 ++
+ 7 files changed, 269 insertions(+), 22 deletions(-)
+ create mode 100644 experimental/cachefile/start_error.go
+ create mode 100644 experimental/cachefile/start_error_test.go
+ create mode 100644 route/rule/rule_set_no_cache_file_test.go
+
+diff --git a/adapter/experimental.go b/adapter/experimental.go
+index d84469154..1123adf33 100644
+--- a/adapter/experimental.go
++++ b/adapter/experimental.go
+@@ -21,6 +21,19 @@ type V2RayServer interface {
+ 	StatsService() ConnectionTracker
+ }
+ 
++// CacheFileStartError is a cache file that tells why it could not be opened at the start
++// (podkop-engine): the box runs without it, and it keeps nothing. nil when it was opened.
++type CacheFileStartError interface {
++	StartError() error
++}
++
++// CacheFileUnopened tells whether the cache file of a box is there and could not be opened:
++// who would read it or save to it then does without, and says nothing for each time.
++func CacheFileUnopened(cacheFile CacheFile) bool {
++	unopened, tells := cacheFile.(CacheFileStartError)
++	return tells && unopened.StartError() != nil
++}
++
+ type CacheFile interface {
+ 	LifecycleService
+ 
+diff --git a/dns/transport/fakeip/table_store.go b/dns/transport/fakeip/table_store.go
+index 547f998dd..a4f9d41c6 100644
+--- a/dns/transport/fakeip/table_store.go
++++ b/dns/transport/fakeip/table_store.go
+@@ -425,9 +425,15 @@ func (s *TableStore) Start() error {
+ 		cacheFile := service.FromContext[adapter.CacheFile](s.ctx)
+ 		if cacheFile != nil && cacheFile.StoreFakeIP() {
+ 			table, isTable := cacheFile.(tableStorage)
+-			if isTable {
++			// a cache file that could not be opened has told so itself (cachefile.StartError):
++			// the addresses are kept in memory, without a line of this store for every read
++			// and save that file would refuse
++			switch {
++			case adapter.CacheFileUnopened(cacheFile):
++				s.logger.Warn("fakeip: the cache file is not open, addresses are not saved")
++			case isTable:
+ 				storage = table
+-			} else {
++			default:
+ 				s.logger.Warn("fakeip: the cache file cannot keep the address table, addresses are not saved")
+ 			}
+ 		}
+diff --git a/experimental/cachefile/cache.go b/experimental/cachefile/cache.go
+index d641d6fa5..cf1bc4594 100644
+--- a/experimental/cachefile/cache.go
++++ b/experimental/cachefile/cache.go
+@@ -61,6 +61,7 @@ type CacheFile struct {
+ 	optimisticTimeout  time.Duration
+ 	DB                 *bbolt.DB
+ 	dbAccess           sync.RWMutex
++	startErr           error // podkop-engine: why the file was not opened (start_error.go)
+ 	saveFakeIPAccess   sync.RWMutex
+ 	saveDomain         map[netip.Addr]string
+ 	saveAddress4       map[string]netip.Addr
+@@ -149,7 +150,8 @@ func (c *CacheFile) Start(stage adapter.StartStage, scope *adapter.Scope) error
+ 	case adapter.StartStateInitialize:
+ 		err := c.start()
+ 		if err != nil {
+-			return err
++			// podkop-engine: the box starts without the file (start_error.go)
++			c.startFailed(err)
+ 		}
+ 		scope.Add(func() error {
+ 			db := c.database()
+@@ -220,28 +222,33 @@ func (c *CacheFile) start() error {
+ 		db.Close()
+ 		return E.Cause(err, "platform chown")
+ 	}
+-	err = db.Batch(func(tx *bbolt.Tx) error {
+-		return tx.ForEach(func(name []byte, b *bbolt.Bucket) error {
+-			if name[0] == 0 {
+-				return b.ForEachBucket(func(k []byte) error {
+-					bucketName := string(k)
+-					if !common.Contains(bucketNameList, bucketName) {
+-						_ = b.DeleteBucket(name)
++	// podkop-engine: the buckets are looked at first, and the transaction that deletes is
++	// made only when one is unknown: a write transaction writes its pages to the file
++	// whether or not it changed anything, at every start (start_error.go)
++	if hasUnknownBuckets(db) {
++		err = db.Batch(func(tx *bbolt.Tx) error {
++			return tx.ForEach(func(name []byte, b *bbolt.Bucket) error {
++				if name[0] == 0 {
++					return b.ForEachBucket(func(k []byte) error {
++						bucketName := string(k)
++						if !common.Contains(bucketNameList, bucketName) {
++							_ = b.DeleteBucket(name)
++						}
++						return nil
++					})
++				} else {
++					bucketName := string(name)
++					if !(common.Contains(bucketNameList, bucketName) || strings.HasPrefix(bucketName, fakeipBucketPrefix)) {
++						_ = tx.DeleteBucket(name)
+ 					}
+-					return nil
+-				})
+-			} else {
+-				bucketName := string(name)
+-				if !(common.Contains(bucketNameList, bucketName) || strings.HasPrefix(bucketName, fakeipBucketPrefix)) {
+-					_ = tx.DeleteBucket(name)
+ 				}
+-			}
+-			return nil
++				return nil
++			})
+ 		})
+-	})
+-	if err != nil {
+-		db.Close()
+-		return err
++		if err != nil {
++			db.Close()
++			return err
++		}
+ 	}
+ 	c.DB = db
+ 	c.moveRuleSetsToFiles()
+diff --git a/experimental/cachefile/start_error.go b/experimental/cachefile/start_error.go
+new file mode 100644
+index 000000000..baac8d28b
+--- /dev/null
++++ b/experimental/cachefile/start_error.go
+@@ -0,0 +1,67 @@
++package cachefile
++
++import (
++	"strings"
++
++	"github.com/sagernet/bbolt"
++	"github.com/sagernet/sing/common"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// A cache file that cannot be opened, and a start that writes nothing (podkop-engine).
++//
++// The cache file holds what makes a start quicker and steadier: the content of remote
++// rule-sets, the FakeIP table, the choices of groups. Nothing in it is needed to run.
++// sing-box refuses to start when it cannot open the file: a filesystem that is read-only
++// or full, or one that cannot map a file the way bbolt opens it (jffs2: "invalid
++// argument"). On a router that means no proxy at all until someone repairs the storage,
++// and every restart fails the same way.
++//
++// The failure is logged as an error and kept (StartError). The box starts, and the cache
++// works without the file as it does after a damaged database could not be replaced
++// (resetDB): nothing is read, and every save fails with "database not open". The cost:
++// remote rule-sets are downloaded at every start, FakeIP addresses start over, what a
++// group chose is forgotten. A program that embeds sing-box reads StartError to tell it.
++//
++// A start also wrote to the file every time: the transaction that deletes unknown
++// buckets was made whether or not there was one, and a write transaction of bbolt
++// writes its pages. hasUnknownBuckets looks first, in a read transaction.
++
++func (c *CacheFile) startFailed(err error) {
++	c.dbAccess.Lock()
++	c.startErr = err
++	c.dbAccess.Unlock()
++	c.logger.Error(E.Cause(err, "open cache file ", c.path, ": running without it, nothing is kept over a restart"))
++}
++
++// StartError is why the cache file could not be opened at the start, nil when it was. The
++// cache then keeps nothing.
++func (c *CacheFile) StartError() error {
++	c.dbAccess.RLock()
++	defer c.dbAccess.RUnlock()
++	return c.startErr
++}
++
++// hasUnknownBuckets tells whether the start has a bucket to delete: the condition of
++// the deleting transaction in start, read without writing.
++func hasUnknownBuckets(db *bbolt.DB) bool {
++	var unknown bool
++	_ = db.View(func(tx *bbolt.Tx) error {
++		return tx.ForEach(func(name []byte, b *bbolt.Bucket) error {
++			if name[0] == 0 {
++				return b.ForEachBucket(func(k []byte) error {
++					if !common.Contains(bucketNameList, string(k)) {
++						unknown = true
++					}
++					return nil
++				})
++			}
++			bucketName := string(name)
++			if !(common.Contains(bucketNameList, bucketName) || strings.HasPrefix(bucketName, fakeipBucketPrefix)) {
++				unknown = true
++			}
++			return nil
++		})
++	})
++	return unknown
++}
+diff --git a/experimental/cachefile/start_error_test.go b/experimental/cachefile/start_error_test.go
+new file mode 100644
+index 000000000..c0239762c
+--- /dev/null
++++ b/experimental/cachefile/start_error_test.go
+@@ -0,0 +1,77 @@
++package cachefile
++
++import (
++	"crypto/sha256"
++	"net/netip"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/sagernet/bbolt"
++	bboltErrors "github.com/sagernet/bbolt/errors"
++	"github.com/sagernet/sing-box/adapter"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A cache file that cannot be opened (here: its path is a directory) does not fail the
++// start. The cache runs without the file: it reads nothing, its saves fail, and it tells
++// why.
++func TestStartWithoutTheFile(t *testing.T) {
++	cacheFile := openTestCacheFile(t, t.TempDir())
++	defer cacheFile.Close()
++	require.Error(t, cacheFile.StartError())
++	require.Nil(t, cacheFile.database())
++	// the later stages of the start, and what the box does with a cache
++	require.NoError(t, cacheFile.Start(adapter.StartStateStart, cacheFile.scope))
++	require.Empty(t, cacheFile.LoadMode())
++	require.ErrorIs(t, cacheFile.StoreMode("rule"), bboltErrors.ErrDatabaseNotOpen)
++	require.Empty(t, cacheFile.LoadSelected("group"))
++	require.ErrorIs(t, cacheFile.StoreSelected("group", "server"), bboltErrors.ErrDatabaseNotOpen)
++	require.Nil(t, cacheFile.LoadRuleSet("list"))
++	require.Error(t, cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("example.com\n"), LastUpdated: time.Unix(100, 0)}))
++	require.Nil(t, cacheFile.FakeIPMetadata())
++	_, _, err := cacheFile.FakeIPLoadTable(func(netip.Addr, string) bool { return true })
++	require.ErrorIs(t, err, bboltErrors.ErrDatabaseNotOpen)
++}
++
++// A file that opens tells no error.
++func TestStartErrorOfAFileThatOpens(t *testing.T) {
++	cacheFile := openTestCacheFile(t, filepath.Join(t.TempDir(), "cache.db"))
++	defer cacheFile.Close()
++	require.NoError(t, cacheFile.StartError())
++	require.NotNil(t, cacheFile.database())
++}
++
++// A start with nothing to clean up writes nothing to the file; a bucket no version knows
++// is still deleted.
++func TestStartWritesNothing(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "cache.db")
++	cacheFile := openTestCacheFile(t, path)
++	require.NoError(t, cacheFile.StoreMode("rule"))
++	require.NoError(t, cacheFile.Close())
++	before, err := os.ReadFile(path)
++	require.NoError(t, err)
++
++	cacheFile = openTestCacheFile(t, path)
++	require.Equal(t, "rule", cacheFile.LoadMode())
++	require.NoError(t, cacheFile.Close())
++	after, err := os.ReadFile(path)
++	require.NoError(t, err)
++	require.Equal(t, sha256.Sum256(before), sha256.Sum256(after), "a start with nothing to do changed the file")
++
++	cacheFile = openTestCacheFile(t, path)
++	require.NoError(t, cacheFile.batch(func(tx *bbolt.Tx) error {
++		_, err := tx.CreateBucket([]byte("of_another_version"))
++		return err
++	}))
++	require.NoError(t, cacheFile.Close())
++	cacheFile = openTestCacheFile(t, path)
++	defer cacheFile.Close()
++	require.NoError(t, cacheFile.view(func(tx *bbolt.Tx) error {
++		require.Nil(t, tx.Bucket([]byte("of_another_version")))
++		require.NotNil(t, tx.Bucket(bucketMode))
++		return nil
++	}))
++}
+diff --git a/route/rule/rule_set_no_cache_file_test.go b/route/rule/rule_set_no_cache_file_test.go
+new file mode 100644
+index 000000000..ff4f80d34
+--- /dev/null
++++ b/route/rule/rule_set_no_cache_file_test.go
+@@ -0,0 +1,72 @@
++package rule_test
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	box "github.com/sagernet/sing-box"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/experimental/deprecated"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A cache file that cannot be opened (podkop-engine, experimental/cachefile/start_error.go):
++// the box starts, a remote rule-set is downloaded and used, FakeIP has its store, and the
++// log and the cache file itself tell that nothing is kept. Before, the start failed with
++// "initialize cache-file: ...", on a read-only filesystem and on jffs2 alike.
++func TestBoxStartsWithoutACacheFile(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "application/json")
++		w.Write([]byte(mixedList))
++	}))
++	t.Cleanup(server.Close)
++	logs := &memLog{}
++	// the path of the cache file is a directory: it cannot be opened as a file
++	directory := t.TempDir()
++	t.Chdir(t.TempDir())
++	// the context the box is made with holds its services: the cache file is read from it,
++	// as a program that embeds sing-box reads it
++	ctx := include.Context(service.ContextWith[deprecated.Manager](context.Background(), deprecated.NewStderrManager(log.StdLogger())))
++	var options option.Options
++	require.NoError(t, options.UnmarshalJSONContext(ctx, []byte(`{
++  "log": {"level": "debug"},
++  "dns": {
++    "servers": [
++      {"type": "udp", "tag": "dns-x", "server": "127.0.0.1", "server_port": 1},
++      {"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"}
++    ],
++    "rules": [{"action": "reject", "query_type": "HTTPS"}, {"rule_set": ["list"], "action": "route", "server": "fakeip"}]
++  },
++  "route": {
++    "rule_set": [{"type": "remote", "tag": "list", "format": "source", "url": "`+server.URL+`", "update_interval": "1h"}],
++    "rules": [{"rule_set": ["list"], "outbound": "direct"}],
++    "final": "direct"
++  },
++  "outbounds": [{"type": "direct", "tag": "direct"}],
++  "experimental": {"cache_file": {"enabled": true, "path": "`+directory+`", "store_fakeip": true}}
++}`)))
++	instance, err := box.New(box.Options{Context: ctx, Options: options, PlatformLogWriter: logs})
++	require.NoError(t, err)
++	require.NoError(t, instance.Start(), "the box must start without its cache file")
++	t.Cleanup(func() { instance.Close() })
++	require.Equal(t, 1, logs.count("running without it"), logs.dump())
++	// the FakeIP store says once that it saves nothing, and tries no read or save
++	require.Equal(t, 1, logs.count("the cache file is not open, addresses are not saved"), logs.dump())
++	require.Zero(t, logs.count("database not open"), logs.dump())
++	cacheFile := service.FromContext[adapter.CacheFile](ctx)
++	require.NotNil(t, cacheFile)
++	reporter, reports := cacheFile.(interface{ StartError() error })
++	require.True(t, reports)
++	require.Error(t, reporter.StartError())
++	ruleSet, loaded := instance.Router().RuleSet("list")
++	require.True(t, loaded)
++	require.Eventually(t, func() bool { return ruleSet.Metadata().ContainsNonIPCIDRRule && logs.count("starting empty") == 0 }, 5*time.Second, 50*time.Millisecond, logs.dump())
++}
+diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
+index 03cfd91b7..dd8dbfa2b 100644
+--- a/route/rule/rule_set_remote.go
++++ b/route/rule/rule_set_remote.go
+@@ -115,6 +115,11 @@ func (s *RemoteRuleSet) String() string {
+ 
+ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.HTTPStartContext) error {
+ 	s.cacheFile = service.FromContext[adapter.CacheFile](s.ctx)
++	if adapter.CacheFileUnopened(s.cacheFile) {
++		// it has told so itself: the set is downloaded at every start, and nothing is said
++		// for each save the file would refuse
++		s.cacheFile = nil
++	}
+ 	transport, err := s.resolveTransport()
+ 	if err != nil {
+ 		return E.Cause(err, "create rule-set http client")
+-- 
+2.53.0
+

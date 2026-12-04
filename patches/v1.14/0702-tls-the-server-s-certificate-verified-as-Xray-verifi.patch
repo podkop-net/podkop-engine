@@ -1,7 +1,7 @@
-From ff7c88eab0cb7f81709aea481f2dfc1e549c69d8 Mon Sep 17 00:00:00 2001
+From 1a34057d13f03aaaf7c8e6b7b74810a6993cc5eb Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 18:34:03 +0300
-Subject: [PATCH 70/72] tls: the server's certificate verified as Xray verifies
+Subject: [PATCH 70/75] tls: the server's certificate verified as Xray verifies
  it: other names, a pinned CA
 
 certificate_server_name is a list of names: the server's certificate is verified against the

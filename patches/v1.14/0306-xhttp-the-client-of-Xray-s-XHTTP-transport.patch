@@ -1,7 +1,7 @@
-From 888452c0b85c7bca2a8870b4d97a16806eef5dd8 Mon Sep 17 00:00:00 2001
+From e2d0aa988668a0fb66febda33e6890a0ddfd8a5d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 25/72] xhttp: the client of Xray's XHTTP transport
+Subject: [PATCH 25/75] xhttp: the client of Xray's XHTTP transport
 
 The XHTTP transport of Xray for the client: packet-up, stream-up and stream-one over HTTP/1.1,
 HTTP/2 and HTTP/3, the download leg, BBR and the Chrome QUIC profile over HTTP/3, the backoff, the
@@ -37,38 +37,39 @@ Pdk-Feature: xhttp
 Pdk-Zone: protocols
 Pdk-Layer: 03
 ---
- common/tls/quic_config.go                |  43 ++
- common/tls/utls_quic.go                  |  57 +++
- option/v2ray_xhttp.go                    | 154 ++++++
- option/v2ray_xhttp_schema.go             |  12 +
- option/v2ray_xhttp_test.go               | 136 ++++++
- transport/v2rayxhttp/browser.go          | 198 ++++++++
- transport/v2rayxhttp/browser_test.go     |  78 +++
- transport/v2rayxhttp/churn_test.go       |  50 ++
- transport/v2rayxhttp/client.go           | 361 ++++++++++++++
- transport/v2rayxhttp/client_test.go      | 546 +++++++++++++++++++++
- transport/v2rayxhttp/config.go           | 411 ++++++++++++++++
- transport/v2rayxhttp/config_test.go      | 144 ++++++
- transport/v2rayxhttp/conn.go             | 549 +++++++++++++++++++++
- transport/v2rayxhttp/error_test.go       |  28 ++
- transport/v2rayxhttp/frame_size.go       |  73 +++
- transport/v2rayxhttp/frame_size_test.go  | 116 +++++
- transport/v2rayxhttp/http3.go            | 288 +++++++++++
- transport/v2rayxhttp/http3_stub.go       |  16 +
- transport/v2rayxhttp/http3_test.go       | 161 +++++++
- transport/v2rayxhttp/many_test.go        |  82 ++++
- transport/v2rayxhttp/pool.go             | 583 +++++++++++++++++++++++
- transport/v2rayxhttp/reality.go          |  13 +
- transport/v2rayxhttp/reality_stub.go     |   9 +
- transport/v2rayxhttp/request.go          | 220 +++++++++
- transport/v2rayxhttp/reset_http3_test.go |  65 +++
- transport/v2rayxhttp/reset_test.go       | 356 ++++++++++++++
- transport/v2rayxhttp/review2_test.go     | 189 ++++++++
- transport/v2rayxhttp/review_test.go      | 350 ++++++++++++++
- transport/v2rayxhttp/server_test.go      | 395 +++++++++++++++
- transport/v2rayxhttp/upload.go           | 351 ++++++++++++++
- transport/v2rayxhttp/upload_end_test.go  |  81 ++++
- 31 files changed, 6115 insertions(+)
+ common/tls/quic_config.go                  |  43 ++
+ common/tls/utls_quic.go                    |  57 ++
+ option/v2ray_xhttp.go                      | 154 ++++++
+ option/v2ray_xhttp_schema.go               |  12 +
+ option/v2ray_xhttp_test.go                 | 136 +++++
+ transport/v2rayxhttp/browser.go            | 198 +++++++
+ transport/v2rayxhttp/browser_test.go       |  78 +++
+ transport/v2rayxhttp/churn_test.go         |  50 ++
+ transport/v2rayxhttp/client.go             | 361 +++++++++++++
+ transport/v2rayxhttp/client_test.go        | 546 +++++++++++++++++++
+ transport/v2rayxhttp/config.go             | 411 +++++++++++++++
+ transport/v2rayxhttp/config_test.go        | 144 +++++
+ transport/v2rayxhttp/conn.go               | 549 +++++++++++++++++++
+ transport/v2rayxhttp/error_test.go         |  28 +
+ transport/v2rayxhttp/frame_size.go         |  73 +++
+ transport/v2rayxhttp/frame_size_test.go    | 116 ++++
+ transport/v2rayxhttp/http3.go              | 295 +++++++++++
+ transport/v2rayxhttp/http3_context_test.go |  96 ++++
+ transport/v2rayxhttp/http3_stub.go         |  16 +
+ transport/v2rayxhttp/http3_test.go         | 161 ++++++
+ transport/v2rayxhttp/many_test.go          |  82 +++
+ transport/v2rayxhttp/pool.go               | 583 +++++++++++++++++++++
+ transport/v2rayxhttp/reality.go            |  13 +
+ transport/v2rayxhttp/reality_stub.go       |   9 +
+ transport/v2rayxhttp/request.go            | 220 ++++++++
+ transport/v2rayxhttp/reset_http3_test.go   |  65 +++
+ transport/v2rayxhttp/reset_test.go         | 356 +++++++++++++
+ transport/v2rayxhttp/review2_test.go       | 189 +++++++
+ transport/v2rayxhttp/review_test.go        | 350 +++++++++++++
+ transport/v2rayxhttp/server_test.go        | 395 ++++++++++++++
+ transport/v2rayxhttp/upload.go             | 351 +++++++++++++
+ transport/v2rayxhttp/upload_end_test.go    |  81 +++
+ 32 files changed, 6218 insertions(+)
  create mode 100644 common/tls/quic_config.go
  create mode 100644 common/tls/utls_quic.go
  create mode 100644 option/v2ray_xhttp.go
@@ -86,6 +87,7 @@ Pdk-Layer: 03
  create mode 100644 transport/v2rayxhttp/frame_size.go
  create mode 100644 transport/v2rayxhttp/frame_size_test.go
  create mode 100644 transport/v2rayxhttp/http3.go
+ create mode 100644 transport/v2rayxhttp/http3_context_test.go
  create mode 100644 transport/v2rayxhttp/http3_stub.go
  create mode 100644 transport/v2rayxhttp/http3_test.go
  create mode 100644 transport/v2rayxhttp/many_test.go
@@ -3155,10 +3157,10 @@ index 000000000..9e55e700a
 +}
 diff --git a/transport/v2rayxhttp/http3.go b/transport/v2rayxhttp/http3.go
 new file mode 100644
-index 000000000..abbe3759c
+index 000000000..e3b3181bf
 --- /dev/null
 +++ b/transport/v2rayxhttp/http3.go
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,295 @@
 +//go:build with_quic
 +
 +package v2rayxhttp
@@ -3319,10 +3321,16 @@ index 000000000..abbe3759c
 +type laneBody struct {
 +	io.ReadCloser
 +	release func()
++	// stop takes release off the context of the request. The packets a session
++	// uploads are requests under one context, the session's: it kept a function
++	// for every finished one until the session ended (lab: 17 MB an hour at
++	// 1 MB/s of upload).
++	stop func() bool
 +}
 +
 +func (b *laneBody) Close() error {
 +	err := b.ReadCloser.Close()
++	b.stop()
 +	b.release()
 +	return err
 +}
@@ -3422,9 +3430,10 @@ index 000000000..abbe3759c
 +		release()
 +		return nil, err
 +	}
-+	response.Body = &laneBody{response.Body, release}
++	body := &laneBody{ReadCloser: response.Body, release: release}
 +	// a request given up by its context frees its stream as well
-+	context.AfterFunc(request.Context(), release)
++	body.stop = context.AfterFunc(request.Context(), release)
++	response.Body = body
 +	return response, nil
 +}
 +
@@ -3446,6 +3455,108 @@ index 000000000..abbe3759c
 +	for i, lane := range lanes {
 +		lane.close(conns[i])
 +	}
++}
+diff --git a/transport/v2rayxhttp/http3_context_test.go b/transport/v2rayxhttp/http3_context_test.go
+new file mode 100644
+index 000000000..40dc97bc4
+--- /dev/null
++++ b/transport/v2rayxhttp/http3_context_test.go
+@@ -0,0 +1,96 @@
++//go:build with_quic
++
++package v2rayxhttp
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/quic-go/http3"
++	"github.com/sagernet/sing-box/common/tls"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json/badoption"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// sessionContext stands for the context of a session, which is never done
++// while its requests come and go, and counts the functions waiting on it:
++// context.AfterFunc registers through the AfterFunc method of a context that
++// has one.
++type sessionContext struct {
++	done    chan struct{}
++	waiting atomic.Int64
++}
++
++func (c *sessionContext) Deadline() (time.Time, bool) { return time.Time{}, false }
++func (c *sessionContext) Done() <-chan struct{}       { return c.done }
++func (c *sessionContext) Err() error                  { return nil }
++func (c *sessionContext) Value(any) any               { return nil }
++
++func (c *sessionContext) AfterFunc(func()) (stop func() bool) {
++	c.waiting.Add(1)
++	var once sync.Once
++	return func() bool {
++		stopped := false
++		once.Do(func() {
++			stopped = true
++			c.waiting.Add(-1)
++		})
++		return stopped
++	}
++}
++
++// The packets of an upload are requests under the context of their session. A
++// finished request must leave nothing on that context: what it left stayed
++// until the session ended, a function for every packet uploaded.
++func TestXHTTPHTTP3RequestLeavesNothingOnContext(t *testing.T) {
++	certificateServer := httptest.NewUnstartedServer(nil)
++	certificateServer.StartTLS()
++	serverTLS := certificateServer.TLS.Clone()
++	certificateServer.Close()
++	serverTLS.NextProtos = []string{http3.NextProtoH3}
++	packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	server := &http3.Server{
++		Handler:   http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) { writer.Write([]byte("ok")) }),
++		TLSConfig: serverTLS,
++	}
++	go server.Serve(packetConn)
++	t.Cleanup(func() {
++		server.Close()
++		packetConn.Close()
++	})
++	tlsConfig, err := tls.NewClient(context.Background(), log.StdLogger(), "example.com", option.OutboundTLSOptions{
++		Enabled: true, Insecure: true, ServerName: "example.com", ALPN: badoption.Listable[string]{"h3"},
++	})
++	require.NoError(t, err)
++	newConnection, err := newHTTP3Connections(N.SystemDialer, M.SocksaddrFromNet(packetConn.LocalAddr()), tlsConfig, 0)
++	require.NoError(t, err)
++	connection := newConnection()
++	t.Cleanup(connection.close)
++
++	session := &sessionContext{done: make(chan struct{})}
++	const requests = 50
++	for i := 0; i < requests; i++ {
++		request, err := http.NewRequestWithContext(session, http.MethodPost, "https://example.com/", http.NoBody)
++		require.NoError(t, err)
++		response, err := connection.roundTrip(request)
++		require.NoError(t, err, "request %d", i)
++		require.Equal(t, http.StatusOK, response.StatusCode)
++		require.NoError(t, discardBody(response.Body))
++	}
++	// the HTTP/3 client takes its own off when the stream is done, a moment
++	// after the body is closed
++	require.Eventually(t, func() bool { return session.waiting.Load() == 0 }, 5*time.Second, 10*time.Millisecond,
++		"%d functions wait on the session's context after %d finished requests", session.waiting.Load(), requests)
 +}
 diff --git a/transport/v2rayxhttp/http3_stub.go b/transport/v2rayxhttp/http3_stub.go
 new file mode 100644

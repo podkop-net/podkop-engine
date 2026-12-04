@@ -1,7 +1,7 @@
-From 96c7e299a70907784deecc79e9cd3f42a434e9e7 Mon Sep 17 00:00:00 2001
+From 758e6133eaa50dad56fa4e99e807c673836f4513 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 43/72] sniff: bounded, panic-safe, buffers given back
+Subject: [PATCH 43/75] sniff: bounded, panic-safe, buffers given back
 
 The CRYPTO frames of a QUIC Initial are bounded, the TLS server handshake stops once the ClientHello
 is captured, a panicking sniffer fails its connection (its stack logged once a minute), a datagram
@@ -698,7 +698,7 @@ index 000000000..1bc9f6776
 +	}
 +}
 diff --git a/route/route.go b/route/route.go
-index b7874ac1e..d6e548ccd 100644
+index 8bae20758..a45b65bbc 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -8,6 +8,7 @@ import (
@@ -717,7 +717,7 @@ index b7874ac1e..d6e548ccd 100644
  		buf.ReleaseMulti(buffers)
  		return err
  	}
-@@ -280,6 +282,8 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -281,6 +283,8 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  	}
  	selectedRule, _, _, packetBuffers, err := r.matchRule(ctx, &metadata, nil, conn)
  	if err != nil {
@@ -726,7 +726,7 @@ index b7874ac1e..d6e548ccd 100644
  		N.ReleaseMultiPacketBuffer(packetBuffers)
  		return err
  	}
-@@ -390,6 +394,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -392,6 +396,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  				packetSniffers = defaultPacketSniffers
  			}
  			sniffErr := sniff.PeekPacket(ctx, &metadata, firstPacket, packetSniffers...)
@@ -734,7 +734,7 @@ index b7874ac1e..d6e548ccd 100644
  			metadata.SnifferNames = action.SnifferNames
  			metadata.SniffError = sniffErr
  			if sniffErr != nil {
-@@ -774,6 +779,51 @@ match:
+@@ -776,6 +781,51 @@ match:
  	return
  }
  
@@ -786,7 +786,7 @@ index b7874ac1e..d6e548ccd 100644
  func (r *Router) actionSniff(
  	ctx context.Context, metadata *adapter.InboundContext, action *R.RuleActionSniff,
  	inputConn net.Conn, inputPacketConn N.PacketConn, inputBuffers []*buf.Buffer, inputPacketBuffers []*N.PacketBuffer,
-@@ -815,6 +865,7 @@ func (r *Router) actionSniff(
+@@ -817,6 +867,7 @@ func (r *Router) actionSniff(
  			action.Timeout,
  			streamSniffers...,
  		)
@@ -794,7 +794,7 @@ index b7874ac1e..d6e548ccd 100644
  		metadata.SnifferNames = action.SnifferNames
  		metadata.SniffError = err
  		if err == nil {
-@@ -873,6 +924,11 @@ func (r *Router) actionSniff(
+@@ -875,6 +926,11 @@ func (r *Router) actionSniff(
  			goto finally
  		}
  		for {
@@ -806,7 +806,7 @@ index b7874ac1e..d6e548ccd 100644
  			var (
  				sniffBuffer = buf.NewPacket()
  				destination M.Socksaddr
-@@ -933,6 +989,7 @@ func (r *Router) actionSniff(
+@@ -935,6 +991,7 @@ func (r *Router) actionSniff(
  			goto finally
  		}
  	finally:
@@ -930,7 +930,7 @@ index 000000000..cb0907c55
 +	N.ReleaseMultiPacketBuffer(packetBuffers)
 +}
 diff --git a/route/router.go b/route/router.go
-index 776c4d6a7..912ac52d2 100644
+index 6559ba5da..f16fe0e93 100644
 --- a/route/router.go
 +++ b/route/router.go
 @@ -53,6 +53,8 @@ type Router struct {

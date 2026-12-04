@@ -1,7 +1,7 @@
-From 0687cdabe3f70039b0b2e67638abc596a4db2bf3 Mon Sep 17 00:00:00 2001
+From 2fa20820e5e9ce98d6250a90078dbedbb2c53500 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 12:55:34 +0300
-Subject: [PATCH 68/72] urltest: the loss of members over QUIC (hysteria2,
+Subject: [PATCH 68/75] urltest: the loss of members over QUIC (hysteria2,
  tuic)
 
 The loss mode counted a member's loss by the retransmissions of a TCP connection of its own to
@@ -892,7 +892,7 @@ index 000000000..d157ee4e5
 +// more than its loss costs. TUIC was not measured and is priced as hysteria2.
 +var quicLossPrice = lossPrice{perRTT: 1, perLoss: -10.28, perLossRTT: 0.5438, minRTT: 20}
 diff --git a/protocol/group/urltestgroup/urltest_loss_test.go b/protocol/group/urltestgroup/urltest_loss_test.go
-index 5835513bf..464d7f2a2 100644
+index 2702324aa..edc86a3ee 100644
 --- a/protocol/group/urltestgroup/urltest_loss_test.go
 +++ b/protocol/group/urltestgroup/urltest_loss_test.go
 @@ -27,12 +27,82 @@ import (

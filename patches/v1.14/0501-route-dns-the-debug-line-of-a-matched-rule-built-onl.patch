@@ -1,7 +1,7 @@
-From a60c989bd7962ef5cda74ee0cd632321bb5dd2fa Mon Sep 17 00:00:00 2001
+From 23e29939c4a33af89c89468e41ca196b084f26a7 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 08:45:15 +0300
-Subject: [PATCH 61/72] route, dns: the debug line of a matched rule built only
+Subject: [PATCH 61/75] route, dns: the debug line of a matched rule built only
  when it is logged
 
 The routers built the description of every matched rule (Rule.String) on each connection and
@@ -51,10 +51,10 @@ index a81f9c6aa..9562b221e 100644
  
  type exchangeWithRulesResult struct {
 diff --git a/route/route.go b/route/route.go
-index 19bc4eca0..048b79a9f 100644
+index 4de4818a6..eae285919 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -374,12 +374,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -376,12 +376,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  		if !currentRule.Match(&metadata) {
  			continue
  		}
@@ -68,7 +68,7 @@ index 19bc4eca0..048b79a9f 100644
  		switch action := currentRule.Action().(type) {
  		case *R.RuleActionSniff:
  			if metadata.Network == N.NetworkICMP {
-@@ -723,12 +718,7 @@ match:
+@@ -725,12 +720,7 @@ match:
  		if !currentRule.Match(metadata) {
  			continue
  		}

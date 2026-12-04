@@ -1,7 +1,7 @@
-From cbd01de653e199b23310763e58122ff4981aa815 Mon Sep 17 00:00:00 2001
+From d0c910a1488165355c6bb0610085501a829ddfc2 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 16/72] route, hooks in upstream files: a chain with a URL test
+Subject: [PATCH 16/75] route, hooks in upstream files: a chain with a URL test
  is dialed through the URL test
 
 The lines of upstream files that "route: a chain with a URL test is dialed through the URL test"
@@ -11,10 +11,30 @@ Pdk-Feature: route-chain
 Pdk-Zone: core
 Pdk-Layer: 02
 ---
- route/conn.go  | 22 +++++-----------------
- route/route.go | 14 ++++++++++++++
- 2 files changed, 19 insertions(+), 17 deletions(-)
+ adapter/experimental.go | 11 +++++++++++
+ route/conn.go           | 22 +++++-----------------
+ route/route.go          | 20 ++++++++++++++++++--
+ 3 files changed, 34 insertions(+), 19 deletions(-)
 
+diff --git a/adapter/experimental.go b/adapter/experimental.go
+index 7df508d49..c314a79f1 100644
+--- a/adapter/experimental.go
++++ b/adapter/experimental.go
+@@ -160,3 +160,14 @@ type URLTestGroup interface {
+ 	URLTest(ctx context.Context) (map[string]uint16, error)
+ 	PerformUpdateCheck()
+ }
++
++// OutboundChooser is a group that chooses the outbound of each connection itself
++// (podkop-engine): its choice for one connection may be another than Selected tells, the
++// member of a balance the source of the connection falls on, or another member while the
++// test of the selected one is pending. The router asks for the choice when it routes a
++// connection, puts it in the chain it records, and dials through the group with the context
++// it got back: the group then dials the outbound it chose, so that the records name the
++// outbound the connection went through. nil when the group has no outbound for the network.
++type OutboundChooser interface {
++	ChooseOutbound(ctx context.Context, network string) (context.Context, Outbound)
++}
 diff --git a/route/conn.go b/route/conn.go
 index 66bdcf0a7..465733af8 100644
 --- a/route/conn.go
@@ -71,10 +91,20 @@ index 66bdcf0a7..465733af8 100644
  
  func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) {
 diff --git a/route/route.go b/route/route.go
-index 282543f7b..f199451cf 100644
+index 282543f7b..6325001ff 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -191,6 +191,20 @@ func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbo
+@@ -145,7 +145,8 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 	if selectedRule == nil {
+ 		selectedOutbound = r.outbound.Default()
+ 	}
+-	chain, err := resolveOutbound(selectedOutbound, N.NetworkTCP)
++	// podkop-engine: the outbound of this connection, chosen once (choice.go)
++	ctx, chain, err := resolveConnection(ctx, selectedOutbound, N.NetworkTCP)
+ 	if err != nil {
+ 		buf.ReleaseMulti(buffers)
+ 		return err
+@@ -191,6 +192,20 @@ func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbo
  	return chain, nil
  }
  
@@ -95,6 +125,16 @@ index 282543f7b..f199451cf 100644
  func registerInterrupt(chain []adapter.Outbound, closer io.Closer, onClose N.CloseHandlerFunc) N.CloseHandlerFunc {
  	var removers []func()
  	for _, outbound := range chain {
+@@ -303,7 +318,8 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+ 	if selectedRule == nil || selectReturn {
+ 		selectedOutbound = r.outbound.Default()
+ 	}
+-	chain, err := resolveOutbound(selectedOutbound, N.NetworkUDP)
++	// podkop-engine: the outbound of this connection, chosen once (choice.go)
++	ctx, chain, err := resolveConnection(ctx, selectedOutbound, N.NetworkUDP)
+ 	if err != nil {
+ 		N.ReleaseMultiPacketBuffer(packetBuffers)
+ 		return err
 -- 
 2.53.0
 

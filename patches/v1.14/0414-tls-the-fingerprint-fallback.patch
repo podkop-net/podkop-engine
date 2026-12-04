@@ -1,7 +1,7 @@
-From ca53b3c899a6aa66cad2f84f2bf11269045bdc75 Mon Sep 17 00:00:00 2001
+From c003d20fbf7ff0bdc69ec069bc39847af0e2be69 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 50/72] tls: the fingerprint fallback
+Subject: [PATCH 50/75] tls: the fingerprint fallback
 
 When a ClientHello of the configured uTLS fingerprint gets no acknowledgment, a dial goes on with
 another one: the hello without X25519MLKEM768 first, then firefox; the choice is kept in the cache
@@ -20,13 +20,14 @@ Pdk-Zone: protocols
 Pdk-Layer: 04
 ---
  box.go                                 |    4 +
- common/tls/client.go                   |   90 ++-
+ common/tls/client.go                   |   24 +-
  common/tls/detour_test.go              |  165 ++++
+ common/tls/dial_fallback.go            |  121 +++
  common/tls/ech.go                      |    6 +
  common/tls/ech_fallback_test.go        |  106 +++
- common/tls/hello_watch.go              |  116 +++
+ common/tls/hello_watch.go              |  119 +++
  common/tls/hello_watch_linux.go        |  100 +++
- common/tls/hello_watch_linux_test.go   |  336 ++++++++
+ common/tls/hello_watch_linux_test.go   |  423 ++++++++++
  common/tls/hello_watch_stub.go         |    9 +
  common/tls/ktls.go                     |    6 +
  common/tls/reality_client.go           |   80 +-
@@ -39,8 +40,9 @@ Pdk-Layer: 04
  common/tls/utls_mlkem.go               |   27 +
  experimental/cachefile/utls_choice.go  |   43 +
  option/experimental.go                 |   15 +
- 20 files changed, 3024 insertions(+), 8 deletions(-)
+ 21 files changed, 3165 insertions(+), 12 deletions(-)
  create mode 100644 common/tls/detour_test.go
+ create mode 100644 common/tls/dial_fallback.go
  create mode 100644 common/tls/ech_fallback_test.go
  create mode 100644 common/tls/hello_watch.go
  create mode 100644 common/tls/hello_watch_linux.go
@@ -69,7 +71,7 @@ index a851a313c..329a8e31d 100644
  	err := checkDebugOptions(debugOptions)
  	if err != nil {
 diff --git a/common/tls/client.go b/common/tls/client.go
-index 1d4826501..e6c554139 100644
+index 1d4826501..3e5e06bfd 100644
 --- a/common/tls/client.go
 +++ b/common/tls/client.go
 @@ -43,6 +43,16 @@ func parseTLSSpoofOptions(serverName string, options option.OutboundTLSOptions)
@@ -89,96 +91,27 @@ index 1d4826501..e6c554139 100644
  func applyTLSSpoof(conn net.Conn, spoof string, method tlsspoof.Method) (net.Conn, error) {
  	if spoof == "" {
  		return conn, nil
-@@ -193,16 +203,82 @@ func (d *defaultDialer) DialTLSContext(ctx context.Context, destination M.Socksa
- 	return d.dialContext(ctx, destination, retryConfig)
+@@ -194,17 +204,9 @@ func (d *defaultDialer) DialTLSContext(ctx context.Context, destination M.Socksa
  }
  
--func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr, config Config) (Conn, error) {
+ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr, config Config) (Conn, error) {
 -	conn, err := d.dialer.DialContext(ctx, N.NetworkTCP, destination)
 -	if err != nil {
 -		return nil, err
-+func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr, baseConfig Config) (Conn, error) {
-+	// Inside the connection of another outbound the socket is not the server's: there is
-+	// no ClientHello of this client to watch on it, and a forged one would be sent to the
-+	// server of the tunnel, into its connection (podkop-engine).
-+	tunnel := throughTunnel(d.dialer)
-+	var fallback fingerprintDial
-+	// the configuration of this dial: DialTLSContext retries an ECH rejection with a clone that
-+	// carries the server's ECH configuration, and the candidates are made of it
-+	if fallbackConfig, hasFallback := baseConfig.(fingerprintFallbackConfig); hasFallback && !tunnel {
-+		fallback = fallbackConfig.fingerprintDial()
- 	}
+-	}
 -	tlsConn, err := aTLS.ClientHandshake(ctx, conn, config)
 -	if err != nil {
 -		if !errors.Is(err, errRealityVerificationFailed) {
-+	if tunnel {
-+		if spoofing, canSpoof := d.config.(spoofingConfig); canSpoof && spoofing.spoofs() {
-+			return nil, E.New("tls.spoof does not work through a detour to a proxy outbound")
-+		}
-+	}
-+	if fallback != nil {
-+		err := fallback.ready(ctx, destination)
-+		if err != nil {
-+			return nil, err
-+		}
-+		defer fallback.done()
-+	}
-+	for {
-+		conn, err := d.dialer.DialContext(ctx, N.NetworkTCP, destination)
-+		if err != nil {
-+			return nil, err
-+		}
-+		config := baseConfig
-+		var watch *helloWatch
-+		if fallback != nil {
-+			var watched bool
-+			config, watched = fallback.attempt(conn)
-+			if watched {
-+				watch = watchClientHello(conn)
-+			}
-+		}
-+		tlsConn, err := aTLS.ClientHandshake(ctx, conn, config)
-+		unanswered := watch.stop()
-+		if fallback == nil && !tunnel {
-+			// the fallback is off, so nothing else records the outcome for the block detector.
-+			// Only for a direct dial: a handshake through a detour times out on the tunnel, not
-+			// on the server's path, so recording it would feed the detector a false failure.
-+			if recorder, ok := d.config.(detectRecorder); ok {
-+				recorder.recordDetectOutcome(ctx, destination, err)
-+			}
-+		}
-+		// a handshake that completed in the instant the watch gave the connection up has
-+		// a closed socket under it
-+		if err == nil && !unanswered {
-+			if fallback != nil {
-+				fallback.answered()
-+			}
-+			return withReadWait(tlsConn), nil
-+		}
-+		// after a failed REALITY verification the connection belongs to the request a browser
-+		// would make, which runs in the background and closes it (upstream 1.14.7)
-+		if unanswered || !errors.Is(err, ErrRealityVerification) {
- 			conn.Close()
- 		}
-+		if unanswered {
-+			again, fallbackErr := fallback.unanswered(destination)
-+			if again {
-+				continue
-+			}
-+			return nil, fallbackErr
-+		}
-+		// an ECH rejection is no matter of the fingerprint: DialTLSContext retries it with a
-+		// clone of the configuration that carries the server's ECH configuration
-+		var echErr *tls.ECHRejectionError
-+		if errors.As(err, &echErr) && len(echErr.RetryConfigList) > 0 {
-+			return nil, err
-+		}
-+		if fallback != nil && fallback.failed(ctx, destination, err) {
-+			continue
-+		}
- 		return nil, err
- 	}
+-			conn.Close()
+-		}
+-		return nil, err
+-	}
++	// podkop-engine: the dial with its ClientHello watched and the fingerprint fallback
++	// (dial_fallback.go)
++	return d.dialFallback(ctx, destination, config)
  }
+ 
+ func (d *defaultDialer) Upstream() any {
 diff --git a/common/tls/detour_test.go b/common/tls/detour_test.go
 new file mode 100644
 index 000000000..67e833fab
@@ -350,6 +283,133 @@ index 000000000..67e833fab
 +	require.ErrorIs(t, err, errDetourDialed)
 +	require.EqualValues(t, 2, config.asked.Load())
 +}
+diff --git a/common/tls/dial_fallback.go b/common/tls/dial_fallback.go
+new file mode 100644
+index 000000000..73f254c9b
+--- /dev/null
++++ b/common/tls/dial_fallback.go
+@@ -0,0 +1,121 @@
++package tls
++
++import (
++	"context"
++	"crypto/tls"
++	"errors"
++
++	E "github.com/sagernet/sing/common/exceptions"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	aTLS "github.com/sagernet/sing/common/tls"
++)
++
++// The dial of a TLS client (podkop-engine): what sing-box does in defaultDialer.dialContext,
++// a connection and a handshake, with what this fork adds around it. It is in a file of its
++// own so that a change of upstream's function meets one line.
++//
++// Two things are kept apart here that were one before.
++//
++// The watch of the ClientHello belongs to the connection. A ClientHello the path drops gets
++// no acknowledgment; the watch (hello_watch_linux.go) sees that within about a second and
++// gives the connection up, where the handshake would wait for its timeout, 15 s, and fail.
++// The dial then makes the connection again.
++//
++// The search for a ClientHello that gets through (utls_fallback.go) is told what each
++// attempt met and says which ClientHello the next one sends. It rests at times, for 30 s and
++// longer: when what leaves a ClientHello unanswered does not choose by the ClientHello,
++// another one does not help. While it rested the ClientHello was not watched at all, and one
++// that was dropped then, as some 2 % of them are on a path that cuts them (with the hello
++// cut in use), waited for the whole timeout. Now the watch goes on through a rest: a
++// ClientHello that goes unanswered while the search does not follow the attempt is sent
++// once more over a new connection, the same one. A cut ClientHello is cut at other places
++// each time, and a loss is seldom met twice in a row.
++
++func (d *defaultDialer) dialFallback(ctx context.Context, destination M.Socksaddr, baseConfig Config) (Conn, error) {
++	// Inside the connection of another outbound the socket is not the server's: there is
++	// no ClientHello of this client to watch on it, and a forged one would be sent to the
++	// server of the tunnel, into its connection.
++	tunnel := throughTunnel(d.dialer)
++	var fallback fingerprintDial
++	// the configuration of this dial: DialTLSContext retries an ECH rejection with a clone that
++	// carries the server's ECH configuration, and the candidates are made of it
++	if fallbackConfig, hasFallback := baseConfig.(fingerprintFallbackConfig); hasFallback && !tunnel {
++		fallback = fallbackConfig.fingerprintDial()
++	}
++	if tunnel {
++		if spoofing, canSpoof := d.config.(spoofingConfig); canSpoof && spoofing.spoofs() {
++			return nil, E.New("tls.spoof does not work through a detour to a proxy outbound")
++		}
++	}
++	if fallback != nil {
++		err := fallback.ready(ctx, destination)
++		if err != nil {
++			return nil, err
++		}
++		defer fallback.done()
++	}
++	// the one connection made again for a ClientHello that went unanswered while the search
++	// did not follow the attempt
++	var again bool
++	for {
++		conn, err := d.dialer.DialContext(ctx, N.NetworkTCP, destination)
++		if err != nil {
++			return nil, err
++		}
++		config := baseConfig
++		var (
++			watch     *helloWatch
++			searching bool
++		)
++		if fallback != nil {
++			config, searching = fallback.attempt(conn)
++			// watched whether the search follows the attempt or rests
++			watch = watchClientHello(conn)
++		}
++		tlsConn, err := aTLS.ClientHandshake(ctx, conn, config)
++		unanswered := watch.stop()
++		if fallback == nil && !tunnel {
++			// the fallback is off, so nothing else records the outcome for the block detector.
++			// Only for a direct dial: a handshake through a detour times out on the tunnel, not
++			// on the server's path, so recording it would feed the detector a false failure.
++			if recorder, ok := d.config.(detectRecorder); ok {
++				recorder.recordDetectOutcome(ctx, destination, err)
++			}
++		}
++		// a handshake that completed in the instant the watch gave the connection up has
++		// a closed socket under it
++		if err == nil && !unanswered {
++			if fallback != nil {
++				fallback.answered()
++			}
++			return withReadWait(tlsConn), nil
++		}
++		// after a failed REALITY verification the connection belongs to the request a browser
++		// would make, which runs in the background and closes it (upstream 1.14.7)
++		if unanswered || !errors.Is(err, ErrRealityVerification) {
++			conn.Close()
++		}
++		if unanswered {
++			next, fallbackErr := fallback.unanswered(destination)
++			if next {
++				continue
++			}
++			if !searching && !again && ctx.Err() == nil {
++				again = true
++				continue
++			}
++			return nil, fallbackErr
++		}
++		// an ECH rejection is no matter of the fingerprint: DialTLSContext retries it with a
++		// clone of the configuration that carries the server's ECH configuration
++		var echErr *tls.ECHRejectionError
++		if errors.As(err, &echErr) && len(echErr.RetryConfigList) > 0 {
++			return nil, err
++		}
++		if fallback != nil && fallback.failed(ctx, destination, err) {
++			continue
++		}
++		return nil, err
++	}
++}
 diff --git a/common/tls/ech.go b/common/tls/ech.go
 index 97b7d7c81..187b40f57 100644
 --- a/common/tls/ech.go
@@ -481,10 +541,10 @@ index 000000000..a6bfdb273
 +}
 diff --git a/common/tls/hello_watch.go b/common/tls/hello_watch.go
 new file mode 100644
-index 000000000..593b171de
+index 000000000..7f6baa49a
 --- /dev/null
 +++ b/common/tls/hello_watch.go
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,119 @@
 +package tls
 +
 +import (
@@ -552,12 +612,15 @@ index 000000000..593b171de
 +	// done ends the dial: what it held for the others is released.
 +	done()
 +	// attempt returns the configuration for the handshake over conn, and whether the
-+	// ClientHello is to be watched.
-+	attempt(conn net.Conn) (config Config, watched bool)
++	// search follows the attempt: not while it rests. The ClientHello is watched either
++	// way (dial_fallback.go).
++	attempt(conn net.Conn) (config Config, searching bool)
 +	// answered tells that the handshake of the last attempt succeeded.
 +	answered()
 +	// unanswered tells that the ClientHello of the last attempt got no acknowledgment.
-+	// It reports whether to dial again, and the error of the dial when not.
++	// It reports whether to dial again, and the error of the dial when not. Of an attempt
++	// the search did not follow it asks for none: the dial makes the connection once more
++	// by itself.
 +	unanswered(destination M.Socksaddr) (again bool, err error)
 +	// failed tells that the handshake of the last attempt failed with err though its
 +	// ClientHello was not left unanswered. It reports whether to dial again.
@@ -709,10 +772,10 @@ index 000000000..f233fc9a1
 +}
 diff --git a/common/tls/hello_watch_linux_test.go b/common/tls/hello_watch_linux_test.go
 new file mode 100644
-index 000000000..48cc08eec
+index 000000000..ae7d6099c
 --- /dev/null
 +++ b/common/tls/hello_watch_linux_test.go
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,423 @@
 +//go:build with_utls
 +
 +package tls
@@ -1048,6 +1111,93 @@ index 000000000..48cc08eec
 +	_, err = io.ReadFull(conn, answer)
 +	require.NoError(t, err)
 +	require.Equal(t, "ping", string(answer))
++}
++
++// dropFirstConnections adds an nftables rule that drops the ClientHello of the first so
++// many connections to port, by their source ports, and lets the later ones through: the
++// source port of a connection is added to a set of that size, and a rule whose set is full
++// does not match.
++func dropFirstConnections(t *testing.T, port int, connections int) {
++	t.Helper()
++	if os.Geteuid() != 0 {
++		t.Skip("needs root and nft")
++	}
++	table := fmt.Sprintf("hellofirst%d", port)
++	// a TLS handshake record from the client: its ClientHello
++	script := fmt.Sprintf("add table inet %s\nadd set inet %s first { type inet_service; size %d; }\nadd chain inet %s input { type filter hook input priority 0; }\nadd rule inet %s input tcp dport %d @ih,0,8 == 0x16 add @first { tcp sport } counter drop\n",
++		table, table, connections, table, table, port)
++	command := exec.Command("nft", "-f", "-")
++	command.Stdin = strings.NewReader(script)
++	output, err := command.CombinedOutput()
++	if err != nil {
++		t.Skip("nft: ", err, ": ", string(output))
++	}
++	t.Cleanup(func() {
++		exec.Command("nft", "delete", "table", "inet", table).Run()
++	})
++}
++
++// While the search for a ClientHello rests, a ClientHello the path drops is still seen
++// within about a second, and sent once more over a new connection: the dial gets through.
++// Before, the ClientHello was not watched during a rest, and such a dial waited for the
++// handshake timeout, 15 s, and failed. When the second one is dropped too, the dial fails
++// then, not after the timeout.
++func TestIntegrationHelloWatchedWhileTheFallbackRests(t *testing.T) {
++	setFallback(t, true)
++	quietLog(t)
++	certificate := testCertificate(t)
++	for _, testCase := range []struct {
++		name    string
++		dropped int
++		through bool
++	}{
++		{"one ClientHello dropped", 1, true},
++		{"two dropped", 2, false},
++	} {
++		t.Run(testCase.name, func(t *testing.T) {
++			address := listenLocal(t, echoTLS(certificate))
++			logger, _ := newWarnLogger(t)
++			config, err := NewClient(context.Background(), logger, "127.0.0.1", integrationOptions("chrome"))
++			require.NoError(t, err)
++			dialer := NewDialer(wrappingDialer{}, config)
++			destination := M.SocksaddrFromNet(address)
++			// a first dial gets through: the path is known
++			conn, err := dialer.DialTLSContext(context.Background(), destination)
++			require.NoError(t, err)
++			echoPing(t, conn)
++			conn.Close()
++			// the search rests, as after a ClientHello that was answered after it was not
++			fallback := config.(*UTLSClientConfig).fallback
++			fallback.access.Lock()
++			require.Len(t, fallback.paths, 1)
++			path := fallback.paths[0]
++			position := path.position
++			fallback.rests(path, time.Now(), utlsFallbackRest)
++			restUntil := path.restUntil
++			fallback.access.Unlock()
++
++			dropFirstConnections(t, address.Port, testCase.dropped)
++			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
++			defer cancel()
++			start := time.Now()
++			conn, err = dialer.DialTLSContext(ctx, destination)
++			took := time.Since(start)
++			t.Logf("the dial took %d ms", took.Milliseconds())
++			require.Less(t, took, 11*time.Second, "the dial waited for its timeout")
++			if testCase.through {
++				require.NoError(t, err)
++				echoPing(t, conn)
++				conn.Close()
++			} else {
++				require.ErrorContains(t, err, "ClientHello unanswered")
++			}
++			// the rest goes on, with the ClientHello it rests on
++			fallback.access.Lock()
++			require.Equal(t, restUntil, path.restUntil)
++			require.Equal(t, position, path.position)
++			fallback.access.Unlock()
++		})
++	}
 +}
 diff --git a/common/tls/hello_watch_stub.go b/common/tls/hello_watch_stub.go
 new file mode 100644

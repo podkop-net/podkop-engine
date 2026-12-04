@@ -1,7 +1,7 @@
-From bbb200304ce1280e77165c17e26fee4ee9493d72 Mon Sep 17 00:00:00 2001
+From 7f7a889ac73fc5b75e994d9fe02ee87f86105bcb Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 46/72] urltest: the group of this fork, in a package of its
+Subject: [PATCH 46/75] urltest: the group of this fork, in a package of its
  own
 
 The urltest group of podkop-engine in protocol/group/urltestgroup, registered for the type urltest
@@ -46,14 +46,14 @@ Pdk-Feature: urltest
 Pdk-Zone: groups
 Pdk-Layer: 04
 ---
- common/urltest/download.go                    |   86 ++
- common/urltest/download_test.go               |   75 ++
+ common/urltest/download.go                    |  155 +++
+ common/urltest/download_test.go               |  155 +++
  common/urltest/history_detail.go              |  195 ++++
  common/urltest/history_update_test.go         |   36 +
  common/urltest/loss.go                        |  357 ++++++
  common/urltest/loss_test.go                   |  143 +++
  common/urltest/test_dial.go                   |   20 +
- common/urltest/urltest.go                     |   44 +-
+ common/urltest/urltest.go                     |   63 +-
  daemon/started_service.go                     |    3 +-
  docs/configuration/outbound/urltest.md        |   34 +
  experimental/clashapi/api_meta_group.go       |    4 +-
@@ -62,35 +62,41 @@ Pdk-Layer: 04
  option/group.go                               |   16 +
  protocol/group/selector_release.go            |    9 +
  protocol/group/selector_release_test.go       |   34 +
- protocol/group/urltestgroup/urltest.go        | 1016 +++++++++++++++++
- .../group/urltestgroup/urltest_balance.go     |  405 +++++++
+ protocol/group/urltestgroup/urltest.go        | 1037 +++++++++++++++++
+ .../group/urltestgroup/urltest_balance.go     |  427 +++++++
  .../group/urltestgroup/urltest_box_test.go    |   98 ++
- .../group/urltestgroup/urltest_download.go    |  218 ++++
- .../urltestgroup/urltest_download_test.go     |  488 ++++++++
+ protocol/group/urltestgroup/urltest_choice.go |   83 ++
+ .../group/urltestgroup/urltest_choice_test.go |   87 ++
+ protocol/group/urltestgroup/urltest_dead.go   |  116 ++
+ .../group/urltestgroup/urltest_dead_test.go   |  111 ++
+ .../group/urltestgroup/urltest_download.go    |  355 ++++++
+ .../urltestgroup/urltest_download_test.go     |  534 +++++++++
  .../group/urltestgroup/urltest_failure.go     |  470 ++++++++
  .../urltestgroup/urltest_failure_test.go      |  494 ++++++++
- .../urltestgroup/urltest_fallback_test.go     |  386 +++++++
+ .../urltestgroup/urltest_fallback_test.go     |  386 ++++++
  protocol/group/urltestgroup/urltest_first.go  |   57 +
  .../group/urltestgroup/urltest_first_test.go  |  403 +++++++
  .../urltestgroup/urltest_interval_test.go     |   91 ++
  protocol/group/urltestgroup/urltest_loss.go   |  420 +++++++
- .../group/urltestgroup/urltest_loss_test.go   |  575 ++++++++++
+ .../group/urltestgroup/urltest_loss_test.go   |  575 +++++++++
  .../urltestgroup/urltest_network_test.go      |  427 +++++++
  protocol/group/urltestgroup/urltest_probe.go  |  297 +++++
- .../group/urltestgroup/urltest_probe_test.go  |  390 +++++++
+ .../group/urltestgroup/urltest_probe_test.go  |  402 +++++++
  .../group/urltestgroup/urltest_r20_test.go    |  231 ++++
  .../urltestgroup/urltest_references_test.go   |   69 ++
  .../group/urltestgroup/urltest_response.go    |  443 +++++++
  .../urltestgroup/urltest_response_test.go     |  522 +++++++++
  protocol/group/urltestgroup/urltest_rest.go   |   94 ++
- .../group/urltestgroup/urltest_rest_test.go   |  386 +++++++
+ .../group/urltestgroup/urltest_rest_test.go   |  387 ++++++
  .../urltestgroup/urltest_review2_test.go      |  245 ++++
+ .../group/urltestgroup/urltest_stalled.go     |  266 +++++
+ .../urltestgroup/urltest_stalled_test.go      |  192 +++
  .../urltestgroup/urltest_started_test.go      |   29 +
- .../group/urltestgroup/urltest_switch_test.go |  150 +++
+ .../group/urltestgroup/urltest_switch_test.go |  151 +++
  protocol/group/urltestgroup/urltest_use.go    |   59 +
  .../group/urltestgroup/urltest_use_test.go    |  328 ++++++
  route/network.go                              |    9 +
- 44 files changed, 9898 insertions(+), 15 deletions(-)
+ 50 files changed, 11160 insertions(+), 16 deletions(-)
  create mode 100644 common/urltest/download.go
  create mode 100644 common/urltest/download_test.go
  create mode 100644 common/urltest/history_detail.go
@@ -103,6 +109,10 @@ Pdk-Layer: 04
  create mode 100644 protocol/group/urltestgroup/urltest.go
  create mode 100644 protocol/group/urltestgroup/urltest_balance.go
  create mode 100644 protocol/group/urltestgroup/urltest_box_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_choice.go
+ create mode 100644 protocol/group/urltestgroup/urltest_choice_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_dead.go
+ create mode 100644 protocol/group/urltestgroup/urltest_dead_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_download.go
  create mode 100644 protocol/group/urltestgroup/urltest_download_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_failure.go
@@ -123,6 +133,8 @@ Pdk-Layer: 04
  create mode 100644 protocol/group/urltestgroup/urltest_rest.go
  create mode 100644 protocol/group/urltestgroup/urltest_rest_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_review2_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_stalled.go
+ create mode 100644 protocol/group/urltestgroup/urltest_stalled_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_started_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_switch_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_use.go
@@ -130,19 +142,22 @@ Pdk-Layer: 04
 
 diff --git a/common/urltest/download.go b/common/urltest/download.go
 new file mode 100644
-index 000000000..3e8fd878f
+index 000000000..8708ab9c7
 --- /dev/null
 +++ b/common/urltest/download.go
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,155 @@
 +package urltest
 +
 +import (
 +	"context"
 +	"errors"
 +	"io"
++	"net"
 +	"net/http"
 +	"net/url"
 +	"strconv"
++	"sync"
++	"sync/atomic"
 +	"time"
 +
 +	E "github.com/sagernet/sing/common/exceptions"
@@ -157,14 +172,23 @@ index 000000000..3e8fd878f
 +const DownloadTestSize = 64 * 1024
 +
 +// ErrDownloadStopped is the failure of a download test that says something about the link:
-+// the body began and then stopped, by a stall or a close, before the size arrived. Any other
-+// failure (a status, a TLS error, no body at all, a body the server announced shorter than
-+// the size) is the test's own and proves nothing about the member.
++// the connection of the test brought something from the far side and then stopped, by a
++// stall or a close, before the size arrived. Any other failure (a status, a TLS error, a
++// connection that brought nothing at all, a body the server announced shorter than the
++// size) is the test's own and proves nothing about the member.
++//
++// What came before the stall need not be the body. A connection frozen after some 16 KB
++// through a protocol that delivers whole frames only (a Shadowsocks chunk holds up to
++// 16 KB) ends for the test after the TLS handshake with the server of the link: the
++// answer is in the frame that never came whole. Such a test waited for its time limit
++// and was taken for one that could not run, and the member was not held back (an OpenWrt
++// VM: "context deadline exceeded" at every test of the frozen member,
++// lab/runs/2026-12-04-r31-stand).
 +var ErrDownloadStopped = E.New("download stopped")
 +
 +// DownloadTest fetches link through detour and reads DownloadTestSize bytes of the body. It
 +// returns the bytes received and the time they took; the error is ErrDownloadStopped when
-+// the body stopped on the way (see there), another error when the test could not run.
++// the download stopped on the way (see there), another error when the test could not run.
 +func DownloadTest(ctx context.Context, link string, detour N.Dialer) (received int64, elapsed time.Duration, err error) {
 +	linkURL, err := url.Parse(link)
 +	if err != nil {
@@ -181,12 +205,20 @@ index 000000000..3e8fd878f
 +		}
 +	}
 +	ctx = ContextWithTest(ctx)
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
 +	start := time.Now()
 +	instance, err := detour.DialContext(ctx, "tcp", M.ParseSocksaddrHostPortStr(hostname, port))
 +	if err != nil {
 +		return
 +	}
 +	defer instance.Close()
++	// a connection that brought something and then brings nothing for lossStall has stopped:
++	// the test says so then, and does not wait for the time limit of its caller (15 s in a
++	// group, for every frozen member it tests)
++	conn := &stallConn{Conn: instance}
++	stopWatch := conn.watch(lossStall, cancel)
++	defer stopWatch()
 +	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 +	if err != nil {
 +		return
@@ -195,10 +227,13 @@ index 000000000..3e8fd878f
 +	// bytes= query sets the size); one that does not is cut off by the read itself. With a
 +	// range Go asks for no compression either; the flag below says so explicitly.
 +	req.Header.Set("Range", "bytes=0-"+strconv.Itoa(DownloadTestSize-1))
-+	client := probeClient(ctx, instance)
++	client := probeClient(ctx, conn)
 +	defer client.CloseIdleConnections()
 +	resp, err := client.Do(req)
 +	if err != nil {
++		if conn.stalled.Load() {
++			return 0, time.Since(start), E.Cause(ErrDownloadStopped, "before the answer, ", conn.received.Load(), " bytes into the connection: nothing came for ", lossStall)
++		}
 +		return
 +	}
 +	defer resp.Body.Close()
@@ -206,10 +241,13 @@ index 000000000..3e8fd878f
 +		return 0, 0, E.New("HTTP ", resp.StatusCode)
 +	}
 +	received, err = io.CopyN(io.Discard, resp.Body, DownloadTestSize)
++	stopWatch()
 +	elapsed = time.Since(start)
 +	switch {
 +	case err == nil:
 +		return received, elapsed, nil
++	case conn.stalled.Load():
++		return received, elapsed, E.Cause(ErrDownloadStopped, "after ", received, " bytes: nothing came for ", lossStall)
 +	case received == 0:
 +		return 0, elapsed, E.Cause(err, "no body")
 +	case errors.Is(err, io.EOF) && (resp.ContentLength < 0 || received == resp.ContentLength):
@@ -220,16 +258,60 @@ index 000000000..3e8fd878f
 +		return received, elapsed, E.Cause(ErrDownloadStopped, "after ", received, " bytes")
 +	}
 +}
++
++// stallConn is the connection of a download that is given up once it has brought something
++// and then nothing for a while.
++type stallConn struct {
++	net.Conn
++	received atomic.Int64
++	last     atomic.Int64 // when the last bytes came, UnixNano; 0 before any
++	stalled  atomic.Bool
++}
++
++func (c *stallConn) Read(p []byte) (int, error) {
++	n, err := c.Conn.Read(p)
++	if n > 0 {
++		c.received.Add(int64(n))
++		c.last.Store(time.Now().UnixNano())
++	}
++	return n, err
++}
++
++// watch calls giveUp, once, when the connection has brought something and then nothing
++// for stall; it returns what ends the watch.
++func (c *stallConn) watch(stall time.Duration, giveUp func()) func() {
++	done := make(chan struct{})
++	go func() {
++		ticker := time.NewTicker(max(stall/10, time.Millisecond))
++		defer ticker.Stop()
++		for {
++			select {
++			case <-done:
++				return
++			case <-ticker.C:
++			}
++			last := c.last.Load()
++			if last != 0 && time.Since(time.Unix(0, last)) >= stall {
++				c.stalled.Store(true)
++				giveUp()
++				return
++			}
++		}
++	}()
++	var once sync.Once
++	return func() { once.Do(func() { close(done) }) }
++}
 diff --git a/common/urltest/download_test.go b/common/urltest/download_test.go
 new file mode 100644
-index 000000000..edbca6eb7
+index 000000000..56fe8b627
 --- /dev/null
 +++ b/common/urltest/download_test.go
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,155 @@
 +package urltest
 +
 +import (
 +	"context"
++	"crypto/x509"
 +	"errors"
 +	"net/http"
 +	"net/http/httptest"
@@ -237,7 +319,9 @@ index 000000000..edbca6eb7
 +	"testing"
 +	"time"
 +
++	"github.com/sagernet/sing-box/adapter"
 +	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -301,6 +385,83 @@ index 000000000..edbca6eb7
 +		})
 +	}
 +}
++
++// A connection that brought something and then brings nothing is given up after lossStall,
++// not at the time limit of the caller: a group ran the test under a lock, 15 s for every
++// member that stayed frozen. What it brought may be part of the body, the headers alone, or
++// only the TLS handshake with the server of the link (a frozen connection through a
++// protocol of whole frames ends there: the test said "could not run" and the member was not
++// held back). A connection that brought nothing at all is no stop: the test waits for it
++// as before.
++func TestDownloadTestStalls(t *testing.T) {
++	saved := lossStall
++	lossStall = 200 * time.Millisecond
++	defer func() { lossStall = saved }()
++	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/stall":
++			w.Header().Set("Content-Length", strconv.Itoa(DownloadTestSize))
++			w.Write(make([]byte, 16384))
++			w.(http.Flusher).Flush()
++		case "/headers":
++			w.Header().Set("Content-Length", strconv.Itoa(DownloadTestSize))
++			w.(http.Flusher).Flush()
++		}
++		<-r.Context().Done()
++	})
++	server := httptest.NewServer(handler)
++	defer server.Close()
++	for _, testCase := range []struct {
++		path     string
++		received int64
++		message  string
++	}{
++		{"/stall", 16384, "after 16384 bytes: nothing came for"},
++		{"/headers", 0, "after 0 bytes: nothing came for"},
++	} {
++		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++		started := time.Now()
++		received, _, err := DownloadTest(ctx, server.URL+testCase.path, N.SystemDialer)
++		cancel()
++		require.ErrorIs(t, err, ErrDownloadStopped, testCase.path)
++		require.ErrorContains(t, err, testCase.message)
++		require.Equal(t, testCase.received, received)
++		require.Less(t, time.Since(started), time.Second, "the test waited for the time limit of its caller")
++	}
++
++	// nothing came from the far side: the test's own failure, at its time limit
++	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
++	defer cancel()
++	started := time.Now()
++	received, _, err := DownloadTest(ctx, server.URL+"/silent", N.SystemDialer)
++	require.Error(t, err)
++	require.NotErrorIs(t, err, ErrDownloadStopped)
++	require.Zero(t, received)
++	require.GreaterOrEqual(t, time.Since(started), 500*time.Millisecond)
++
++	// the TLS handshake with the server of the link, and then nothing
++	secure := httptest.NewTLSServer(handler)
++	defer secure.Close()
++	roots := x509.NewCertPool()
++	roots.AddCert(secure.Certificate())
++	ctx = service.ContextWith[adapter.CertificateStore](context.Background(), testRoots{roots})
++	ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
++	defer cancel()
++	started = time.Now()
++	received, _, err = DownloadTest(ctx, secure.URL+"/silent", N.SystemDialer)
++	require.ErrorIs(t, err, ErrDownloadStopped)
++	require.ErrorContains(t, err, "before the answer")
++	require.Zero(t, received)
++	require.Less(t, time.Since(started), time.Second, "the test waited for the time limit of its caller")
++}
++
++type testRoots struct{ pool *x509.CertPool }
++
++func (r testRoots) Name() string                                   { return "test roots" }
++func (r testRoots) Start(adapter.StartStage, *adapter.Scope) error { return nil }
++func (r testRoots) Close() error                                   { return nil }
++func (r testRoots) Pool() *x509.CertPool                           { return r.pool }
++func (r testRoots) ExclusiveAnchors() bool                         { return false }
 diff --git a/common/urltest/history_detail.go b/common/urltest/history_detail.go
 new file mode 100644
 index 000000000..b84522a9e
@@ -1083,7 +1244,7 @@ index 000000000..4e141df11
 +	return test
 +}
 diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
-index 73cf13c5b..c8b6d67a0 100644
+index 73cf13c5b..780a3f986 100644
 --- a/common/urltest/urltest.go
 +++ b/common/urltest/urltest.go
 @@ -25,11 +25,13 @@ type HistoryStorage struct {
@@ -1129,15 +1290,42 @@ index 73cf13c5b..c8b6d67a0 100644
  }
  
  func (s *HistoryStorage) notifyUpdated() {
-@@ -91,6 +99,7 @@ func (s *HistoryStorage) Close() error {
+@@ -90,7 +98,24 @@ func (s *HistoryStorage) Close() error {
+ 	return nil
  }
  
++// DialError is the failure of a URL test whose dial through the detour failed
++// (podkop-engine): the request never went out, so the failure says nothing of the URL.
++// Through an outbound whose dial contacts only its own server it is that server which was
++// not reached, and a test with another URL would fail the same way.
++type DialError struct {
++	Err error
++}
++
++func (e *DialError) Error() string {
++	return e.Err.Error()
++}
++
++func (e *DialError) Unwrap() error {
++	return e.Err
++}
++
  func URLTest(ctx context.Context, link string, detour N.Dialer) (uint16, error) {
 +	ctx = ContextWithTest(ctx)
  	multiplexOutbound, isMultiplexOutbound := common.Cast[adapter.OutboundWithMultiplex](detour)
  	if isMultiplexOutbound && multiplexOutbound.MultiplexEnabled() {
  		warmContext := adapter.ContextWithKeepSession(ctx)
-@@ -137,8 +146,32 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
+@@ -127,7 +152,8 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
+ 	start := time.Now()
+ 	instance, err := detour.DialContext(ctx, "tcp", M.ParseSocksaddrHostPortStr(hostname, port))
+ 	if err != nil {
+-		return
++		// podkop-engine: nothing was asked of the URL (DialError)
++		return 0, &DialError{err}
+ 	}
+ 	defer instance.Close()
+ 	if N.NeedHandshakeForWrite(instance) {
+@@ -137,8 +163,32 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
  	if err != nil {
  		return
  	}
@@ -1171,7 +1359,7 @@ index 73cf13c5b..c8b6d67a0 100644
  			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
  				return instance, nil
  			},
-@@ -146,18 +179,11 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
+@@ -146,18 +196,11 @@ func urlTest(ctx context.Context, link string, detour N.Dialer) (t uint16, err e
  				Time:    ntp.TimeFuncFromContext(ctx),
  				RootCAs: adapter.RootPoolFromContext(ctx),
  			},
@@ -1478,10 +1666,10 @@ index 000000000..8068637ec
 +func (m *releaseMember) Network() []string { return []string{N.NetworkTCP, N.NetworkUDP} }
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
 new file mode 100644
-index 000000000..d2bcdb17b
+index 000000000..7f38d5001
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest.go
-@@ -0,0 +1,1016 @@
+@@ -0,0 +1,1037 @@
 +package urltestgroup
 +
 +import (
@@ -1498,6 +1686,7 @@ index 000000000..d2bcdb17b
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/adapter/outbound"
 +	"github.com/sagernet/sing-box/common/interrupt"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
 +	"github.com/sagernet/sing-box/common/urltest"
 +	C "github.com/sagernet/sing-box/constant"
 +	"github.com/sagernet/sing-box/log"
@@ -1760,21 +1949,12 @@ index 000000000..d2bcdb17b
 +func (s *URLTest) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 +	s.group.Touch()
 +	s.group.usedBy(ctx)
-+	var outbound adapter.Outbound
 +	switch N.NetworkName(network) {
-+	case N.NetworkTCP:
-+		outbound = s.group.selectedOutboundTCP.Load()
-+	case N.NetworkUDP:
-+		outbound = s.group.selectedOutboundUDP.Load()
++	case N.NetworkTCP, N.NetworkUDP:
 +	default:
 +		return nil, E.Extend(N.ErrUnknownNetwork, network)
 +	}
-+	balanced, release := s.group.balanced(ctx, N.NetworkName(network))
-+	if balanced != nil {
-+		outbound = balanced
-+	} else if outbound == nil || s.group.selectionPending(outbound) {
-+		outbound, _ = s.group.Select(network)
-+	}
++	outbound, release := s.group.chosen(ctx, N.NetworkName(network))
 +	if outbound == nil {
 +		return nil, E.New("missing supported outbound")
 +	}
@@ -1822,13 +2002,7 @@ index 000000000..d2bcdb17b
 +func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 +	s.group.Touch()
 +	s.group.usedBy(ctx)
-+	outbound := s.group.selectedOutboundUDP.Load()
-+	balanced, release := s.group.balanced(ctx, N.NetworkUDP)
-+	if balanced != nil {
-+		outbound = balanced
-+	} else if outbound == nil || s.group.selectionPending(outbound) {
-+		outbound, _ = s.group.Select(N.NetworkUDP)
-+	}
++	outbound, release := s.group.chosen(ctx, N.NetworkUDP)
 +	if outbound == nil {
 +		return nil, E.New("missing supported outbound")
 +	}
@@ -1888,9 +2062,31 @@ index 000000000..d2bcdb17b
 +	networkPauseAt  atomic.Int64
 +	networkCallback *list.Element[pause.Callback]
 +	downloadLink    string
-+	frozen          common.TypedValue[map[string]time.Time] // member tag → when it last failed the download test
++	frozen          common.TypedValue[map[string]time.Time] // member tag → frozen until a test result newer than this (setFrozen)
 +	responses       sync.Map                                // member tag → *memberResponses
 +	responsesClosed atomic.Bool
++	// the download tests, which run on their own (urltest_download.go): the writers of
++	// frozen and of frozenStops (member tag → its tests that stopped, in a row), the tests
++	// that run (member tag → since when), those that could not run (member tag → when), and
++	// how many were started and have ended
++	// the time limit of a download test (downloadTestTimeout when the group was made: the
++	// tests run on their own and read no variable of the package)
++	downloadTimeout  time.Duration
++	frozenAccess     sync.Mutex
++	frozenStops      map[string]int
++	downloadTests    sync.Map
++	downloadUnsure   sync.Map
++	downloadsStarted atomic.Int64
++	downloadsEnded   atomic.Int64
++	// the members that failed their last rounds (urltest_dead.go)
++	deadAccess sync.Mutex
++	dead       map[string]*deadMember
++	// the records of the connections of the box, what they tell of the members in use, and
++	// the members whose silent connections were closed (urltest_stalled.go)
++	flows        *trafficcontrol.Manager
++	flowsRemove  func()
++	stalled      stalledWatch
++	silentClosed sync.Map
 +	// cancel ends the rounds, the selection and the tests of the group at its close, and
 +	// closed tells it was closed: set under access, so that Touch starts no ticker after
 +	// (podkop-engine)
@@ -1949,10 +2145,12 @@ index 000000000..d2bcdb17b
 +		interruptExternalConnections: interruptExternalConnections,
 +		epoch:                        time.Now(),
 +		downloadLink:                 downloadLink,
++		downloadTimeout:              downloadTestTimeout,
 +		uses:                         make(map[adapter.Outbound]int),
 +		mode:                         modeFastest,
 +	}
 +	group.watchPause(group.pause)
++	group.watchFlows(service.PtrFromContext[trafficcontrol.Manager](ctx))
 +	return group, nil
 +}
 +
@@ -2011,6 +2209,10 @@ index 000000000..d2bcdb17b
 +	if g.networkCallback != nil {
 +		g.pause.UnregisterCallback(g.networkCallback)
 +		g.networkCallback = nil
++	}
++	if g.flowsRemove != nil {
++		g.flowsRemove()
++		g.flowsRemove = nil
 +	}
 +	if g.ticker == nil {
 +		return nil
@@ -2173,6 +2375,8 @@ index 000000000..d2bcdb17b
 +	result, err := g.urlTestRound(ctx, force, true)
 +	g.performUpdateCheck()
 +	g.lossRound()
++	// the open connections of the members in use that wait (urltest_stalled.go)
++	g.checkStalled("")
 +	return result, err
 +}
 +
@@ -2204,10 +2408,13 @@ index 000000000..d2bcdb17b
 +			go g.CheckOutbounds(g.ctx, true)
 +		}
 +	}()
++	// the members that stay down rest from the periodic rounds (urltest_dead.go)
++	members = g.withoutResting(members, force)
 +	result := urlTestOutbounds(ctx, g.outbound, g.history, g.logger, members, roundPlan(g.links, g.interval, time.Now()), g.interval, force, wait, concurrency)
 +	if ctx.Err() == nil {
 +		// a round cut short (a delay test of the Clash API that timed out) tested only some
 +		g.roundDone.Store(true)
++		g.countDead(members)
 +	}
 +	return result, nil
 +}
@@ -2335,8 +2542,9 @@ index 000000000..d2bcdb17b
 +				var testResult urlTestResult
 +				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour)
 +				b.storeLinkResult(plan, tag, plan.links[0], testResult.err)
-+				if testResult.err != nil && !roundEnded(b.ctx) {
-+					// one URL that does not answer through a member is not the member down
++				if testResult.err != nil && !roundEnded(b.ctx) && !serverNotReached(detour, testResult.err) {
++					// one URL that does not answer through a member is not the member down; a
++					// member whose own server was not reached is (urltest_dead.go)
 +					if retry := plan.retryLink(b.history, tag); retry != "" {
 +						b.logger.Debug("outbound ", tag, " did not answer ", plan.links[0], ": ", testResult.err, "; trying ", retry)
 +						testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, retry, detour)
@@ -2447,6 +2655,7 @@ index 000000000..d2bcdb17b
 +	}
 +	g.retryBlock()
 +	g.closeUnanswered()
++	g.closeSilent()
 +}
 +
 +// blockRetryFirst is how soon a round follows a selection that left a block fallback chosen
@@ -2500,10 +2709,10 @@ index 000000000..d2bcdb17b
 +}
 diff --git a/protocol/group/urltestgroup/urltest_balance.go b/protocol/group/urltestgroup/urltest_balance.go
 new file mode 100644
-index 000000000..5c15907a6
+index 000000000..1e2bb46b9
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_balance.go
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,427 @@
 +package urltestgroup
 +
 +import (
@@ -2612,9 +2821,11 @@ index 000000000..5c15907a6
 +
 +// updateBalance chooses the members of the balance anew, after a selection (under
 +// updateAccess). A member that was not in the balance passes the download test before it
-+// comes in: a server frozen after 16 KB would hang the large downloads of its devices. One that
-+// passed it within the loss_interval is not tested again. A group that is not in use has no
-+// balance (urltest_rest.go).
++// comes in: a server frozen after 16 KB would hang the large downloads of its devices. The
++// test runs on its own, as the one before a switch (startDownloadTest): the member is left
++// out meanwhile, and the selection its test asks for puts it in. One that was tested within
++// the loss_interval is not tested again. A group that is not in use has no balance
++// (urltest_rest.go).
 +func (g *URLTestGroup) updateBalance() {
 +	b := g.balance.Load()
 +	if g.mode != modeBalance || b == nil || g.restBalance(b) {
@@ -2622,42 +2833,44 @@ index 000000000..5c15907a6
 +	}
 +	view := g.lossView()
 +	b.access.Lock()
++	inBalance := slices.Clone(b.tcp)
 +	previous := slices.DeleteFunc(slices.Clone(b.tcp), func(member adapter.Outbound) bool {
 +		return slices.Contains(b.unchecked, member)
 +	})
 +	b.access.Unlock()
-+	failed := make(map[string]bool)
-+	tested := make(map[string]bool)
-+	var tcp []adapter.Outbound
-+	for {
-+		tcp = g.balanceMembers(N.NetworkTCP, view, failed)
-+		again := false
-+		for _, member := range tcp {
-+			tag := group.RealTag(member, N.NetworkTCP)
-+			if g.downloadLink == "" || member.Type() == C.TypeBlock || slices.Contains(previous, member) || tested[tag] || g.downloadPassed(tag) {
-+				continue
-+			}
-+			tested[tag] = true
-+			start := time.Now()
-+			if g.downloadStopped(tag, member) {
-+				g.setFrozen(tag, start)
-+				failed[tag] = true
-+				again = true
-+				break
-+			}
-+			g.setFrozen(tag, time.Time{})
++	// A member that is not in the balance comes in at the selection its download test asks
++	// for when it is done (startDownloadTest), not before; it keeps its place among the best
++	// meanwhile, so that no other is tested for it. Those in the balance since the group
++	// came into use (startBalance), whose test began with its first connections, stay in
++	// until their test stops (unchecked).
++	held := make(map[string]bool)
++	var tcp, unchecked []adapter.Outbound
++	for _, member := range g.balanceMembers(N.NetworkTCP, view, nil) {
++		tag := group.RealTag(member, N.NetworkTCP)
++		if g.downloadLink == "" || member.Type() == C.TypeBlock || slices.Contains(previous, member) || g.downloadTestedWithin(tag, g.loss.interval) {
++			tcp = append(tcp, member)
++			continue
 +		}
-+		if !again || g.closed.Load() {
-+			break
++		g.startDownloadTest(tag, member, func() bool { return g.downloadTestedWithin(tag, g.loss.interval) })
++		if slices.Contains(inBalance, member) {
++			tcp = append(tcp, member)
++			unchecked = append(unchecked, member)
++			continue
++		}
++		held[tag] = true
++	}
++	var udp []adapter.Outbound
++	for _, member := range g.balanceMembers(N.NetworkUDP, view, nil) {
++		if !held[group.RealTag(member, N.NetworkUDP)] {
++			udp = append(udp, member)
 +		}
 +	}
-+	udp := g.balanceMembers(N.NetworkUDP, view, failed)
 +	if g.restBalance(b) {
 +		// the download tests took longer than the use
 +		return
 +	}
 +	g.useStart.Lock()
-+	changed := g.putBalance(b, tcp, udp, nil)
++	changed := g.putBalance(b, tcp, udp, unchecked)
 +	g.useStart.Unlock()
 +	if changed {
 +		// the members in use changed: the manager of idle connections keeps theirs
@@ -2765,13 +2978,23 @@ index 000000000..5c15907a6
 +}
 +
 +// balanced chooses the member a connection of the network goes by, and returns what to
-+// call when the connection is closed; nil when the balance has no member for it. The members
-+// are those of the balance that are of the group and up now: one that went down since the
-+// last selection takes no device.
++// call when the connection is closed; nil when the balance has no member for it.
 +func (g *URLTestGroup) balanced(ctx context.Context, network string) (adapter.Outbound, func()) {
++	member, b, device := g.balanceChoose(ctx, network)
++	if member == nil {
++		return nil, nil
++	}
++	return member, b.hold(device)
++}
++
++// balanceChoose chooses the member of the balance a connection of the network goes by, for
++// the device it comes from; nil when the balance has no member for it. The members are those
++// of the balance that are of the group and up now: one that went down since the last
++// selection takes no device. The connection is counted when it is dialed (hold).
++func (g *URLTestGroup) balanceChoose(ctx context.Context, network string) (adapter.Outbound, *balancer, *balanceDevice) {
 +	b := g.balance.Load()
 +	if b == nil {
-+		return nil, nil
++		return nil, nil, nil
 +	}
 +	key := balanceKey(ctx)
 +	now := time.Now()
@@ -2788,7 +3011,7 @@ index 000000000..5c15907a6
 +		}
 +	}
 +	if len(members) == 0 {
-+		return nil, nil
++		return nil, nil, nil
 +	}
 +	if now.Sub(b.lastSweep) > balanceForget/6 {
 +		b.lastSweep = now
@@ -2828,10 +3051,18 @@ index 000000000..5c15907a6
 +		member = rendezvous(key, members)
 +		device.member = member
 +	}
-+	device.active++
 +	device.last = now
++	return member, b, device
++}
++
++// hold counts a connection of the device, and returns what to call when it is closed.
++func (b *balancer) hold(device *balanceDevice) func() {
++	b.access.Lock()
++	device.active++
++	device.last = time.Now()
++	b.access.Unlock()
 +	var once sync.Once
-+	return member, func() {
++	return func() {
 +		once.Do(func() {
 +			b.access.Lock()
 +			device.active--
@@ -3013,12 +3244,433 @@ index 000000000..98c46cea7
 +	require.Equal(t, []string{"f"}, references)
 +	require.Empty(t, dnsServers)
 +}
+diff --git a/protocol/group/urltestgroup/urltest_choice.go b/protocol/group/urltestgroup/urltest_choice.go
+new file mode 100644
+index 000000000..653206247
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_choice.go
+@@ -0,0 +1,83 @@
++package urltestgroup
++
++import (
++	"context"
++
++	"github.com/sagernet/sing-box/adapter"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// The member of a connection is chosen once (podkop-engine).
++//
++// The router resolved the chain of a connection through Selected, for its record and for
++// the trackers, and then dialed through the group, which chose again in DialContext and in
++// ListenPacket. The three could differ: in the mode balance the dial goes by the member the
++// device falls on, and while the test of the selected member is pending (selectionPending) by
++// the plain choice. The records of the connections (the Clash API, what a block detector
++// reads of each server) then named a server the connection never used.
++//
++// choose is the one place where a member is chosen. The router asks for it through
++// ChooseOutbound (adapter.OutboundChooser) when it routes the connection and gets a context
++// that carries the choice; the dial through the group with that context takes it. A dial that
++// comes without one (a test, a detour of another outbound, a connection of the box itself)
++// chooses at that moment, as before.
++
++// memberChoice is the member chosen for a connection, and the device of the balance it was
++// chosen for, when it was.
++type memberChoice struct {
++	member   adapter.Outbound
++	balancer *balancer
++	device   *balanceDevice
++}
++
++// choiceKey is the key of the choice of a group for a network in the context of a
++// connection: a chain may hold more than one group that chooses.
++type choiceKey struct {
++	group   *URLTestGroup
++	network string
++}
++
++// choose chooses the member a connection of the network goes through: of the balance, when
++// the group balances and has a member for the device; else the selected one, or the plain
++// choice while there is none or its test is pending.
++func (g *URLTestGroup) choose(ctx context.Context, network string) memberChoice {
++	if member, b, device := g.balanceChoose(ctx, network); member != nil {
++		return memberChoice{member: member, balancer: b, device: device}
++	}
++	var member adapter.Outbound
++	if network == N.NetworkUDP {
++		member = g.selectedOutboundUDP.Load()
++	} else {
++		member = g.selectedOutboundTCP.Load()
++	}
++	if member == nil || g.selectionPending(member) {
++		member, _ = g.Select(network)
++	}
++	return memberChoice{member: member}
++}
++
++// chosen is the member a dial of ctx goes through, the one the router was told when ctx
++// carries it, and what to call when the connection is closed (nil when there is nothing).
++func (g *URLTestGroup) chosen(ctx context.Context, network string) (adapter.Outbound, func()) {
++	choice, routed := ctx.Value(choiceKey{g, network}).(*memberChoice)
++	if !routed {
++		made := g.choose(ctx, network)
++		choice = &made
++	}
++	if choice.member == nil || choice.balancer == nil {
++		return choice.member, nil
++	}
++	return choice.member, choice.balancer.hold(choice.device)
++}
++
++// ChooseOutbound chooses the member the connection of ctx goes through
++// (adapter.OutboundChooser).
++func (s *URLTest) ChooseOutbound(ctx context.Context, network string) (context.Context, adapter.Outbound) {
++	g := s.group
++	network = N.NetworkName(network)
++	choice := g.choose(ctx, network)
++	if choice.member == nil {
++		return ctx, nil
++	}
++	return context.WithValue(ctx, choiceKey{g, network}, &choice), choice.member
++}
+diff --git a/protocol/group/urltestgroup/urltest_choice_test.go b/protocol/group/urltestgroup/urltest_choice_test.go
+new file mode 100644
+index 000000000..548ef7dbd
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_choice_test.go
+@@ -0,0 +1,87 @@
++package urltestgroup
++
++import (
++	"context"
++	"fmt"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// In the mode balance the member a connection is told to go by when it is routed is the one
++// it is dialed through, whatever the group shows as selected, and even if the balance would
++// choose another by the time of the dial. The connection is counted for its device when it
++// is dialed, not when it is chosen.
++func TestChoiceOfBalanceIsDialed(t *testing.T) {
++	a, b := newTestMember(C.TypeSOCKS, "a", dialWorking), newTestMember(C.TypeSOCKS, "b", dialWorking)
++	urlTest, group := newModeGroup(t, modeBalance, members(a, b), map[string]uint16{"a": 100, "b": 110}, nil)
++	var _ adapter.OutboundChooser = urlTest
++	target := balanceTarget(t)
++	var (
++		routed context.Context
++		source string
++	)
++	for i := 1; i < 250 && routed == nil; i++ {
++		source = fmt.Sprint("10.7.0.", i)
++		ctx, member := urlTest.ChooseOutbound(sourceContext(source), N.NetworkTCP)
++		if member.Tag() == "b" {
++			routed = ctx
++		}
++	}
++	require.NotNil(t, routed, "no device on b")
++	require.Equal(t, "a", urlTest.Selected(N.NetworkTCP).Tag(), "what the group shows")
++	device := group.balance.Load().devices[source]
++	require.NotNil(t, device)
++	require.Zero(t, device.active, "a choice alone is no connection")
++
++	// b goes down before the dial: a choice made now is a
++	setResult(group, "b", 0)
++	_, now := urlTest.ChooseOutbound(sourceContext(source), N.NetworkTCP)
++	require.Equal(t, "a", now.Tag())
++	dialsA, dialsB := a.dials.Load(), b.dials.Load()
++	conn, err := urlTest.DialContext(routed, N.NetworkTCP, target)
++	require.NoError(t, err)
++	require.Equal(t, dialsB+1, b.dials.Load(), "the connection went through another member than its record names")
++	require.Equal(t, dialsA, a.dials.Load())
++	require.Equal(t, 1, device.active)
++	conn.Close()
++	require.Zero(t, device.active)
++
++	// a dial that comes without a choice chooses at the dial, as before
++	conn, err = urlTest.DialContext(sourceContext(source), N.NetworkTCP, target)
++	require.NoError(t, err)
++	conn.Close()
++	require.Equal(t, dialsA+1, a.dials.Load())
++}
++
++// While the test of the selected member is pending (it lost its result, the selection that
++// follows may wait for a download test) connections go by the plain choice: the choice a
++// connection is routed with names that member, not the selected one, and the dial goes
++// through it.
++func TestChoiceWhileSelectionPending(t *testing.T) {
++	a, b := newTestMember(C.TypeSOCKS, "a", dialWorking), newTestMember(C.TypeSOCKS, "b", dialWorking)
++	urlTest, group := newTestFallbackGroup(t, "", "http://127.0.0.1:1/download", members(a, b), nil, map[string]uint16{"a": 100, "b": 200})
++	t.Cleanup(func() { group.Close() })
++	target := balanceTarget(t)
++	require.Equal(t, "a", urlTest.Selected(N.NetworkTCP).Tag())
++	setResult(group, "a", 0)
++	require.Equal(t, "a", urlTest.Selected(N.NetworkTCP).Tag(), "no selection has run")
++	for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++		_, member := urlTest.ChooseOutbound(context.Background(), network)
++		require.Equal(t, "b", member.Tag(), network)
++	}
++	routed, _ := urlTest.ChooseOutbound(context.Background(), N.NetworkTCP)
++	// the selection runs between the routing and the dial, and a comes back: the dial keeps
++	// to what the record of the connection names
++	setResult(group, "a", 100)
++	dialsA, dialsB := a.dials.Load(), b.dials.Load()
++	conn, err := urlTest.DialContext(routed, N.NetworkTCP, target)
++	require.NoError(t, err)
++	conn.Close()
++	require.Equal(t, dialsB+1, b.dials.Load())
++	require.Equal(t, dialsA, a.dials.Load())
++}
+diff --git a/protocol/group/urltestgroup/urltest_dead.go b/protocol/group/urltestgroup/urltest_dead.go
+new file mode 100644
+index 000000000..9ff917101
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_dead.go
+@@ -0,0 +1,116 @@
++package urltestgroup
++
++import (
++	"errors"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/protocol/group"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// Members that are down cost the rounds less (podkop-engine).
++//
++// A test of a member whose server cannot be reached holds one of the places of the tests of
++// the process (probeSlots, four of them) for its whole time limit, 15 s, and a round then
++// tested it once more with the next URL of the list, for another 15 s. Some eight such
++// members held the four places for the length of a round of a minute, while the member in
++// use and those the group could switch to waited behind them.
++//
++// Two things are left out. A member whose dial never reached its own server
++// (serverNotReached) is not tested with a second URL: that test is for a URL that does not
++// answer through a server, and this one would fail as the first did. And a member that
++// has failed the rounds in a row is passed over by the periodic rounds for a while: for one
++// round after two failed rounds, three after three, then deadRoundsMost, so it is tested
++// at every 8th round at least. Not in a forced round (a change of the network, a test
++// asked for through the Clash API), and not while no outbound of the group answers: then
++// every member is what the group waits for, and all are tested at every round as before.
++
++// deadRoundsMost bounds the rounds a member that stays down is passed over between two
++// tests of it. A bound on how late a server that came back is found while the group has
++// another to use, weighed against the place its test holds: not a measured time.
++const deadRoundsMost = 7
++
++// deadMember is a member that failed its last rounds: how many, and until when the
++// periodic rounds pass it over.
++type deadMember struct {
++	failed int
++	until  time.Time
++}
++
++// serverNotReached tells a failed URL test through the member whose dial did not reach the
++// server of the member itself.
++func serverNotReached(member adapter.Outbound, err error) bool {
++	var dialErr *urltest.DialError
++	return errors.As(err, &dialErr) && serverOnlyDial(member)
++}
++
++// anyOutboundAnswers tells whether an outbound of the group, not a fallback, has a test
++// result.
++func (g *URLTestGroup) anyOutboundAnswers() bool {
++	for _, member := range g.outbounds {
++		if g.history.LoadURLTestHistory(group.RealTag(member, N.NetworkTCP)) != nil {
++			return true
++		}
++	}
++	return false
++}
++
++// withoutResting is the members a round tests: all of them when it is forced or no outbound
++// answers, else those that are not passed over for having stayed down.
++func (g *URLTestGroup) withoutResting(members []adapter.Outbound, force bool) []adapter.Outbound {
++	if force || !g.anyOutboundAnswers() {
++		return members
++	}
++	now := time.Now()
++	g.deadAccess.Lock()
++	defer g.deadAccess.Unlock()
++	if len(g.dead) == 0 {
++		return members
++	}
++	tested := make([]adapter.Outbound, 0, len(members))
++	for _, member := range members {
++		if state := g.dead[member.Tag()]; state != nil && now.Before(state.until) {
++			continue
++		}
++		tested = append(tested, member)
++	}
++	return tested
++}
++
++// countDead takes what a round came to for the members it tested: one that has no result
++// has failed one round more, one that has a result none.
++func (g *URLTestGroup) countDead(tested []adapter.Outbound) {
++	now := time.Now()
++	g.deadAccess.Lock()
++	defer g.deadAccess.Unlock()
++	for _, member := range tested {
++		if _, isGroup := member.(adapter.OutboundGroup); isGroup || member.Type() == C.TypeBlock {
++			// a group tests its own members, a block fallback is never tested
++			continue
++		}
++		tag := member.Tag()
++		if g.history.LoadURLTestHistory(group.RealTag(member, N.NetworkTCP)) != nil {
++			delete(g.dead, tag)
++			continue
++		}
++		if g.dead == nil {
++			g.dead = make(map[string]*deadMember)
++		}
++		state := g.dead[tag]
++		if state == nil {
++			state = &deadMember{}
++			g.dead[tag] = state
++		}
++		state.failed = min(state.failed+1, 8)
++		rounds := min(1<<(state.failed-1)-1, deadRoundsMost)
++		if rounds == 0 {
++			state.until = time.Time{}
++			continue
++		}
++		// past the rounds it rests for, before the one after them
++		state.until = now.Add(time.Duration(rounds)*g.interval + g.interval/2)
++	}
++}
+diff --git a/protocol/group/urltestgroup/urltest_dead_test.go b/protocol/group/urltestgroup/urltest_dead_test.go
+new file mode 100644
+index 000000000..965b14be8
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_dead_test.go
+@@ -0,0 +1,111 @@
++package urltestgroup
++
++import (
++	"context"
++	"net"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A selection does not wait for a download test: the test of the member it would switch to
++// runs on its own, the member in use stays meanwhile, and when that one goes down it is
++// left at once, while the test still runs. Before, the selection held the lock of the group
++// for the whole test, and the one that leaves a dead member waited behind it.
++func TestSelectionDoesNotWaitForDownloadTest(t *testing.T) {
++	full := newDownloadServer(t, "full")
++	slow := newDownloadServer(t, "stall")
++	a := newTestMember(C.TypeVLESS, "a", dialTo(full))
++	b := newTestMember(C.TypeVLESS, "b", dialTo(slow))
++	c := newTestMember(C.TypeVLESS, "c", dialTo(full))
++	_, group := newTestURLTest(t, full.URL, a, b, c)
++	t.Cleanup(func() { group.Close() })
++	group.downloadLink = full.URL
++	// b becomes the fastest by more than the tolerance: its download test stalls for the time
++	// limit of the test, 15 s
++	setResult(group, "a", 200)
++	setResult(group, "b", 1)
++	started := time.Now()
++	group.performUpdateCheck()
++	require.Less(t, time.Since(started), time.Second, "the selection waited for the download test")
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag(), "the member in use stays while the candidate is tested")
++	require.True(t, group.downloadTestRuns("b"))
++	// the member in use goes down while the test of b runs
++	setResult(group, "a", 0)
++	started = time.Now()
++	group.performUpdateCheck()
++	require.Less(t, time.Since(started), time.Second, "the selection that leaves a dead member waited for the download test")
++	require.NotEqual(t, "a", group.selectedOutboundTCP.Load().Tag())
++	require.True(t, group.downloadTestRuns("b"), "the test still runs")
++}
++
++// A member that stays down is passed over by the periodic rounds: after two failed rounds
++// for one round, then for three, while another outbound answers. A forced round tests it,
++// and so does every round while no outbound answers.
++func TestDeadMemberRests(t *testing.T) {
++	link, _ := testURL(t, 0)
++	var deadDown atomic.Bool
++	deadDown.Store(true)
++	live := newTestMember(C.TypeVLESS, "live", dialWorking)
++	dead := newTestMember(C.TypeVLESS, "dead", func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++		if deadDown.Load() {
++			return nil, syscall.ECONNREFUSED
++		}
++		return dialWorking(ctx, network, destination)
++	})
++	_, group := newTestURLTest(t, link, live, dead)
++	t.Cleanup(func() { group.Close() })
++	setResult(group, "dead", 0)
++	round := func(force bool) int32 {
++		before := dead.dials.Load()
++		_, err := group.urlTestMembers(context.Background(), group.members, urlTestConcurrency, force, true)
++		require.NoError(t, err)
++		return dead.dials.Load() - before
++	}
++	// each round is a round later for the group: its members rest by the clock
++	later := func() {
++		group.deadAccess.Lock()
++		for _, state := range group.dead {
++			if !state.until.IsZero() {
++				state.until = state.until.Add(-group.interval)
++			}
++		}
++		group.deadAccess.Unlock()
++	}
++	var tested []int32
++	for range 10 {
++		// the rounds of the schedule are not forced: their own rule of freshness is taken
++		// out of the way by an old result of the live member
++		group.history.StoreURLTestHistory("live", &adapter.URLTestHistory{Time: time.Now().Add(-2 * group.interval), Delay: 10})
++		tested = append(tested, round(false))
++		later()
++	}
++	// rounds 1 and 2 test it (its server is not reached: one test a round), then it rests
++	// for 1 round, is tested, rests for 3, is tested, rests for 7
++	require.Equal(t, []int32{1, 1, 0, 1, 0, 0, 0, 1, 0, 0}, tested)
++	require.Equal(t, int32(1), round(true), "a forced round tests every member")
++
++	// no outbound answers: every round tests it
++	setResult(group, "live", 0)
++	live.dial = dialRefused
++	for range 3 {
++		require.Equal(t, int32(1), round(false))
++		later()
++	}
++	// it is back: the next test finds it, and it rests no more
++	live.dial = dialWorking
++	deadDown.Store(false)
++	require.Equal(t, int32(1), round(true))
++	require.NotNil(t, group.history.LoadURLTestHistory("dead"))
++	group.deadAccess.Lock()
++	_, resting := group.dead["dead"]
++	group.deadAccess.Unlock()
++	require.False(t, resting)
++}
 diff --git a/protocol/group/urltestgroup/urltest_download.go b/protocol/group/urltestgroup/urltest_download.go
 new file mode 100644
-index 000000000..9d92184f5
+index 000000000..d64a414e4
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_download.go
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,355 @@
 +package urltestgroup
 +
 +import (
@@ -3043,12 +3695,20 @@ index 000000000..9d92184f5
 +// connection after ~16 KB passes it with a good delay: the group selects a member through
 +// which nothing but small requests works. So before the group switches to a member, it
 +// downloads urltest.DownloadTestSize through it (urltest.DownloadTest). A member whose
-+// download stopped on the way is passed over, and tried again once its next test result
-+// has come, which the periodic test brings: once an interval while it stays the better
-+// choice. A test that could not run (the URL answers with a status, a short body, nothing)
-+// says nothing about the member and holds it back from nothing; it is logged, as the URL
-+// is the user's. The member in use is tested only when it was taken as the last resort,
-+// frozen: a connection that freezes only once it carries data is not seen here.
++// download stopped on the way is passed over, and tried again once a test result of it
++// has come that is newer than the freeze: at the next round after the first stop, and
++// after twice as many rounds each time it stops again (frozenRounds). A test that could
++// not run (the URL answers with a status, a short body, nothing) says nothing about the
++// member and holds it back from nothing; it is logged, as the URL is the user's. The
++// member in use is tested when it was taken as the last resort, frozen, and when its
++// connections stop the way a frozen one's do (urltest_stalled.go).
++//
++// The test runs on its own (startDownloadTest), not in the selection: the selection is
++// made under the lock of the group, and a test takes up to its time limit, 15 s, for each
++// member that stays frozen, one after another, while every other selection waited behind
++// it, the one that leaves a member that just died among them. The selection that wants a
++// test starts it, keeps the member in use (or, when that one is down, takes the best that
++// is not known to be frozen), and is made again when the test is done, with its result.
 +//
 +// The test URL is the group's download_url; a group without the option takes
 +// SING_BOX_URLTEST_DOWNLOAD_URL (the init script sets it from /etc/config/sing-box), and an
@@ -3094,128 +3754,256 @@ index 000000000..9d92184f5
 +
 +// selectTested chooses the TCP member as Select does, except that a member the group would
 +// switch to first passes the download test, and in the mode loss is first probed for loss
-+// when it has no fresh count (podkop-engine): the probe runs in the background and the member
-+// in use stays meanwhile; the probe asks for a selection when it is done. When no candidate
-+// passes, a current member with a test result stays; without one, the plain choice is taken:
-+// a member frozen after 16 KB carries small requests, a dead one none.
++// when it has no fresh count (podkop-engine). Both run in the background: the member in use
++// stays meanwhile, and the test or the probe asks for a selection when it is done. When no
++// candidate has passed, a current member with a test result stays; without one, the best
++// member that is not known to be frozen is taken, tested or not, and the plain choice when
++// all are: a member frozen after 16 KB carries small requests, a dead one none.
 +func (g *URLTestGroup) selectTested() (adapter.Outbound, bool) {
 +	if g.downloadLink == "" && g.mode != modeLoss {
 +		return g.Select(N.NetworkTCP)
 +	}
 +	current := g.selectedOutboundTCP.Load()
-+	// a member in use that is down is left at once, without a probe, as before
-+	currentAlive := current != nil && !g.isFallback(current) && g.memberAlive(current)
-+	tried := make(map[string]bool)
-+	downloaded := make(map[string]bool)
-+	for {
-+		candidate, exists := g.selectAmong(N.NetworkTCP, g.skipFrozen(tried))
-+		if candidate == nil || !exists {
-+			break
-+		}
-+		if candidate.Type() == C.TypeBlock {
-+			// a block fallback downloads nothing: it refuses (podkop-engine)
-+			return candidate, true
-+		}
-+		tag := group.RealTag(candidate, N.NetworkTCP)
-+		if candidate == current {
-+			if _, wasFrozen := g.frozen.Load()[tag]; !wasFrozen {
-+				break
-+			}
-+			// the member in use was taken as the last resort, frozen, and a newer result
-+			// made it a candidate again: it is tested, or it would keep out, by the
-+			// tolerance, a member that has recovered meanwhile
-+		}
-+		// the switch waits for a count of the candidate: the member in use stays until the probe
-+		// is done, and the selection then runs again with what it counted. A fallback is chosen by
-+		// its place in the list, whatever it loses: nothing to wait for
-+		waits := g.mode == modeLoss && currentAlive && candidate != current && !g.isFallback(candidate)
-+		if waits && g.switchProbeRuns(tag) {
-+			// without another download test: the selection after the probe makes the one before
-+			// the switch
-+			break
-+		}
-+		if g.downloadLink != "" && !downloaded[tag] {
-+			start := time.Now()
-+			if g.downloadStopped(tag, candidate) {
-+				// frozen as of the start of the test: a URL test that passed while the
-+				// download ran (the round forced by a network change, which also cut this
-+				// download) is a newer result and brings the member back
-+				g.setFrozen(tag, start)
-+				tried[tag] = true
-+				continue
-+			}
-+			g.setFrozen(tag, time.Time{})
-+			downloaded[tag] = true
-+		}
-+		if waits && g.needsSwitchProbe(tag) {
-+			g.startSwitchProbe(tag, candidate)
-+			break
-+		}
++	candidate, exists := g.selectAmong(N.NetworkTCP, g.skipFrozen())
++	if candidate != nil && exists && g.mayTake(candidate, current) {
 +		return candidate, true
 +	}
 +	if current != nil && g.history.LoadURLTestHistory(group.RealTag(current, N.NetworkTCP)) != nil {
 +		return current, true
 +	}
++	if candidate != nil && exists {
++		// the member in use is down: the best that is not known to be frozen, tested or not
++		return candidate, true
++	}
 +	return g.Select(N.NetworkTCP)
 +}
 +
-+// selectionPending reports whether the selected member has lost its test result while the
-+// download check may keep the next selection waiting (one download test per candidate):
-+// connections then go by the plain choice instead of a member known to be down.
++// mayTake tells whether the selection may take the candidate now: it is the member in use
++// and no test of it is due, or what a switch to it waits for is done. What is due is
++// started here, in the background.
++func (g *URLTestGroup) mayTake(candidate adapter.Outbound, current adapter.Outbound) bool {
++	if candidate.Type() == C.TypeBlock {
++		// a block fallback downloads nothing: it refuses (podkop-engine)
++		return true
++	}
++	tag := group.RealTag(candidate, N.NetworkTCP)
++	if candidate == current {
++		if _, wasFrozen := g.frozen.Load()[tag]; !wasFrozen {
++			return true
++		}
++		// the member in use was taken as the last resort, frozen, and a newer result made
++		// it a candidate again: it is tested, or it would keep out, by the tolerance, a
++		// member that has recovered meanwhile
++	}
++	// a member in use that is down is left at once, without a probe, as before
++	currentAlive := current != nil && !g.isFallback(current) && g.memberAlive(current)
++	// the switch waits for a count of the candidate: the member in use stays until the probe
++	// is done, and the selection then runs again with what it counted. A fallback is chosen by
++	// its place in the list, whatever it loses: nothing to wait for
++	waits := g.mode == modeLoss && currentAlive && candidate != current && !g.isFallback(candidate)
++	if waits && g.switchProbeRuns(tag) {
++		// without another download test: the selection after the probe makes the one before
++		// the switch
++		return false
++	}
++	if g.downloadLink != "" && !g.downloadTested(tag) {
++		// its result is for the selection the test asks for when it is done: a stop freezes
++		// the member, which is then passed over
++		g.startDownloadTest(tag, candidate, func() bool { return g.downloadTested(tag) })
++		return false
++	}
++	if waits && g.needsSwitchProbe(tag) {
++		g.startSwitchProbe(tag, candidate)
++		return false
++	}
++	return true
++}
++
++// downloadTestTime is how long a download test may run before a selection stops waiting for
++// its result: its time limit, and the wait for the first server of the member before it
++// (probes.waitHop), which is bounded by the same.
++func (g *URLTestGroup) downloadTestTime() time.Duration {
++	return 2 * g.downloadTimeout
++}
++
++// downloadTestRuns tells whether a download test of a member runs. One that did not end
++// within its time (a dial that does not end with its context) is waited for no longer.
++func (g *URLTestGroup) downloadTestRuns(tag string) bool {
++	started, running := g.downloadTests.Load(tag)
++	return running && time.Since(started.(time.Time)) < g.downloadTestTime()
++}
++
++// downloadTested tells whether the member has been through a download test that did not
++// stop since its last URL test: the test before a switch to it has been made. One whose
++// test runs is not tested yet. A test that could not run counts as one that passed: it holds
++// the member back from nothing, and is not made again for the same test result.
++func (g *URLTestGroup) downloadTested(tag string) bool {
++	history := g.history.LoadURLTestHistory(tag)
++	if history == nil {
++		return false
++	}
++	if result, known := g.history.LoadDownloadResult(tag); known && !result.Stopped && result.At.After(history.Time) {
++		return true
++	}
++	unsure, tested := g.downloadUnsure.Load(tag)
++	return tested && unsure.(time.Time).After(history.Time)
++}
++
++// frozenNow tells whether the member is frozen: it failed the download test and has no test
++// result newer than its freeze. Such a member is passed over, and no test of it is due.
++func (g *URLTestGroup) frozenNow(tag string) bool {
++	frozenAt, isFrozen := g.frozen.Load()[tag]
++	if !isFrozen {
++		return false
++	}
++	history := g.history.LoadURLTestHistory(tag)
++	return history == nil || !history.Time.After(frozenAt)
++}
++
++// downloadTestedWithin tells whether the member passed the download test within the time
++// and is not frozen since, or a test of it could not run within it: such a test is not made
++// again at every selection.
++func (g *URLTestGroup) downloadTestedWithin(tag string, within time.Duration) bool {
++	if _, isFrozen := g.frozen.Load()[tag]; isFrozen {
++		return false
++	}
++	if result, known := g.history.LoadDownloadResult(tag); known && !result.Stopped && time.Since(result.At) < within {
++		return true
++	}
++	unsure, tested := g.downloadUnsure.Load(tag)
++	return tested && time.Since(unsure.(time.Time)) < within
++}
++
++// startDownloadTest runs the download test of a member in the background, and asks for a
++// selection once it is done. One test of a member at a time. A download that stopped
++// freezes the member as of the start of the test: a URL test that passed while the
++// download ran (the round forced by a change of the network, which also cut this download)
++// is a newer result and brings the member back. tested is what the caller asked before it
++// came here: a test that ended between that look and this start has left its result (a
++// pass, or the freeze of the member), and is not made twice.
++func (g *URLTestGroup) startDownloadTest(tag string, member adapter.Outbound, tested func() bool) {
++	started := time.Now()
++	if earlier, running := g.downloadTests.LoadOrStore(tag, started); running {
++		if g.downloadTestRuns(tag) || !g.downloadTests.CompareAndSwap(tag, earlier, started) {
++			return
++		}
++	}
++	if tested() || g.frozenNow(tag) {
++		g.downloadTests.CompareAndDelete(tag, started)
++		// the selection that test asked for takes its result
++		return
++	}
++	g.downloadsStarted.Add(1)
++	go func() {
++		// counted as ended once the selection is asked for: whoever waits for the group to
++		// settle (the tests) finds either the test running or the selection due
++		defer g.downloadsEnded.Add(1)
++		switch g.downloadTest(tag, member) {
++		case downloadTestStopped:
++			g.setFrozen(tag, started)
++		case downloadTestUnsure:
++			g.setFrozen(tag, time.Time{})
++			g.downloadUnsure.Store(tag, time.Now())
++		default:
++			g.setFrozen(tag, time.Time{})
++			g.downloadUnsure.Delete(tag)
++		}
++		// before the selection it asks for, which would take it for one that runs
++		g.downloadTests.CompareAndDelete(tag, started)
++		if g.ctx.Err() == nil {
++			g.requestUpdateCheck()
++		}
++	}()
++}
++
++// selectionPending reports whether the selected member has lost its test result and the
++// selection that leaves it has not been made yet (it waits for its turn behind the lock of
++// the group): connections then go by the plain choice instead of a member known to be down.
 +func (g *URLTestGroup) selectionPending(selected adapter.Outbound) bool {
 +	return g.selectionMayWait() && g.history.LoadURLTestHistory(group.RealTag(selected, N.NetworkTCP)) == nil
 +}
 +
-+// selectionMayWait tells whether a selection may wait for a test of a candidate: the download
-+// test (a loss probe runs in the background).
++// selectionMayWait tells whether the group tests a candidate before it switches to it (the
++// download test): what the dials do while a selection is due (selectionPending) holds for
++// such a group, as it did when the selection itself waited for the test.
 +func (g *URLTestGroup) selectionMayWait() bool {
 +	return g.downloadLink != ""
 +}
 +
 +// selectUDP chooses the UDP member as Select does, passing over the members frozen for TCP.
 +func (g *URLTestGroup) selectUDP() (adapter.Outbound, bool) {
-+	if candidate, exists := g.selectAmong(N.NetworkUDP, g.skipFrozen(nil)); exists {
++	if candidate, exists := g.selectAmong(N.NetworkUDP, g.skipFrozen()); exists {
 +		return candidate, true
 +	}
 +	return g.Select(N.NetworkUDP)
 +}
 +
-+// skipFrozen passes over the members tried in this selection and those that failed the
-+// download test and have no newer test result.
-+func (g *URLTestGroup) skipFrozen(tried map[string]bool) func(tag string, history *adapter.URLTestHistory) bool {
++// skipFrozen passes over the members that failed the download test and have no test result
++// newer than their freeze.
++func (g *URLTestGroup) skipFrozen() func(tag string, history *adapter.URLTestHistory) bool {
 +	frozen := g.frozen.Load()
 +	return func(tag string, history *adapter.URLTestHistory) bool {
-+		if tried[tag] {
-+			return true
-+		}
 +		frozenAt, isFrozen := frozen[tag]
 +		return isFrozen && !history.Time.After(frozenAt)
 +	}
 +}
 +
-+// setFrozen records when a member failed the download test, or forgets it (zero time).
++// frozenRoundsMost bounds the rounds a member that stays frozen is passed over between two
++// download tests of it: it is tested at every 8th round at least, 8 minutes at the default
++// interval. A bound on how late a server that thawed is found, weighed against a test that
++// costs its 64 KB and, worse, a place among the tests of the round: not a measured time.
++const frozenRoundsMost = 7
++
++// setFrozen records that a member failed the download test that began at at, or forgets it
++// (zero time). A member is frozen until a test result of it comes that is newer than the
++// time kept. For the first stop that is at: the next round brings such a result, and the
++// member is tested again. Each stop in a row after it holds the member for twice as many
++// rounds as the one before (1, 3, then frozenRoundsMost): a server that stays frozen was
++// tested, and failed, at every round, for as long as it was the faster one.
 +// The map is replaced, not changed: selections read it without a lock.
 +func (g *URLTestGroup) setFrozen(tag string, at time.Time) {
++	g.frozenAccess.Lock()
++	defer g.frozenAccess.Unlock()
 +	frozen := maps.Clone(g.frozen.Load())
 +	if frozen == nil {
 +		frozen = make(map[string]time.Time)
 +	}
 +	if at.IsZero() {
 +		delete(frozen, tag)
++		delete(g.frozenStops, tag)
 +	} else {
-+		frozen[tag] = at
++		if g.frozenStops == nil {
++			g.frozenStops = make(map[string]int)
++		}
++		g.frozenStops[tag] = min(g.frozenStops[tag]+1, 8)
++		rounds := min(1<<(g.frozenStops[tag]-1)-1, frozenRoundsMost)
++		frozen[tag] = at.Add(time.Duration(rounds) * g.interval)
 +	}
 +	g.frozen.Store(frozen)
 +}
 +
++// What a download test of a member came to.
++const (
++	downloadTestPassed = iota
++	// the download stopped on the way: the one failure that is the member's
++	downloadTestStopped
++	// the test could not run: it says nothing of the member
++	downloadTestUnsure
++)
++
 +// downloadStopped runs the download test through member and reports whether the download
-+// stopped on the way, the one failure that is the member's.
++// stopped on the way.
 +func (g *URLTestGroup) downloadStopped(tag string, member adapter.Outbound) bool {
-+	ctx, cancel := context.WithTimeout(g.ctx, downloadTestTimeout)
++	return g.downloadTest(tag, member) == downloadTestStopped
++}
++
++// downloadTest runs the download test through member and tells what it came to.
++func (g *URLTestGroup) downloadTest(tag string, member adapter.Outbound) int {
++	ctx, cancel := context.WithTimeout(g.ctx, g.downloadTimeout)
 +	defer cancel()
 +	// a new connection to the first server of the member, like a URL test (probes)
 +	if probes.waitHop(ctx, firstHop(g.outbound, member)) != nil {
-+		return false
++		return downloadTestUnsure
 +	}
 +	start := time.Now()
 +	received, elapsed, err := urltest.DownloadTest(ctx, g.downloadLink, member)
@@ -3224,6 +4012,7 @@ index 000000000..9d92184f5
 +		g.logger.Debug("outbound ", tag, " download test: ", received, " bytes in ", elapsed.Milliseconds(), "ms")
 +		g.history.StoreDownloadResult(tag, urltest.DownloadResult{At: time.Now(), Received: received})
 +		g.memberTestPassed(tag, start)
++		return downloadTestPassed
 +	case errors.Is(err, urltest.ErrDownloadStopped):
 +		g.logger.Warn("outbound ", tag, " download test: ", err)
 +		// a download cut by the close of the group or a change of the network says nothing of the
@@ -3231,18 +4020,18 @@ index 000000000..9d92184f5
 +		if g.ctx.Err() == nil && !g.networkChangedSince(start) {
 +			g.history.StoreDownloadResult(tag, urltest.DownloadResult{At: time.Now(), Received: received, Stopped: true})
 +		}
-+		return true
++		return downloadTestStopped
 +	default:
 +		g.logger.Warn("outbound ", tag, " download test could not run, the member is not held back: ", err)
++		return downloadTestUnsure
 +	}
-+	return false
 +}
 diff --git a/protocol/group/urltestgroup/urltest_download_test.go b/protocol/group/urltestgroup/urltest_download_test.go
 new file mode 100644
-index 000000000..642e6cc63
+index 000000000..0b7f6aa18
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_download_test.go
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,534 @@
 +package urltestgroup
 +
 +import (
@@ -3328,6 +4117,30 @@ index 000000000..642e6cc63
 +	}
 +}
 +
++// settle selects, and waits until what the selection started is over: the download tests
++// run on their own and each asks for a selection when it is done.
++func settle(t *testing.T, group *URLTestGroup) {
++	t.Helper()
++	group.performUpdateCheck()
++	waitSettled(t, group)
++}
++
++// waitSettled waits until no download test of the group runs and no selection is due or
++// being made.
++func waitSettled(t *testing.T, group *URLTestGroup) {
++	t.Helper()
++	settled := func() bool {
++		return group.downloadsStarted.Load() == group.downloadsEnded.Load() && !group.updatePending.Load()
++	}
++	require.Eventually(t, func() bool {
++		if !settled() || !group.updateAccess.TryLock() {
++			return false
++		}
++		group.updateAccess.Unlock()
++		return settled()
++	}, 10*time.Second, 2*time.Millisecond, "the selection of the group did not settle")
++}
++
 +func shortDownloadTimeout(t *testing.T) {
 +	saved := downloadTestTimeout
 +	downloadTestTimeout = 300 * time.Millisecond
@@ -3352,11 +4165,14 @@ index 000000000..642e6cc63
 +	c := newTestMember(C.TypeVLESS, "c", dialTo(full))
 +	urlTest, group := newTestURLTest(t, full.URL, a, b, c)
 +	group.downloadLink = full.URL
++	// the rounds a member that stopped again rests for are counted in intervals
++	group.interval = 2 * time.Second
 +
 +	aDead.Store(true)
 +	_, err := urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +	require.Error(t, err)
 +	waitSelected(t, group, "c")
++	waitSettled(t, group)
 +	require.Equal(t, "c", group.selectedOutboundUDP.Load().Tag())
 +	require.Equal(t, int32(1), frozen.gets.Load())
 +	require.Equal(t, int32(1), full.gets.Load())
@@ -3364,20 +4180,30 @@ index 000000000..642e6cc63
 +	_, isFrozen := group.frozen.Load()["b"]
 +	require.True(t, isFrozen)
 +
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, int32(1), frozen.gets.Load(), "tested again without a new test result")
 +	require.Equal(t, "c", group.selectedOutboundTCP.Load().Tag())
 +
 +	// the next periodic result: b is tried once more, fails again, c stays
 +	group.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 110})
-+	group.performUpdateCheck()
++	secondTest := time.Now()
++	settle(t, group)
 +	require.Equal(t, int32(2), frozen.gets.Load())
 +	require.Equal(t, "c", group.selectedOutboundTCP.Load().Tag())
 +
-+	// b recovers: the result after that lets it back, and it is the faster one
++	// it stopped twice in a row: the result of the next round does not bring a test of it,
++	// the one after does
 +	frozen.mode.Store("full")
 +	group.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 110})
-+	group.performUpdateCheck()
++	settle(t, group)
++	require.Equal(t, int32(2), frozen.gets.Load(), "tested at the round after its second stop in a row")
++	require.Equal(t, "c", group.selectedOutboundTCP.Load().Tag())
++
++	// b has recovered: the result after its rest (one round) lets it back, and it is the
++	// faster one
++	time.Sleep(time.Until(secondTest.Add(group.interval + 100*time.Millisecond)))
++	group.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 110})
++	settle(t, group)
 +	require.Equal(t, int32(3), frozen.gets.Load())
 +	require.Equal(t, "b", group.selectedOutboundTCP.Load().Tag())
 +	_, isFrozen = group.frozen.Load()["b"]
@@ -3396,8 +4222,12 @@ index 000000000..642e6cc63
 +
 +	_, err := urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +	require.Error(t, err)
++	// taken at once, the member in use being down; its download test, which stops, leaves
++	// it the choice: there is no other
 +	waitSelected(t, group, "b")
++	waitSettled(t, group)
 +	require.Equal(t, int32(1), frozen.gets.Load())
++	require.Equal(t, "b", group.selectedOutboundTCP.Load().Tag())
 +}
 +
 +// A connection closed after 16 KB fails the test as a stall does, and at once.
@@ -3413,6 +4243,7 @@ index 000000000..642e6cc63
 +	start := time.Now()
 +	_, _ = urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +	waitSelected(t, group, "c")
++	waitSettled(t, group)
 +	require.Less(t, time.Since(start), 2*time.Second)
 +}
 +
@@ -3431,14 +4262,14 @@ index 000000000..642e6cc63
 +	// b loses its result (a failed test on a lossy link); a fails the download test and is
 +	// taken as the last resort
 +	group.history.DeleteURLTestHistory("b")
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
 +	require.Equal(t, int32(1), frozen.gets.Load())
 +
 +	// the next round: both have results again, b within the tolerance of a
 +	group.history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 10})
 +	group.history.StoreURLTestHistory("b", &adapter.URLTestHistory{Time: time.Now(), Delay: 30})
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, int32(2), frozen.gets.Load(), "the frozen member in use was not tested again")
 +	require.Equal(t, int32(1), full.gets.Load())
 +	require.Equal(t, "b", group.selectedOutboundTCP.Load().Tag())
@@ -3457,6 +4288,7 @@ index 000000000..642e6cc63
 +
 +			_, _ = urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +			waitSelected(t, group, "b")
++			waitSettled(t, group)
 +			require.Equal(t, int32(1), server.gets.Load())
 +			require.Empty(t, group.frozen.Load())
 +		})
@@ -3480,6 +4312,7 @@ index 000000000..642e6cc63
 +	require.LessOrEqual(t, runtime.NumGoroutine()-before, 2, "selections piled up")
 +	group.updateAccess.Unlock()
 +	waitSelected(t, group, "b")
++	waitSettled(t, group)
 +}
 +
 +// The Clash API's update check and round return without waiting for the selection.
@@ -3577,6 +4410,7 @@ index 000000000..642e6cc63
 +
 +	_, _ = urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +	waitSelected(t, group, "b")
++	waitSettled(t, group)
 +	require.Equal(t, int32(1), short.gets.Load())
 +	require.Empty(t, group.frozen.Load())
 +}
@@ -3591,6 +4425,7 @@ index 000000000..642e6cc63
 +
 +	_, _ = urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +	waitSelected(t, group, "b")
++	waitSettled(t, group)
 +	require.Equal(t, int32(0), frozen.gets.Load())
 +}
 +
@@ -4209,7 +5044,7 @@ index 000000000..de60603b7
 +}
 diff --git a/protocol/group/urltestgroup/urltest_failure_test.go b/protocol/group/urltestgroup/urltest_failure_test.go
 new file mode 100644
-index 000000000..4a2c1af25
+index 000000000..66a7b0905
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_failure_test.go
 @@ -0,0 +1,494 @@
@@ -4252,7 +5087,7 @@ index 000000000..4a2c1af25
 +	}
 +	group, err := NewURLTestGroup(ctx, nil, log.NewNOPFactory().Logger(), outbounds, nil, link, "", time.Minute, 50, 0, false)
 +	require.NoError(t, err)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, members[0].Tag(), group.selectedOutboundTCP.Load().Tag())
 +	return &URLTest{group: group, logger: log.NewNOPFactory().NewLogger("urltest")}, group
 +}
@@ -4700,7 +5535,7 @@ index 000000000..4a2c1af25
 +	for i := range 50 {
 +		group.history.StoreURLTestHistory("first", &adapter.URLTestHistory{Time: time.Now(), Delay: uint16(10 + 200*(i%2))})
 +		group.history.StoreURLTestHistory("second", &adapter.URLTestHistory{Time: time.Now(), Delay: 110})
-+		group.performUpdateCheck()
++		settle(t, group)
 +	}
 +	close(stop)
 +	wg.Wait()
@@ -4709,7 +5544,7 @@ index 000000000..4a2c1af25
 +var _ io.Writer = (*handshakeConn)(nil)
 diff --git a/protocol/group/urltestgroup/urltest_fallback_test.go b/protocol/group/urltestgroup/urltest_fallback_test.go
 new file mode 100644
-index 000000000..fa736f133
+index 000000000..729cdd42b
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_fallback_test.go
 @@ -0,0 +1,386 @@
@@ -4752,7 +5587,7 @@ index 000000000..fa736f133
 +	require.NoError(t, err)
 +	// the results are those of a round (roundDone)
 +	group.roundDone.Store(true)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	return &URLTest{group: group, logger: log.NewNOPFactory().NewLogger("urltest")}, group
 +}
 +
@@ -4789,7 +5624,7 @@ index 000000000..fa736f133
 +	require.Equal(t, "b", udp)
 +
 +	setResult(group, "b", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, udp = selectedTags(group)
 +	require.Equal(t, "a", tcp)
 +	require.Equal(t, "a", udp)
@@ -4808,13 +5643,13 @@ index 000000000..fa736f133
 +	require.Equal(t, "f1", udp)
 +
 +	setResult(group, "f1", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, udp = selectedTags(group)
 +	require.Equal(t, "f2", tcp)
 +	require.Equal(t, "f2", udp)
 +
 +	setResult(group, "f1", 500)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, udp = selectedTags(group)
 +	require.Equal(t, "f1", tcp)
 +	require.Equal(t, "f1", udp)
@@ -4831,7 +5666,7 @@ index 000000000..fa736f133
 +		require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
 +
 +		setResult(group, "a", delay)
-+		group.performUpdateCheck()
++		settle(t, group)
 +		tcp, udp := selectedTags(group)
 +		require.Equal(t, "a", tcp, "delay %d", delay)
 +		require.Equal(t, "a", udp, "delay %d", delay)
@@ -4855,13 +5690,13 @@ index 000000000..fa736f133
 +	require.Equal(t, int32(1), frozen.gets.Load())
 +	require.Equal(t, int32(1), full.gets.Load())
 +
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, int32(1), frozen.gets.Load(), "tested again without a new test result")
 +	require.Equal(t, int32(1), full.gets.Load(), "the fallback in use was tested again")
 +	require.Equal(t, "f2", group.selectedOutboundTCP.Load().Tag())
 +
 +	setResult(group, "a", 300)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, int32(2), full.gets.Load())
 +	tcp, udp = selectedTags(group)
 +	require.Equal(t, "a", tcp)
@@ -4882,14 +5717,14 @@ index 000000000..fa736f133
 +	require.Equal(t, int32(1), frozen.gets.Load())
 +
 +	setResult(group, "f", 100)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
 +	require.Equal(t, int32(1), frozen.gets.Load())
 +	require.Equal(t, int32(1), full.gets.Load())
 +
 +	frozen.mode.Store("full")
 +	setResult(group, "a", 10)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, int32(2), frozen.gets.Load())
 +	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
 +}
@@ -4904,7 +5739,7 @@ index 000000000..fa736f133
 +	require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
 +
 +	setResult(group, "f", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
 +
 +	urlTest, group := newTestFallbackGroup(t, link, "", members(a), members(f), nil)
@@ -5017,7 +5852,7 @@ index 000000000..fa736f133
 +	selector := &testGroup{testMember: newTestMember(C.TypeSelector, "selector", inner.dial), member: inner}
 +	_, group := newTestFallbackGroup(t, link, "", members(a), []adapter.Outbound{selector}, map[string]uint16{"inner": 10})
 +	group.outbound.(*testOutboundManager).members["inner"] = inner
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "selector", group.selectedOutboundTCP.Load().Tag())
 +
 +	setResult(group, "inner", 0)
@@ -6096,7 +6931,7 @@ index 000000000..ad4d1cc09
 +}
 diff --git a/protocol/group/urltestgroup/urltest_loss_test.go b/protocol/group/urltestgroup/urltest_loss_test.go
 new file mode 100644
-index 000000000..5835513bf
+index 000000000..2702324aa
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_loss_test.go
 @@ -0,0 +1,575 @@
@@ -6195,7 +7030,7 @@ index 000000000..5835513bf
 +	for tag, delay := range delays {
 +		setResult(group, tag, delay)
 +	}
-+	group.performUpdateCheck()
++	settle(t, group)
 +	return urlTest, group
 +}
 +
@@ -6279,7 +7114,7 @@ index 000000000..5835513bf
 +	tcp, _ := selectedTags(group)
 +	require.Equal(t, "a", tcp)
 +	setResult(group, "b", 20)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ = selectedTags(group)
 +	require.Equal(t, "a", tcp, "the member in use stays while the probe runs")
 +	waitChoice(t, group, "b")
@@ -6315,7 +7150,7 @@ index 000000000..5835513bf
 +	storeLoss(group, "a", 1000, 0, 50*time.Millisecond)
 +	storeLoss(group, "b", 1000, 50, 20*time.Millisecond)
 +	setResult(group, "b", 60)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ := selectedTags(group)
 +	require.Equal(t, "a", tcp)
 +}
@@ -6398,14 +7233,14 @@ index 000000000..5835513bf
 +	require.Len(t, sources, 3)
 +	// c goes down: its device moves at once
 +	setResult(group, "c", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.NotEqual(t, "c", memberOf(sources["c"]))
 +	// a loses 5 %, and leaves the balance; its device keeps it while active
 +	setResult(group, "c", 120)
 +	storeLoss(group, "a", 1000, 50, 20*time.Millisecond)
 +	storeLoss(group, "b", 1000, 0, 20*time.Millisecond)
 +	storeLoss(group, "c", 1000, 0, 20*time.Millisecond)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	for _, member := range urlTest.Balance() {
 +		require.NotEqual(t, "a", member.Tag)
 +	}
@@ -6431,7 +7266,7 @@ index 000000000..5835513bf
 +	_, group := newModeGroup(t, modeLoss, members(a, b), map[string]uint16{"a": 100, "b": 300}, nil)
 +	group.loss.link = server.URL
 +	setResult(group, "b", 20)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	waitChoice(t, group, "b")
 +	require.Equal(t, int32(1), requests.Load())
 +	_, failures := group.history.LossAttempt("b")
@@ -6473,10 +7308,10 @@ index 000000000..5835513bf
 +	}
 +	onB := deviceOn(t, memberOf, "10.2.0.", "b")
 +	setResult(group, "b", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "a", memberOf(onB))
 +	setResult(group, "b", 110)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "a", memberOf(onB), "not idle yet: it stays")
 +	held, err := urlTest.DialContext(sourceContext(onB), N.NetworkTCP, target)
 +	require.NoError(t, err)
@@ -6544,7 +7379,7 @@ index 000000000..5835513bf
 +	for _, member := range append(slices.Clone(balance.tcp), balance.udp...) {
 +		require.NotEqual(t, "c", member.Tag())
 +	}
-+	newGroup.performUpdateCheck()
++	settle(t, newGroup)
 +	require.NotEqual(t, "c", memberOf(newTest, newGroup, onC))
 +}
 +
@@ -6667,7 +7502,7 @@ index 000000000..5835513bf
 +	for tag, delay := range map[string]uint16{"a": 100, "b": 110, "c": 120} {
 +		setResult(group, tag, delay)
 +	}
-+	group.performUpdateCheck()
++	settle(t, group)
 +	var tags []string
 +	for _, member := range urlTest.Balance() {
 +		tags = append(tags, member.Tag)
@@ -6677,7 +7512,7 @@ index 000000000..5835513bf
 +}
 diff --git a/protocol/group/urltestgroup/urltest_network_test.go b/protocol/group/urltestgroup/urltest_network_test.go
 new file mode 100644
-index 000000000..74bd83b04
+index 000000000..5bfe17e41
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_network_test.go
 @@ -0,0 +1,427 @@
@@ -6871,10 +7706,10 @@ index 000000000..74bd83b04
 +	}()
 +	_, err := urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("1.2.3.4:443"))
 +	require.Error(t, err)
++	// the selection the test asks for when it has stopped finds the newer result and tests b
++	// once more, before c
 +	waitSelected(t, group, "c")
-+	require.Equal(t, int32(1), frozen.gets.Load())
-+
-+	group.performUpdateCheck()
++	waitSettled(t, group)
 +	require.Equal(t, int32(2), frozen.gets.Load(), "the result that came during the download test did not count as newer")
 +}
 +
@@ -7413,10 +8248,10 @@ index 000000000..dc185bbda
 +}
 diff --git a/protocol/group/urltestgroup/urltest_probe_test.go b/protocol/group/urltestgroup/urltest_probe_test.go
 new file mode 100644
-index 000000000..aec3c1a64
+index 000000000..7990399a9
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_probe_test.go
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,402 @@
 +package urltestgroup
 +
 +import (
@@ -7649,7 +8484,9 @@ index 000000000..aec3c1a64
 +		link, _ := testURL(t, 0)
 +		links = append(links, link)
 +	}
-+	member := newTestMember(C.TypeVLESS, "a", dialWorking)
++	// a member whose dial reaches the destination (a SOCKS server): a URL that refuses shows
++	// in the dial, and is no failure of the member's own server
++	member := newTestMember(C.TypeSOCKS, "a", dialWorking)
 +	history := urltest.NewHistoryStorage()
 +	var unavailable []int
 +	for round := range 10 {
@@ -7660,13 +8497,20 @@ index 000000000..aec3c1a64
 +		}
 +	}
 +	require.Equal(t, []int{0}, unavailable)
-+	// a server that is down fails every URL: unavailable in every round, two tests a round
-+	dead := newTestMember(C.TypeVLESS, "dead", dialRefused)
-+	for round := range 5 {
-+		plan := roundPlan(links, time.Minute, time.Unix(0, 0).Add(time.Duration(round)*time.Minute))
-+		result := urlTestOutbounds(context.Background(), nil, history, log.NewNOPFactory().Logger(), []adapter.Outbound{dead}, plan, time.Minute, true, true, 1)
-+		require.NotContains(t, result, "dead")
-+		require.Equal(t, int32(2*(round+1)), dead.dials.Load(), "two tests a round")
++	// a server that is down fails every URL: unavailable in every round. One whose dial may
++	// have failed for the destination is tested with a second URL, two tests a round; one
++	// whose dial reaches only its own server was not reached, and is tested once
++	for _, testCase := range []struct {
++		outboundType string
++		tests        int32
++	}{{C.TypeSOCKS, 2}, {C.TypeVLESS, 1}} {
++		dead := newTestMember(testCase.outboundType, "dead", dialRefused)
++		for round := range 5 {
++			plan := roundPlan(links, time.Minute, time.Unix(0, 0).Add(time.Duration(round)*time.Minute))
++			result := urlTestOutbounds(context.Background(), nil, history, log.NewNOPFactory().Logger(), []adapter.Outbound{dead}, plan, time.Minute, true, true, 1)
++			require.NotContains(t, result, "dead")
++			require.Equal(t, testCase.tests*int32(round+1), dead.dials.Load(), testCase.outboundType)
++		}
 +	}
 +}
 +
@@ -7681,7 +8525,9 @@ index 000000000..aec3c1a64
 +		link, _ := testURL(t, 0)
 +		links = append(links, link)
 +	}
-+	member := newTestMember(C.TypeVLESS, "a", dialWorking)
++	// a member whose dial reaches the destination (a SOCKS server): a URL that refuses shows
++	// in the dial, and is no failure of the member's own server
++	member := newTestMember(C.TypeSOCKS, "a", dialWorking)
 +	history := urltest.NewHistoryStorage()
 +	var unavailable []int
 +	for round := range 10 {
@@ -7725,7 +8571,8 @@ index 000000000..aec3c1a64
 +func TestRoundRetriesTheNextLink(t *testing.T) {
 +	good, goodRequests := testURL(t, 0)
 +	bad := "http://127.0.0.1:1/generate_204"
-+	member := newTestMember(C.TypeVLESS, "a", dialWorking)
++	// a member whose dial reaches the destination: the refusal of a URL is not its server's
++	member := newTestMember(C.TypeSOCKS, "a", dialWorking)
 +	history := urltest.NewHistoryStorage()
 +	plan := probePlan{links: []string{bad, good}, round: 7, keep: 2}
 +	result := urlTestOutbounds(context.Background(), nil, history, log.NewNOPFactory().Logger(), []adapter.Outbound{member}, plan, time.Minute, true, true, 1)
@@ -7809,7 +8656,7 @@ index 000000000..aec3c1a64
 +}
 diff --git a/protocol/group/urltestgroup/urltest_r20_test.go b/protocol/group/urltestgroup/urltest_r20_test.go
 new file mode 100644
-index 000000000..b630a055e
+index 000000000..f2fb20b30
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_r20_test.go
 @@ -0,0 +1,231 @@
@@ -7857,7 +8704,7 @@ index 000000000..b630a055e
 +	require.Equal(t, "f2", tcp)
 +	require.Equal(t, "f2", udp)
 +	setResult(group, "f2", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ = selectedTags(group)
 +	require.Equal(t, "f2", tcp, "none answers: the one in use stays")
 +}
@@ -7872,7 +8719,7 @@ index 000000000..b630a055e
 +	tcp, _ := selectedTags(group)
 +	require.Equal(t, "a", tcp)
 +	setResult(group, "a", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, udp := selectedTags(group)
 +	require.Equal(t, "block", tcp)
 +	require.Equal(t, "block", udp)
@@ -7880,7 +8727,7 @@ index 000000000..b630a055e
 +	tcp, _ = selectedTags(group)
 +	require.Equal(t, "block", tcp, "a refusal of block is no failure")
 +	setResult(group, "a", 120)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ = selectedTags(group)
 +	require.Equal(t, "a", tcp)
 +}
@@ -7976,7 +8823,7 @@ index 000000000..b630a055e
 +	require.True(t, group.roundDone.Load())
 +	require.Zero(t, a.dials.Load()+f.dials.Load(), "nothing to test")
 +	setResult(group, "a", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ := selectedTags(group)
 +	require.Equal(t, "f", tcp)
 +}
@@ -8046,7 +8893,7 @@ index 000000000..b630a055e
 +}
 diff --git a/protocol/group/urltestgroup/urltest_references_test.go b/protocol/group/urltestgroup/urltest_references_test.go
 new file mode 100644
-index 000000000..a542725f0
+index 000000000..aa3ba547f
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_references_test.go
 @@ -0,0 +1,69 @@
@@ -8090,18 +8937,18 @@ index 000000000..a542725f0
 +
 +	// the fastest for TCP carries no UDP: both are referenced
 +	setResult(group, "tcp", 100)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, []string{"tcp", "b"}, outboundReferences(t, urlTest))
 +
 +	// no outbound answers: the fallback is the choice
 +	for _, tag := range []string{"a", "b", "tcp"} {
 +		setResult(group, tag, 0)
 +	}
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, []string{"f"}, outboundReferences(t, urlTest))
 +
 +	setResult(group, "a", 200)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, []string{"a"}, outboundReferences(t, urlTest))
 +
 +	// before its start a group references nothing, as upstream's
@@ -8570,7 +9417,7 @@ index 000000000..5382362df
 +}
 diff --git a/protocol/group/urltestgroup/urltest_response_test.go b/protocol/group/urltestgroup/urltest_response_test.go
 new file mode 100644
-index 000000000..e845235aa
+index 000000000..e9e3f0ff8
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_response_test.go
 @@ -0,0 +1,522 @@
@@ -9035,7 +9882,7 @@ index 000000000..e845235aa
 +	_, done := readAll(dialAndWrite(t, urlTest, "example.com:443"))
 +	group.history.DeleteURLTestHistory("member")
 +	group.history.DeleteURLTestHistory("spare")
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Equal(t, "member", group.selectedOutboundTCP.Load().Tag())
 +	select {
 +	case err := <-done:
@@ -9198,10 +10045,10 @@ index 000000000..2cfe2a0cc
 +}
 diff --git a/protocol/group/urltestgroup/urltest_rest_test.go b/protocol/group/urltestgroup/urltest_rest_test.go
 new file mode 100644
-index 000000000..251cc5bd9
+index 000000000..473f8daf7
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_rest_test.go
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,387 @@
 +package urltestgroup
 +
 +import (
@@ -9284,7 +10131,7 @@ index 000000000..251cc5bd9
 +	require.NoError(t, err)
 +	s.urlTest.mode, s.urlTest.loss = s.group.mode, s.group.loss
 +	s.group.balance.Store(newBalancer())
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	return s
 +}
 +
@@ -9340,13 +10187,7 @@ index 000000000..251cc5bd9
 +// checked waits for the download tests that run.
 +func (s *restStand) checked(t *testing.T) {
 +	t.Helper()
-+	require.Eventually(t, func() bool {
-+		if s.group.updatePending.Load() || !s.group.updateAccess.TryLock() {
-+			return false
-+		}
-+		s.group.updateAccess.Unlock()
-+		return true
-+	}, 20*time.Second, 5*time.Millisecond)
++	waitSettled(t, s.group)
 +}
 +
 +// Not in use, the balance rests: the delays change the best three at every selection, and nothing is
@@ -9357,7 +10198,7 @@ index 000000000..251cc5bd9
 +		for i, tag := range []string{"a", "b", "c", "d", "e"} {
 +			setResult(s.group, tag, uint16(100+10*((i+round)%5)))
 +		}
-+		s.group.performUpdateCheck()
++		settle(t, s.group)
 +		require.Nil(t, s.urlTest.Balance())
 +		require.Equal(t, "a", s.urlTest.Now())
 +	}
@@ -9391,7 +10232,7 @@ index 000000000..251cc5bd9
 +	require.Equal(t, []string{"a", "b", "c"}, s.balance())
 +	require.ElementsMatch(t, []string{"a", "b", "c"}, outboundReferences(t, s.urlTest))
 +	// and once: a selection tests no member again
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	require.Equal(t, map[string]int{"a": 1, "b": 1, "c": 1}, s.tested())
 +}
 +
@@ -9406,7 +10247,7 @@ index 000000000..251cc5bd9
 +		waits.Go(func() {
 +			<-start
 +			for range 20 {
-+				s.group.performUpdateCheck()
++				settle(t, s.group)
 +			}
 +		})
 +		for i := range 8 {
@@ -9450,7 +10291,7 @@ index 000000000..251cc5bd9
 +		s.group.idleForTest()
 +		require.Nil(t, s.urlTest.Balance())
 +		require.Equal(t, []string{"a"}, outboundReferences(t, s.urlTest))
-+		s.group.performUpdateCheck()
++		settle(t, s.group)
 +		require.Nil(t, s.urlTest.Balance())
 +		require.Empty(t, s.group.balance.Load().tcp)
 +		s.connect(t, "10.9.0.1")
@@ -9462,10 +10303,10 @@ index 000000000..251cc5bd9
 +
 +	// in use, d takes the place of c and gives it back
 +	setResult(s.group, "d", 105)
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	require.Equal(t, []string{"a", "d", "b"}, s.balance())
 +	setResult(s.group, "d", 130)
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	require.Equal(t, []string{"a", "b", "c"}, s.balance())
 +	tested["d"] = 1
 +	require.Equal(t, tested, s.tested())
@@ -9474,7 +10315,7 @@ index 000000000..251cc5bd9
 +	for _, tag := range []string{"b", "c"} {
 +		s.group.history.StoreDownloadResult(tag, urltest.DownloadResult{At: time.Now().Add(-s.group.loss.interval - time.Second), Received: urltest.DownloadTestSize})
 +	}
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	require.Equal(t, tested, s.tested(), "they are in the balance")
 +	s.group.idleForTest()
 +	s.connect(t, "10.9.0.1")
@@ -9510,7 +10351,7 @@ index 000000000..251cc5bd9
 +	s.group.history.StoreDownloadResult("c", urltest.DownloadResult{At: time.Now(), Received: urltest.DownloadTestSize})
 +	s.stops["b"] = false
 +	setResult(s.group, "b", 110)
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	require.Equal(t, 2, s.tested()["b"])
 +	require.Equal(t, []string{"a", "b", "c"}, s.balance())
 +}
@@ -9528,7 +10369,7 @@ index 000000000..251cc5bd9
 +	require.NotNil(t, s.urlTest.Balance())
 +	require.Empty(t, s.balance(), "in use, and nothing in it")
 +	s.group.roundDone.Store(true)
-+	s.group.performUpdateCheck()
++	settle(t, s.group)
 +	require.Equal(t, []string{"a", "b", "c"}, s.balance())
 +	s.connect(t, "10.11.0.1")
 +}
@@ -9566,17 +10407,24 @@ index 000000000..251cc5bd9
 +	old.hold["b"] = gate
 +	old.connect(t, "10.13.0.1")
 +	require.Eventually(t, func() bool { return old.tested()["b"] == 1 }, 10*time.Second, 5*time.Millisecond)
++	// the tests of a and c are done, the one of b waits
++	require.Eventually(t, func() bool {
++		balance := old.group.balance.Load()
++		balance.access.Lock()
++		defer balance.access.Unlock()
++		return len(balance.unchecked) == 1
++	}, 10*time.Second, 5*time.Millisecond)
 +	swap()
 +	require.True(t, next.group.inUse())
 +	require.Equal(t, []string{"a", "b"}, next.balance())
 +	balance := next.group.balance.Load()
-+	require.Len(t, balance.unchecked, 2)
++	require.Len(t, balance.unchecked, 1)
 +	require.Contains(t, balance.devices, "10.13.0.1")
 +	close(gate)
 +	old.checked(t)
 +	require.Same(t, balance, next.group.balance.Load())
-+	require.Len(t, balance.unchecked, 2, "the old group's tests are not the new one's")
-+	next.group.performUpdateCheck()
++	require.Len(t, balance.unchecked, 1, "the old group's tests are not the new one's")
++	settle(t, next.group)
 +	require.Empty(t, balance.unchecked)
 +	require.Equal(t, []string{"a", "b", "d"}, next.balance())
 +
@@ -9839,6 +10687,476 @@ index 000000000..c3a7a4fc8
 +	// the member has passed: the report is refuted, and the rounds go on by the ticker
 +	require.Eventually(t, func() bool { return requests.Load() >= 3 }, 5*time.Second, 10*time.Millisecond)
 +}
+diff --git a/protocol/group/urltestgroup/urltest_stalled.go b/protocol/group/urltestgroup/urltest_stalled.go
+new file mode 100644
+index 000000000..3165429dd
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_stalled.go
+@@ -0,0 +1,266 @@
++package urltestgroup
++
++import (
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/protocol/group"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// What the connections of the members in use tell (podkop-engine).
++//
++// The download test is made before the group switches to a member. A member that starts to
++// freeze its connections after some 16 KB while the group is on it goes on passing the URL
++// test, which asks for a few hundred bytes: the group stayed on it, and nothing larger than a
++// small page worked (an OpenWrt VM: 0 of 36 downloads of a megabyte in 6 minutes, with a
++// healthy member beside it, lab/runs/2026-12-03-vm-confirm, F61).
++//
++// The traffic of such a member shows it, in the records of the connections
++// (common/trafficcontrol, when the box keeps them): its connections end in the band of
++// those records, trafficcontrol.DetectBandLow to DetectBandHigh bytes received (4 to 48 KB),
++// ended by their client and not by the server, and none carries more. So stalledHits such
++// ends, in different intervals of stalledSpread (a mass close ends many at once), are a
++// suspicion, when they came after the last connection that carried more and after the last
++// download test the member passed, and a connection that got data was opened after each of
++// them (an outage of the uplink ends connections too). An open connection whose client has
++// waited for the server for stalledOpenAfter counts as one. The numbers are those by which
++// podkop's block detector reads the same records (its policy, set on stands in 2026-11:
++// three cut flows in different 2 s with at most 64 KB sent, an open one after a wait of
++// 90 s, which is above a long poll of 45 s). Two things differ from that detector. An end
++// counts whether or not its client wrote after the cut: a download writes nothing while it
++// waits. And the band begins where the records begin, not at that detector's 8 KB: what a
++// client has received of a connection cut at 16 KB depends on the frames of the protocol
++// (through a Shadowsocks server on the stand it was 7.4 KB: the chunk after it never came
++// whole).
++//
++// A suspicion is no verdict: small answers end in the band through a healthy member too.
++// The group runs the download test of the member, on its own (startDownloadTest). A
++// download that stops freezes the member, and the selection leaves it as it passes over any
++// frozen member; one that passes clears it, and the ends before it count no more. After a
++// test that passed, the next one waits twice as long each time, from an interval up to
++// stalledPauseMost of them: a healthy member whose traffic looks like this costs one
++// download test, 64 KB, in that time. A test that could not run (the link of the test is
++// not reached through the member) is paced the same: it was made again at every round, for
++// its whole time limit, while the ends it could not judge stayed in the window.
++//
++// And when the group has left a member that stopped answering, what is still open through
++// it and has received nothing since is closed (closeSilent): those connections would hang
++// until their own timeouts, some 15 minutes for TCP, and for as long as the device sends for
++// UDP, while the applications reconnect through the new member at once. A connection that
++// still receives is left alone: where only new connections are blocked, the old ones work.
++
++const (
++	stalledUpload    int64 = 64 << 10
++	stalledHits            = 3
++	stalledSpread          = 2 * time.Second
++	stalledWindow          = 15 * time.Minute
++	stalledOpenAfter       = 90 * time.Second
++	// stalledPauseMost bounds, in intervals, the pause between two download tests of a member
++	// whose connections go on ending in the band while it passes: a bound on the traffic of
++	// the tests, not a measured time.
++	stalledPauseMost = 8
++	// silentMargin is how long before a member was found down a connection must have
++	// received something to count as silent since: the time limit of the test, or of the
++	// dial, that found it.
++	silentMargin = C.TCPTimeout
++)
++
++// stalledWatch is the state of the suspicions of a group: when the test of a suspicion
++// began, for which member, and the pause after tests that passed.
++type stalledWatch struct {
++	access    sync.Mutex
++	testedTag string
++	testAt    time.Time
++	pause     time.Duration
++	notBefore time.Time
++	// spread and margin are stalledSpread and silentMargin; set once, by watchFlows
++	spread time.Duration
++	margin time.Duration
++}
++
++// start begins the watch of a member anew, under access.
++func (w *stalledWatch) start(tag string) {
++	w.testedTag, w.testAt, w.pause, w.notBefore = tag, time.Time{}, 0, time.Time{}
++}
++
++// watchFlows makes the group read the records of the connections of the box, when it keeps
++// them and the group has a download test to run.
++func (g *URLTestGroup) watchFlows(flows *trafficcontrol.Manager) {
++	if flows == nil {
++		return
++	}
++	g.flows = flows
++	g.stalled.spread, g.stalled.margin = stalledSpread, silentMargin
++	g.flowsRemove = flows.OnBandEnd(func(outbound string) {
++		// off the close of the connection that told it
++		go g.checkStalled(outbound)
++	})
++}
++
++// membersInUse are the members connections go through now: the choice for TCP, and those of
++// the balance.
++func (g *URLTestGroup) membersInUse() []adapter.Outbound {
++	var members []adapter.Outbound
++	if selected := g.selectedOutboundTCP.Load(); selected != nil {
++		members = append(members, selected)
++	}
++	if b := g.balance.Load(); b != nil {
++		b.access.Lock()
++		for _, member := range b.tcp {
++			if len(members) == 0 || member != members[0] {
++				members = append(members, member)
++			}
++		}
++		b.access.Unlock()
++	}
++	return members
++}
++
++// checkStalled looks at the connections of the member with the tag, when connections go
++// through it now, or of every member in use for "".
++func (g *URLTestGroup) checkStalled(tag string) {
++	if g.flows == nil || g.downloadLink == "" || g.closed.Load() || g.networkPaused() {
++		return
++	}
++	for _, member := range g.membersInUse() {
++		if !watchResponses(member) {
++			continue
++		}
++		memberTag := group.RealTag(member, N.NetworkTCP)
++		if tag == "" || tag == memberTag {
++			g.checkStalledMember(memberTag, member)
++		}
++	}
++}
++
++func (g *URLTestGroup) checkStalledMember(tag string, member adapter.Outbound) {
++	now := time.Now()
++	watch := &g.stalled
++	if _, isFrozen := g.frozen.Load()[tag]; isFrozen {
++		// known, and the selection leaves it; the pauses start over for whoever is next
++		watch.access.Lock()
++		if watch.testedTag == tag {
++			watch.start("")
++		}
++		watch.access.Unlock()
++		return
++	}
++	if g.downloadTestRuns(tag) {
++		return
++	}
++	sample, _ := g.flows.DetectFlowsOf(tag)
++	// what came before the last connection that carried more, or the last test that passed,
++	// counts no more
++	since := sample.LastBigAt
++	passed, tested := g.history.LoadDownloadResult(tag)
++	if tested && !passed.Stopped && passed.At.After(since) {
++		since = passed.At
++	}
++	hits := make(map[int64]struct{})
++	lastData := sample.LastDataAt
++	var open []*trafficcontrol.TrackerMetadata
++	for _, connection := range g.flows.Connections() {
++		if connection.Outbound != tag {
++			continue
++		}
++		download := connection.Download.Load()
++		if download > trafficcontrol.DetectBandHigh && connection.LastDownload().After(since) {
++			// one carries more now
++			return
++		}
++		if download > 0 && connection.CreatedAt.After(lastData) {
++			lastData = connection.CreatedAt
++		}
++		open = append(open, connection)
++	}
++	inBand := func(download int64, upload int64) bool {
++		return download >= trafficcontrol.DetectBandLow && download <= trafficcontrol.DetectBandHigh && upload <= stalledUpload
++	}
++	for _, end := range sample.BandEnds {
++		if inBand(end.Download, end.Upload) && end.ClosedAt.After(since) && now.Sub(end.ClosedAt) <= stalledWindow && lastData.After(end.CreatedAt) {
++			hits[end.ClosedAt.UnixNano()/int64(watch.spread)] = struct{}{}
++		}
++	}
++	for _, connection := range open {
++		pending := connection.PendingSince()
++		if pending.IsZero() || !inBand(connection.Download.Load(), connection.Upload.Load()) {
++			continue
++		}
++		if waited := now.Sub(pending); waited > stalledOpenAfter && waited <= stalledWindow && pending.After(since) && lastData.After(pending) {
++			hits[pending.UnixNano()/int64(watch.spread)] = struct{}{}
++		}
++	}
++	if len(hits) < stalledHits {
++		return
++	}
++	watch.access.Lock()
++	if watch.testedTag == tag && !watch.testAt.IsZero() {
++		// the test of the last suspicion passed, or could not run: the next one waits longer
++		var endedAt time.Time
++		if tested && !passed.Stopped && passed.At.After(watch.testAt) {
++			endedAt = passed.At
++		} else if unsure, could := g.downloadUnsure.Load(tag); could && unsure.(time.Time).After(watch.testAt) {
++			endedAt = unsure.(time.Time)
++		}
++		if !endedAt.IsZero() {
++			watch.pause = min(max(2*watch.pause, g.interval), time.Duration(stalledPauseMost)*g.interval)
++			watch.notBefore = endedAt.Add(watch.pause)
++			watch.testAt = time.Time{}
++		}
++	}
++	if watch.testedTag != tag {
++		watch.start(tag)
++	}
++	if now.Before(watch.notBefore) {
++		watch.access.Unlock()
++		return
++	}
++	watch.testAt = now
++	// until the test is done, and has said how long the next one waits
++	watch.notBefore = now.Add(g.downloadTestTime())
++	watch.access.Unlock()
++	g.logger.Info("outbound ", tag, ": ", len(hits), " connections ended after ", trafficcontrol.DetectBandLow>>10, "-", trafficcontrol.DetectBandHigh>>10, " KB and none carried more: testing a download through it")
++	// not when a test of it ended since this look: another connection's end came here too
++	g.startDownloadTest(tag, member, func() bool {
++		result, done := g.history.LoadDownloadResult(tag)
++		return done && result.At.After(now)
++	})
++}
++
++// closeSilent closes what is still open through the members the group has left after they
++// lost their test result, and that has received nothing since they stopped answering. Once
++// for each time a member is found down. When every member is down the selection stays, and
++// so do its connections.
++func (g *URLTestGroup) closeSilent() {
++	if g.flows == nil {
++		return
++	}
++	selectedTCP, selectedUDP := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
++	for _, member := range g.members {
++		if member == selectedTCP || member == selectedUDP || !watchResponses(member) {
++			continue
++		}
++		tag := group.RealTag(member, N.NetworkTCP)
++		if g.history.LoadURLTestHistory(tag) != nil {
++			continue
++		}
++		failedAt, failed := g.history.LoadURLTestFailure(tag)
++		if !failed {
++			continue
++		}
++		if handled, done := g.silentClosed.Load(tag); done && !failedAt.After(handled.(time.Time)) {
++			continue
++		}
++		g.silentClosed.Store(tag, failedAt)
++		go func() {
++			// a close may wait: not under the lock of the selection
++			if closed := g.flows.CloseSilent(tag, failedAt.Add(-g.stalled.margin)); closed > 0 {
++				g.logger.Info("outbound ", tag, " is down: closed ", closed, " connections through it that have received nothing since")
++			}
++		}()
++	}
++}
+diff --git a/protocol/group/urltestgroup/urltest_stalled_test.go b/protocol/group/urltestgroup/urltest_stalled_test.go
+new file mode 100644
+index 000000000..5597908cf
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_stalled_test.go
+@@ -0,0 +1,192 @@
++package urltestgroup
++
++import (
++	"context"
++	"io"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	C "github.com/sagernet/sing-box/constant"
++
++	"github.com/stretchr/testify/require"
++)
++
++// trackedFlow is a routed connection through member in the records of the box that has
++// received so many bytes.
++func trackedFlow(t *testing.T, flows *trafficcontrol.Manager, member adapter.Outbound, received int) net.Conn {
++	t.Helper()
++	near, far := net.Pipe()
++	t.Cleanup(func() {
++		near.Close()
++		far.Close()
++	})
++	go io.Copy(io.Discard, far)
++	conn := flows.RoutedConnection(context.Background(), near, adapter.InboundContext{OutboundChain: []adapter.Outbound{member}}, nil, member)
++	if received > 0 {
++		_, err := conn.Write(make([]byte, received))
++		require.NoError(t, err)
++	}
++	return conn
++}
++
++// watchTestFlows makes the group read the records of a box, with a short spread of the ends
++// and a short margin of silence.
++func watchTestFlows(group *URLTestGroup) *trafficcontrol.Manager {
++	flows := trafficcontrol.NewManager()
++	group.watchFlows(flows)
++	group.stalled.spread, group.stalled.margin = 10*time.Millisecond, 100*time.Millisecond
++	return flows
++}
++
++// The member in use starts to freeze its connections after 16 KB: they end in the band and
++// none carries more. The group tests a download through it, which stops, and leaves it for
++// the next member. Before, the URL test of a few hundred bytes kept the group on it.
++func TestStalledMemberInUseIsLeft(t *testing.T) {
++	shortDownloadTimeout(t)
++	full := newDownloadServer(t, "full")
++	aServer := newDownloadServer(t, "full")
++	a := newTestMember(C.TypeVLESS, "a", dialTo(aServer))
++	b := newTestMember(C.TypeVLESS, "b", dialTo(full))
++	_, group := newTestURLTest(t, full.URL, a, b)
++	t.Cleanup(func() { group.Close() })
++	group.downloadLink = full.URL
++	flows := watchTestFlows(group)
++	end := func(received int) {
++		trackedFlow(t, flows, a, received).Close()
++		time.Sleep(15 * time.Millisecond)
++	}
++	// healthy: answers that end in the band, and larger ones between them
++	for range 4 {
++		end(16 << 10)
++		end(80 << 10)
++	}
++	waitSettled(t, group)
++	require.Zero(t, aServer.gets.Load(), "a member whose connections carry more was tested")
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++
++	// frozen: every connection ends in the band, at what the frames of the protocol let
++	// through of 16 KB (5 KB here), or at all of it
++	aServer.mode.Store("stall")
++	for _, received := range []int{5 << 10, 16 << 10, 5 << 10, 7 << 10} {
++		end(received)
++	}
++	waitSelected(t, group, "b")
++	waitSettled(t, group)
++	require.Equal(t, int32(1), aServer.gets.Load(), "one download test of the member in use")
++	_, isFrozen := group.frozen.Load()["a"]
++	require.True(t, isFrozen)
++}
++
++// A healthy member whose connections happen to end in the band is tested, passes and stays;
++// the ends before the test count no more, and while such ends go on the next test waits.
++func TestStalledSuspicionOfAHealthyMember(t *testing.T) {
++	shortDownloadTimeout(t)
++	full := newDownloadServer(t, "full")
++	a := newTestMember(C.TypeVLESS, "a", dialTo(full))
++	b := newTestMember(C.TypeVLESS, "b", dialTo(full))
++	_, group := newTestURLTest(t, full.URL, a, b)
++	t.Cleanup(func() { group.Close() })
++	group.downloadLink = full.URL
++	flows := watchTestFlows(group)
++	end := func() {
++		trackedFlow(t, flows, a, 16<<10).Close()
++		time.Sleep(15 * time.Millisecond)
++	}
++	for range 4 {
++		end()
++	}
++	require.Eventually(t, func() bool { return full.gets.Load() == 1 }, 5*time.Second, 5*time.Millisecond, "no download test of the member in use")
++	waitSettled(t, group)
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++	_, isFrozen := group.frozen.Load()["a"]
++	require.False(t, isFrozen)
++	// they go on: the next test waits (an interval at first)
++	for range 12 {
++		end()
++	}
++	waitSettled(t, group)
++	require.Equal(t, int32(1), full.gets.Load(), "a healthy member was tested again at once")
++	// the ends of another member say nothing of the one in use
++	for range 4 {
++		trackedFlow(t, flows, b, 16<<10).Close()
++		time.Sleep(15 * time.Millisecond)
++	}
++	waitSettled(t, group)
++	require.Equal(t, int32(1), full.gets.Load())
++}
++
++// The download test cannot run through the member in use (the body of the link is too short
++// to show a freeze): the member stays, and while its connections go on ending in the band
++// the next test waits as after one that passed. Before, the test was made again as soon as
++// its time limit was over, for as long as the ends stayed in the window.
++func TestStalledSuspicionWhenTheTestCannotRun(t *testing.T) {
++	shortDownloadTimeout(t)
++	full := newDownloadServer(t, "full")
++	aServer := newDownloadServer(t, "full")
++	a := newTestMember(C.TypeVLESS, "a", dialTo(aServer))
++	b := newTestMember(C.TypeVLESS, "b", dialTo(full))
++	_, group := newTestURLTest(t, full.URL, a, b)
++	t.Cleanup(func() { group.Close() })
++	group.downloadLink = full.URL
++	flows := watchTestFlows(group)
++	aServer.mode.Store("short")
++	end := func() {
++		trackedFlow(t, flows, a, 16<<10).Close()
++		time.Sleep(15 * time.Millisecond)
++	}
++	for range 4 {
++		end()
++	}
++	require.Eventually(t, func() bool { return aServer.gets.Load() == 1 }, 5*time.Second, 5*time.Millisecond, "no download test of the member in use")
++	waitSettled(t, group)
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++	_, isFrozen := group.frozen.Load()["a"]
++	require.False(t, isFrozen)
++	// past the time a test may take: the ends are still there, and more come
++	time.Sleep(group.downloadTestTime() + 50*time.Millisecond)
++	for range 4 {
++		end()
++	}
++	waitSettled(t, group)
++	require.Equal(t, int32(1), aServer.gets.Load(), "a test that could not run was made again at once")
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++}
++
++// The group has left a member that stopped answering: what is still open through it and has
++// received nothing since is closed, a connection that still receives is left alone.
++func TestSilentConnectionsOfADeadMemberAreClosed(t *testing.T) {
++	link, _ := testURL(t, 0)
++	a := newTestMember(C.TypeVLESS, "a", dialWorking)
++	b := newTestMember(C.TypeVLESS, "b", dialWorking)
++	_, group := newTestURLTest(t, link, a, b)
++	t.Cleanup(func() { group.Close() })
++	flows := watchTestFlows(group)
++	silent := trackedFlow(t, flows, a, 1000)
++	idle := trackedFlow(t, flows, a, 0)
++	elsewhere := trackedFlow(t, flows, b, 1000)
++	// a stops answering: the test that finds it takes its time (silentMargin here)
++	time.Sleep(150 * time.Millisecond)
++	active := trackedFlow(t, flows, a, 1000)
++	group.history.StoreURLTestFailure("a", time.Now())
++	settle(t, group)
++	waitSelected(t, group, "b")
++	open := func() int { return flows.ConnectionsLen() }
++	require.Eventually(t, func() bool { return open() == 2 }, 5*time.Second, 5*time.Millisecond, "the silent connections of the member that is down stay open")
++	_, err := active.Write([]byte("still receives"))
++	require.NoError(t, err)
++	_, err = elsewhere.Write([]byte("another member"))
++	require.NoError(t, err)
++	_, err = silent.Write([]byte("closed"))
++	require.Error(t, err)
++	_, err = idle.Write([]byte("closed"))
++	require.Error(t, err)
++	// once for each time the member is found down: a selection later closes nothing more
++	late := trackedFlow(t, flows, a, 0)
++	settle(t, group)
++	time.Sleep(50 * time.Millisecond)
++	_, err = late.Write([]byte("open"))
++	require.NoError(t, err)
++}
 diff --git a/protocol/group/urltestgroup/urltest_started_test.go b/protocol/group/urltestgroup/urltest_started_test.go
 new file mode 100644
 index 000000000..d6cd14bb8
@@ -9876,10 +11194,10 @@ index 000000000..d6cd14bb8
 +}
 diff --git a/protocol/group/urltestgroup/urltest_switch_test.go b/protocol/group/urltestgroup/urltest_switch_test.go
 new file mode 100644
-index 000000000..4b02c0e43
+index 000000000..470cd4fe8
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_switch_test.go
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,151 @@
 +package urltestgroup
 +
 +import (
@@ -9938,7 +11256,7 @@ index 000000000..4b02c0e43
 +			group.loss.link = link
 +			setResult(group, "b", 20)
 +			for range 3 {
-+				group.performUpdateCheck()
++				settle(t, group)
 +				tcp, _ := selectedTags(group)
 +				require.Equal(t, "a", tcp, "the probe of b runs")
 +				require.True(t, group.switchProbeRuns("b"))
@@ -9952,8 +11270,8 @@ index 000000000..4b02c0e43
 +	}
 +}
 +
-+// The selections that wait for the probe make no download test of their own: the one that began it
-+// made one, and the one after it makes the one before the switch.
++// The download test before a switch is made once for a test result of the member: the selections
++// that wait for the probe make none of their own, nor does the one after it, which switches.
 +func TestSwitchProbeOneDownloadTest(t *testing.T) {
 +	var downloads atomic.Int32
 +	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -9968,7 +11286,7 @@ index 000000000..4b02c0e43
 +	group.loss.link, group.downloadLink = link, download.URL
 +	setResult(group, "b", 20)
 +	for range 4 {
-+		group.performUpdateCheck()
++		settle(t, group)
 +	}
 +	require.Eventually(t, func() bool { return requests.Load() == 1 }, 10*time.Second, 10*time.Millisecond)
 +	tcp, _ := selectedTags(group)
@@ -9976,7 +11294,8 @@ index 000000000..4b02c0e43
 +	require.Equal(t, int32(1), downloads.Load())
 +	release()
 +	waitChoice(t, group, "b")
-+	require.Equal(t, int32(2), downloads.Load())
++	waitSettled(t, group)
++	require.Equal(t, int32(1), downloads.Load())
 +}
 +
 +// The member in use that goes down while the probe runs is left at once.
@@ -9986,10 +11305,10 @@ index 000000000..4b02c0e43
 +	_, group := newModeGroup(t, modeLoss, members(a, b), map[string]uint16{"a": 100, "b": 300}, nil)
 +	group.loss.link = link
 +	setResult(group, "b", 20)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	require.Eventually(t, func() bool { return requests.Load() == 1 }, 10*time.Second, 10*time.Millisecond)
 +	setResult(group, "a", 0)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ := selectedTags(group)
 +	require.Equal(t, "b", tcp)
 +}
@@ -10010,7 +11329,7 @@ index 000000000..4b02c0e43
 +		group.switchProbes.Store("b", stuck)
 +		group.switchProbed.Store("b", stuck)
 +		setResult(group, "b", 20)
-+		group.performUpdateCheck()
++		settle(t, group)
 +		return group, requests, stuck
 +	}
 +	// within the rest: the switch goes without another probe
@@ -10097,7 +11416,7 @@ index 000000000..eb5bb09ed
 +}
 diff --git a/protocol/group/urltestgroup/urltest_use_test.go b/protocol/group/urltestgroup/urltest_use_test.go
 new file mode 100644
-index 000000000..aa693a676
+index 000000000..ed4ba9c61
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_use_test.go
 @@ -0,0 +1,328 @@
@@ -10280,7 +11599,7 @@ index 000000000..aa693a676
 +				setResult(reserve, "b", 500)
 +				setResult(reserve, "c", 500)
 +				setResult(reserve, fast, 10)
-+				reserve.performUpdateCheck()
++				settle(t, reserve)
 +				require.Equal(t, fast, s.reserve.Now())
 +			}
 +			s.loss.requireNoProbe(t, "an idle fallback probed before a switch")
@@ -10327,13 +11646,13 @@ index 000000000..aa693a676
 +	s.round(t)
 +	setResult(reserve, "b", 10)
 +	setResult(reserve, "c", 500)
-+	reserve.performUpdateCheck()
++	settle(t, reserve)
 +	require.Equal(t, "b", s.reserve.Now())
 +	reserve.lossRunning.Store(true) // no periodic probe: the one before the switch is what is looked at
 +	reserve.used()
 +	setResult(reserve, "b", 500)
 +	setResult(reserve, "c", 10)
-+	reserve.performUpdateCheck()
++	settle(t, reserve)
 +	require.Equal(t, "b", s.reserve.Now(), "the member in use stays while the probe runs")
 +	waitChoice(t, reserve, "c")
 +	_, large := s.loss.probes()
@@ -10424,7 +11743,7 @@ index 000000000..aa693a676
 +	group.setFrozen("a", time.Now().Add(-time.Minute))
 +	tcp, _ := selectedTags(group)
 +	require.Equal(t, "a", tcp)
-+	group.performUpdateCheck()
++	settle(t, group)
 +	tcp, _ = selectedTags(group)
 +	require.Equal(t, "f", tcp, "a download through a stopped: the fallback at once")
 +	loss.requireNoProbe(t, "a fallback was probed before the switch to it")

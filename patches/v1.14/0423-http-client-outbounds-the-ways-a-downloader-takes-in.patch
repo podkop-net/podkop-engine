@@ -1,7 +1,7 @@
-From 1c644d1d84b271240f3b82b0f4a399c8e250b45c Mon Sep 17 00:00:00 2001
+From fbd0483bc2d9bb6160305f6002ad4ac11b173bb1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 14:38:32 +0300
-Subject: [PATCH 59/72] http client: outbounds, the ways a downloader takes in
+Subject: [PATCH 59/75] http client: outbounds, the ways a downloader takes in
  the order of what it knows of them
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -26,23 +26,24 @@ Pdk-Feature: http-client-downloader
 Pdk-Zone: core
 Pdk-Layer: 04
 ---
- adapter/http.go                               |  32 +
- common/httpclient/downloader.go               | 627 ++++++++++++++++++
+ adapter/http.go                               |  48 ++
+ common/httpclient/downloader.go               | 634 ++++++++++++++++++
  common/httpclient/downloader_test.go          | 351 ++++++++++
  common/httpclient/manager.go                  |  18 +-
  docs/configuration/shared/http-client.md      |  26 +
  option/http.go                                |   6 +
  route/rule/export_test.go                     |  35 +-
- route/rule/rule_set_remote.go                 |  89 ++-
- route/rule/rule_set_remote_downloader_test.go | 143 ++++
+ route/rule/rule_set_remote.go                 | 102 ++-
+ route/rule/rule_set_remote_downloader_test.go | 171 +++++
  route/rule/rule_set_remote_fallback.go        |  39 ++
- 10 files changed, 1343 insertions(+), 23 deletions(-)
+ route/rule/rule_set_remote_fallback_test.go   |  35 +
+ 11 files changed, 1442 insertions(+), 23 deletions(-)
  create mode 100644 common/httpclient/downloader.go
  create mode 100644 common/httpclient/downloader_test.go
  create mode 100644 route/rule/rule_set_remote_downloader_test.go
 
 diff --git a/adapter/http.go b/adapter/http.go
-index af67ee61f..808a6c1c5 100644
+index af67ee61f..099411d91 100644
 --- a/adapter/http.go
 +++ b/adapter/http.go
 @@ -4,6 +4,7 @@ import (
@@ -53,7 +54,7 @@ index af67ee61f..808a6c1c5 100644
  
  	"github.com/sagernet/sing-box/option"
  	"github.com/sagernet/sing/common/logger"
-@@ -29,6 +30,37 @@ type HTTPClientFallbacks interface {
+@@ -29,6 +30,53 @@ type HTTPClientFallbacks interface {
  	ResolveFallbacks(options *option.HTTPClientOptions) ([]HTTPFallback, error)
  }
  
@@ -84,6 +85,22 @@ index af67ee61f..808a6c1c5 100644
 +	Hold() HTTPTransport
 +}
 +
++// HTTPDownloadFinal is the error of a try that is the answer of the server of the file
++// itself: the file is not there. The way that brought it worked, and another way would
++// bring the same answer: Download returns the error without trying the ways that are left
++// and without holding it against the way.
++type HTTPDownloadFinal struct {
++	Err error
++}
++
++func (e *HTTPDownloadFinal) Error() string {
++	return e.Err.Error()
++}
++
++func (e *HTTPDownloadFinal) Unwrap() error {
++	return e.Err
++}
++
 +// HTTPDownloadTry downloads through one way of a downloader with its client. progress is called
 +// when the headers came (0) and with the size of each part of the body that comes.
 +type HTTPDownloadTry func(ctx context.Context, way string, client *http.Client, progress func(bytes int)) (any, error)
@@ -93,15 +110,16 @@ index af67ee61f..808a6c1c5 100644
  	Tag       string
 diff --git a/common/httpclient/downloader.go b/common/httpclient/downloader.go
 new file mode 100644
-index 000000000..1b68bb457
+index 000000000..bc1808163
 --- /dev/null
 +++ b/common/httpclient/downloader.go
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,634 @@
 +package httpclient
 +
 +import (
 +	"cmp"
 +	"context"
++	"errors"
 +	"net/http"
 +	"slices"
 +	"sync"
@@ -491,6 +509,12 @@ index 000000000..1b68bb457
 +					d.memory.brought(host, item.way, item.took, item.bytes)
 +					return item.way, nil
 +				}
++			}
++			var final *adapter.HTTPDownloadFinal
++			if errors.As(err, &final) {
++				// the answer of the server: the way is not at fault, and the ways that are
++				// left would bring the same
++				return "", E.Cause(err, item.way)
 +			}
 +			if ctx.Err() == nil {
 +				// a way cut by the caller's deadline is not known to be bad
@@ -1253,7 +1277,7 @@ index 5507de93c..4b2635d7f 100644
 +	return len(s.content.Load().rules)
 +}
 diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
-index ace5e8882..d7cc7e6a8 100644
+index ace5e8882..03cfd91b7 100644
 --- a/route/rule/rule_set_remote.go
 +++ b/route/rule/rule_set_remote.go
 @@ -51,8 +51,10 @@ type RemoteRuleSet struct {
@@ -1313,7 +1337,7 @@ index ace5e8882..d7cc7e6a8 100644
  // deadline bounds them all. The error is that of every way.
  func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
  	if isStart {
-@@ -508,6 +524,9 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+@@ -508,10 +524,18 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
  		ctx, stop = context.WithTimeout(ctx, ruleSetStartDeadline)
  		defer stop()
  	}
@@ -1323,7 +1347,16 @@ index ace5e8882..d7cc7e6a8 100644
  	err := s.fetchThrough(ctx, s.httpClient, isStart)
  	if err == nil || len(s.fallbacks) == 0 {
  		return err
-@@ -528,8 +547,26 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+ 	}
++	var final *adapter.HTTPDownloadFinal
++	if errors.As(err, &final) {
++		// the file is not there: the fallback clients would be told the same
++		return err
++	}
+ 	errs := []error{err}
+ 	for _, fallback := range s.fallbacks {
+ 		if s.ctx.Err() != nil || ctx.Err() != nil {
+@@ -528,8 +552,26 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
  	return E.Errors(errs...)
  }
  
@@ -1351,7 +1384,7 @@ index ace5e8882..d7cc7e6a8 100644
  	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
  	// a group that switches members closes the connections it does not know as routed
  	// ones: a list half downloaded through it would wait for the next update_interval
-@@ -556,10 +593,10 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+@@ -556,10 +598,10 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
  	}
  	request, err := http.NewRequest("GET", s.url, nil)
  	if err != nil {
@@ -1365,7 +1398,7 @@ index ace5e8882..d7cc7e6a8 100644
  	}
  	if !isStart {
  		defer client.CloseIdleConnections()
-@@ -571,18 +608,38 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+@@ -571,18 +613,46 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
  			// next batch of rule-sets into the same wait
  			client.Transport.(adapter.HTTPTransport).Reset()
  		}
@@ -1381,6 +1414,14 @@ index ace5e8882..d7cc7e6a8 100644
  	case http.StatusOK:
  	case http.StatusNotModified:
 +		return &ruleSetFetched{notModified: true, response: response}, nil
++	case http.StatusNotFound, http.StatusGone:
++		err = E.New("unexpected status: ", response.Status)
++		if request.URL.Scheme == "https" {
++			// the server itself says that the file is not there (over plain HTTP anything on
++			// the way could have said it): no other way of the download brings another answer
++			return nil, &adapter.HTTPDownloadFinal{Err: err}
++		}
++		return nil, err
 +	default:
 +		return nil, E.New("unexpected status: ", response.Status)
 +	}
@@ -1406,7 +1447,7 @@ index ace5e8882..d7cc7e6a8 100644
  			if err != nil {
  				s.logger.Error("save rule-set updated time: ", err)
  				return nil
-@@ -592,7 +649,7 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+@@ -592,7 +662,7 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
  			if savedRuleSet != nil {
  				savedRuleSet.LastUpdated = s.lastUpdated
  				savedRuleSet.URLHash = s.urlHash[:]
@@ -1415,7 +1456,7 @@ index ace5e8882..d7cc7e6a8 100644
  				if err != nil {
  					s.logger.Error("save rule-set updated time: ", err)
  					return nil
-@@ -601,22 +658,14 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+@@ -601,22 +671,14 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
  		}
  		s.logger.Info("update rule-set ", s.tag, ": not modified")
  		return nil
@@ -1442,10 +1483,10 @@ index ace5e8882..d7cc7e6a8 100644
  	}
 diff --git a/route/rule/rule_set_remote_downloader_test.go b/route/rule/rule_set_remote_downloader_test.go
 new file mode 100644
-index 000000000..e6efa2687
+index 000000000..d53a9432a
 --- /dev/null
 +++ b/route/rule/rule_set_remote_downloader_test.go
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,171 @@
 +package rule_test
 +
 +import (
@@ -1589,6 +1630,34 @@ index 000000000..e6efa2687
 +	require.Less(t, took, 15*time.Second, logs.dump())
 +	require.Equal(t, 1, logs.count("through helper"), logs.dump())
 +}
++
++// A "not found" of the server of the list itself, over HTTPS, ends the download through
++// the ways: the way that brought it is not held to have failed, and the next way is not
++// tried.
++func TestRemoteRuleSetDownloaderNotFound(t *testing.T) {
++	list := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Error(w, "no such list", http.StatusNotFound)
++	}))
++	defer list.Close()
++	var secondAsked atomic.Bool
++	second := list.Client().Transport.(*http.Transport).Clone()
++	second.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
++		secondAsked.Store(true)
++		return (&net.Dialer{}).DialContext(ctx, network, address)
++	}
++	downloader := testRuleSetDownloader([]string{"first", "second"}, map[string]adapter.HTTPTransport{
++		"first":  testWay{list.Client().Transport.(*http.Transport)},
++		"second": testWay{second},
++	})
++	set := rule.NewRemoteRuleSetForTest(list.URL, downloader)
++	err := set.FetchForTest(context.Background(), false)
++	require.ErrorContains(t, err, "404")
++	require.False(t, secondAsked.Load())
++	parsed, _ := url.Parse(list.URL)
++	ways, together := downloader.Ways(parsed.Hostname())
++	require.Equal(t, []string{"first", "second"}, ways)
++	require.False(t, together, "the way that brought the answer of the server is held to have failed")
++}
 diff --git a/route/rule/rule_set_remote_fallback.go b/route/rule/rule_set_remote_fallback.go
 index 8f865ce60..b0f745860 100644
 --- a/route/rule/rule_set_remote_fallback.go
@@ -1643,6 +1712,49 @@ index 8f865ce60..b0f745860 100644
 +	}
 +	s.logger.Debug("rule-set ", s.tag, " came through ", way)
 +	return nil
++}
+diff --git a/route/rule/rule_set_remote_fallback_test.go b/route/rule/rule_set_remote_fallback_test.go
+index 345db9da0..55dad4177 100644
+--- a/route/rule/rule_set_remote_fallback_test.go
++++ b/route/rule/rule_set_remote_fallback_test.go
+@@ -97,3 +97,38 @@ func TestRemoteRuleSetFetchFallbackAllFail(t *testing.T) {
+ 	}
+ 	require.Empty(t, set.content.Load().rules)
+ }
++
++// A "not found" of the server of the list itself (over HTTPS nothing on the way can have
++// said it) ends the download: the fallback clients would be told the same. Over plain HTTP
++// they are still asked.
++func TestRemoteRuleSetFetchNotFoundIsFinal(t *testing.T) {
++	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		http.Error(w, "no such list", http.StatusNotFound)
++	})
++	for _, testCase := range []struct {
++		name      string
++		newServer func(http.Handler) *httptest.Server
++		asked     bool
++	}{
++		{"https", httptest.NewTLSServer, false},
++		{"http", httptest.NewServer, true},
++	} {
++		t.Run(testCase.name, func(t *testing.T) {
++			server := testCase.newServer(handler)
++			defer server.Close()
++			var fallbackAsked atomic.Bool
++			set := newTestRuleSet(server.URL)
++			set.options.Format = C.RuleSetFormatSource
++			set.httpClient = server.Client()
++			set.fallbacks = []ruleSetFallback{{tag: "via-a", client: &http.Client{Transport: &http.Transport{
++				DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
++					fallbackAsked.Store(true)
++					return nil, errors.New("via-a refused")
++				},
++			}}}}
++			err := set.fetch(context.Background(), false)
++			require.ErrorContains(t, err, "404")
++			require.Equal(t, testCase.asked, fallbackAsked.Load())
++		})
++	}
 +}
 -- 
 2.53.0

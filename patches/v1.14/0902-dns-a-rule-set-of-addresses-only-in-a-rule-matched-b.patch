@@ -1,0 +1,263 @@
+From a2991387f54709424a2702be0dbf2344350b56d7 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 4 Dec 2026 08:30:18 +0300
+Subject: [PATCH 74/75] dns: a rule-set of addresses only in a rule matched
+ before the response is taken and matches nothing
+
+A DNS rule without match_response is matched before there is a response, so a
+rule-set that holds only destination addresses can match no query in it.
+sing-box 1.14 refuses such a set as a use of the legacy address filter. With
+its content known at the start (an inline or a local set, a remote one from the
+cache file) the box does not start. A remote set is downloaded, refused, stays
+empty, and is downloaded again every 30 s for ever: 44 downloads in 10 minutes
+on an OpenWrt VM (lab/runs/2026-12-03-vm-confirm, F43).
+
+What a remote set holds is not known to whoever wrote the configuration, and a
+list in the wrong rule should cost that list, not the configuration: the set is
+taken, matches nothing in that rule, and a warning tells it once per set, when
+the rules are built and when a download brings such a content.
+
+Pdk-Feature: dns-address-only-set
+Pdk-Zone: core
+Pdk-Layer: 09
+---
+ dns/address_only_rule_set.go             | 115 +++++++++++++++++++++++
+ dns/router.go                            |  11 ++-
+ route/rule/rule_set_address_only_test.go |  60 ++++++++++++
+ 3 files changed, 183 insertions(+), 3 deletions(-)
+ create mode 100644 dns/address_only_rule_set.go
+ create mode 100644 route/rule/rule_set_address_only_test.go
+
+diff --git a/dns/address_only_rule_set.go b/dns/address_only_rule_set.go
+new file mode 100644
+index 000000000..845067733
+--- /dev/null
++++ b/dns/address_only_rule_set.go
+@@ -0,0 +1,115 @@
++package dns
++
++import (
++	"sync"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++	F "github.com/sagernet/sing/common/format"
++)
++
++// A rule-set of addresses only in a DNS rule matched before the response (podkop-engine).
++//
++// Such a set can match no query there: a query has a name, and the addresses come with the
++// response. sing-box 1.14 refuses it as a use of the legacy address filter: the
++// configuration, for a set whose content is known at the start, and the content itself,
++// for a remote set once it is downloaded, which then stays empty and is downloaded again
++// for ever. What is in a remote set is not known to the one who wrote the configuration,
++// and a list put into the wrong rule should cost that list, not the configuration: the
++// set is taken, matches nothing, and a warning tells it, once per set.
++
++// addressOnly tells a set that holds destination addresses and nothing a query could
++// match.
++func addressOnly(metadata adapter.RuleSetMetadata) bool {
++	return metadata.ContainsIPCIDRRule && !metadata.ContainsNonIPCIDRRule
++}
++
++type addressOnlyWarnings struct {
++	access sync.Mutex
++	warned map[string]bool
++}
++
++// take tells whether the set has not been warned of yet.
++func (w *addressOnlyWarnings) take(tag string) bool {
++	w.access.Lock()
++	defer w.access.Unlock()
++	if w.warned[tag] {
++		return false
++	}
++	if w.warned == nil {
++		w.warned = make(map[string]bool)
++	}
++	w.warned[tag] = true
++	return true
++}
++
++func addressOnlyWarning(tag string) string {
++	return F.ToString("rule-set ", tag, " holds addresses only: it matches no query in a DNS rule without match_response")
++}
++
++// rulesReferToBeforeResponse tells whether a rule matched before the response refers to
++// the set.
++func rulesReferToBeforeResponse(rules []option.DNSRule, tag string) bool {
++	for _, rule := range rules {
++		switch rule.Type {
++		case "", C.RuleTypeDefault:
++			if rule.DefaultOptions.MatchResponse.IsEnabled() {
++				continue
++			}
++			for _, ruleSet := range rule.DefaultOptions.RuleSet {
++				if ruleSet == tag {
++					return true
++				}
++			}
++		case C.RuleTypeLogical:
++			if rulesReferToBeforeResponse(rule.LogicalOptions.Rules, tag) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++// addressOnlyRuleSets lists the sets of addresses only that rules matched before the
++// response refer to.
++func addressOnlyRuleSets(router adapter.Router, rules []option.DNSRule, found []string) []string {
++	for _, rule := range rules {
++		switch rule.Type {
++		case "", C.RuleTypeDefault:
++			if rule.DefaultOptions.MatchResponse.IsEnabled() {
++				continue
++			}
++			for _, tag := range rule.DefaultOptions.RuleSet {
++				metadata, err := lookupDNSRuleSetMetadata(router, tag, nil)
++				if err == nil && addressOnly(metadata) {
++					found = append(found, tag)
++				}
++			}
++		case C.RuleTypeLogical:
++			found = addressOnlyRuleSets(router, rule.LogicalOptions.Rules, found)
++		}
++	}
++	return found
++}
++
++// warnAddressOnlyRuleSets tells the sets of addresses only among those the rules refer
++// to: when the rules are built.
++func (r *Router) warnAddressOnlyRuleSets(router adapter.Router) {
++	if router == nil {
++		return
++	}
++	for _, tag := range addressOnlyRuleSets(router, r.rawRules, nil) {
++		if r.addressOnly.take(tag) {
++			r.logger.Warn(addressOnlyWarning(tag))
++		}
++	}
++}
++
++// warnAddressOnlyUpdate tells a set whose new content is addresses only: when a remote
++// set is downloaded.
++func (r *Router) warnAddressOnlyUpdate(tag string, metadata adapter.RuleSetMetadata) {
++	if addressOnly(metadata) && rulesReferToBeforeResponse(r.rawRules, tag) && r.addressOnly.take(tag) {
++		r.logger.Warn(addressOnlyWarning(tag))
++	}
++}
+diff --git a/dns/router.go b/dns/router.go
+index 634c5a5b6..2168a1a86 100644
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -58,6 +58,9 @@ type Router struct {
+ 	providers *providerSet
+ 	// ipv6IfNoIPv4 is dns.ipv6_if_no_ipv4 (podkop-engine, dns/client_ipv6.go)
+ 	ipv6IfNoIPv4 bool
++	// addressOnly: the rule-sets of addresses only told in the log (podkop-engine,
++	// address_only_rule_set.go)
++	addressOnly addressOnlyWarnings
+ }
+ 
+ func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOptions) (*Router, error) {
+@@ -215,6 +218,7 @@ func (r *Router) buildRules(startRules bool) ([]adapter.DNSRule, bool, dnsRuleMo
+ 		for _, warning := range validationWarnings {
+ 			r.logger.Warn(warning)
+ 		}
++		r.warnAddressOnlyRuleSets(router)
+ 	}
+ 	err = validateRuleActionServers(r.rawRules, r.transport)
+ 	if err != nil {
+@@ -252,6 +256,7 @@ func (r *Router) ValidateRuleSetMetadataUpdate(tag string, metadata adapter.Rule
+ 	if len(r.rawRules) == 0 {
+ 		return nil
+ 	}
++	r.warnAddressOnlyUpdate(tag, metadata)
+ 	router := service.FromContext[adapter.Router](r.ctx)
+ 	if router == nil {
+ 		return E.New("router service not found")
+@@ -1768,9 +1773,9 @@ func validateLegacyDNSModeDisabledDefaultRule(router adapter.Router, rule option
+ 			if err != nil {
+ 				return dnsRuleResponseUse{}, err
+ 			}
+-			if metadata.ContainsIPCIDRRule && !metadata.ContainsNonIPCIDRRule {
+-				return dnsRuleResponseUse{}, E.New(deprecated.OptionLegacyDNSAddressFilter.MessageWithLink())
+-			}
++			// podkop-engine: a set of addresses only matches nothing here and is told in the
++			// log, where upstream refuses it (address_only_rule_set.go)
++			_ = metadata
+ 		}
+ 	}
+ 	if rule.RuleSetIPCIDRAcceptEmpty { //nolint:staticcheck
+diff --git a/route/rule/rule_set_address_only_test.go b/route/rule/rule_set_address_only_test.go
+new file mode 100644
+index 000000000..aa7253fd5
+--- /dev/null
++++ b/route/rule/rule_set_address_only_test.go
+@@ -0,0 +1,60 @@
++package rule_test
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A rule-set of addresses only in a DNS rule that is matched before the response
++// (podkop-engine, dns/address_only_rule_set.go): it can match no query there, and
++// sing-box 1.14 refused it. As a remote set it was downloaded, refused, and downloaded
++// again every few seconds for ever; with its content known at the start (an inline or a
++// local set, a remote one from the cache file) the box did not start. It is taken now,
++// matches nothing, and the log tells it once.
++
++const addressOnlyList = `{"version":3,"rules":[{"ip_cidr":["10.0.0.0/8"]}]}`
++
++// podkop's rules: a query_type rule pins the non-legacy mode, and the lists go to a
++// server by a rule without match_response.
++const addressOnlyDNSRules = `{"action": "reject", "query_type": "HTTPS"}, {"rule_set": ["list"], "action": "route", "server": "dns-x"}`
++
++func TestAddressOnlyRemoteRuleSetIsTaken(t *testing.T) {
++	var requests atomic.Int32
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		w.Header().Set("Content-Type", "application/json")
++		w.Write([]byte(addressOnlyList))
++	}))
++	t.Cleanup(server.Close)
++	logs := &memLog{}
++	instance := startBox(t, startEmptyConfig(server.URL, addressOnlyDNSRules), logs)
++	ruleSet, loaded := instance.Router().RuleSet("list")
++	require.True(t, loaded)
++	metadata := ruleSet.Metadata()
++	require.True(t, metadata.ContainsIPCIDRRule && !metadata.ContainsNonIPCIDRRule, "the content of the set is in use")
++	require.Equal(t, int32(1), requests.Load(), logs.dump())
++	require.Equal(t, 0, logs.count("Legacy Address Filter Fields"), logs.dump())
++	require.Equal(t, 1, logs.count("rule-set list holds addresses only"), logs.dump())
++}
++
++func TestAddressOnlyInlineRuleSetStarts(t *testing.T) {
++	logs := &memLog{}
++	startBox(t, `{
++  "log": {"level": "debug"},
++  "dns": {
++    "servers": [{"type": "udp", "tag": "dns-x", "server": "127.0.0.1", "server_port": 1}],
++    "rules": [`+addressOnlyDNSRules+`]
++  },
++  "route": {
++    "rule_set": [{"type": "inline", "tag": "list", "rules": [{"ip_cidr": ["10.0.0.0/8"]}]}],
++    "rules": [{"rule_set": ["list"], "outbound": "direct"}],
++    "final": "direct"
++  },
++  "outbounds": [{"type": "direct", "tag": "direct"}]
++}`, logs)
++	require.Equal(t, 1, logs.count("rule-set list holds addresses only"), logs.dump())
++}
+-- 
+2.53.0
+

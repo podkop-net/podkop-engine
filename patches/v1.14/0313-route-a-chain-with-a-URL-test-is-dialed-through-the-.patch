@@ -1,7 +1,7 @@
-From 28d6204fbcc344713f3471351f6602af63af42ec Mon Sep 17 00:00:00 2001
+From a4275161cdb3cb303228a746939051803d33076b Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 32/72] route: a chain with a URL test is dialed through the
+Subject: [PATCH 32/75] route: a chain with a URL test is dialed through the
  URL test
 
 A chain whose detour is a URL test is dialed through the URL test.
@@ -13,10 +13,120 @@ Pdk-Feature: route-chain
 Pdk-Zone: core
 Pdk-Layer: 03
 ---
+ route/choice.go                 | 39 +++++++++++++++++++
+ route/choice_test.go            | 55 +++++++++++++++++++++++++++
  route/route_dial_target_test.go | 66 +++++++++++++++++++++++++++++++++
- 1 file changed, 66 insertions(+)
+ 3 files changed, 160 insertions(+)
+ create mode 100644 route/choice.go
+ create mode 100644 route/choice_test.go
  create mode 100644 route/route_dial_target_test.go
 
+diff --git a/route/choice.go b/route/choice.go
+new file mode 100644
+index 000000000..64b324c6b
+--- /dev/null
++++ b/route/choice.go
+@@ -0,0 +1,39 @@
++package route
++
++import (
++	"context"
++	"strings"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// resolveConnection is resolveOutbound for a connection about to be dialed (podkop-engine).
++// A group that chooses the outbound of each connection itself (adapter.OutboundChooser) is
++// asked for the outbound of this one, where resolveOutbound takes what the group shows as
++// selected: the chain, which the records of the connection are made of, then names the
++// outbound the connection is dialed through. The context returned carries the choice to the
++// dial through the group.
++func resolveConnection(ctx context.Context, outbound adapter.Outbound, network string) (context.Context, []adapter.Outbound, error) {
++	chain := []adapter.Outbound{outbound}
++	for {
++		group, isGroup := outbound.(adapter.OutboundGroup)
++		if !isGroup {
++			break
++		}
++		if chooser, chooses := outbound.(adapter.OutboundChooser); chooses {
++			ctx, outbound = chooser.ChooseOutbound(ctx, network)
++		} else {
++			outbound = group.Selected(network)
++		}
++		if outbound == nil {
++			return ctx, nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", group.Tag())
++		}
++		chain = append(chain, outbound)
++	}
++	if !common.Contains(outbound.Network(), network) {
++		return ctx, nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", outbound.Tag())
++	}
++	return ctx, chain, nil
++}
+diff --git a/route/choice_test.go b/route/choice_test.go
+new file mode 100644
+index 000000000..1ba14507d
+--- /dev/null
++++ b/route/choice_test.go
+@@ -0,0 +1,55 @@
++package route
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++type choiceContextKey struct{}
++
++// choosingURLTest shows one member as selected and chooses another for a connection, as
++// a URL test that balances does.
++type choosingURLTest struct {
++	fakeURLTest
++	chosen adapter.Outbound
++}
++
++func (g choosingURLTest) ChooseOutbound(ctx context.Context, network string) (context.Context, adapter.Outbound) {
++	return context.WithValue(ctx, choiceContextKey{}, g.chosen), g.chosen
++}
++
++// The chain of a connection names the outbound its group chose for it, not the one the group
++// shows as selected, and the context that goes to the dial carries the choice. A chain
++// resolved for anything else (resolveOutbound) goes by what is selected, as before.
++func TestResolveConnection(t *testing.T) {
++	shown, chosen := fakeOutbound{typ: "vless"}, fakeOutbound{typ: "trojan"}
++	group := choosingURLTest{fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, shown}}, chosen}
++	selector := fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, group}}
++	var _ adapter.OutboundChooser = group
++
++	ctx, chain, err := resolveConnection(context.Background(), selector, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{selector, group, chosen}, chain)
++	require.Equal(t, adapter.Outbound(chosen), ctx.Value(choiceContextKey{}))
++	require.Equal(t, adapter.Outbound(group), dialTarget(chain))
++
++	chain, err = resolveOutbound(selector, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{selector, group, shown}, chain)
++
++	// a group that chooses nothing for the network: no chain
++	none := choosingURLTest{fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, shown}}, nil}
++	_, _, err = resolveConnection(context.Background(), none, N.NetworkUDP)
++	require.ErrorContains(t, err, "UDP is not supported by outbound: urltest")
++
++	// without a group that chooses: as resolveOutbound
++	plain := fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, shown}}
++	_, chain, err = resolveConnection(context.Background(), plain, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{plain, shown}, chain)
++}
 diff --git a/route/route_dial_target_test.go b/route/route_dial_target_test.go
 new file mode 100644
 index 000000000..2d94585bc
