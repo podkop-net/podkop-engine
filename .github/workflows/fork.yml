@@ -95,12 +95,16 @@ jobs:
           ref: ${{ steps.commit.outputs.commit }}
           path: sing-box
 
-      # the capture tests of common/tlsspoof watch the wire with tcpdump (upstream's runner has it)
-      - name: tcpdump
+      # the capture tests of common/tlsspoof watch the wire with tcpdump (upstream's runner has it);
+      # the tests of common/tls that drop packets on the way need nft, and skip without it; qemu-user
+      # runs the tests built for a big-endian processor
+      - name: tcpdump, nftables, qemu-user
         run: |
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends tcpdump > /dev/null
+          apt-get install -y -qq --no-install-recommends tcpdump nftables qemu-user > /dev/null
           tcpdump --version
+          nft --version
+          qemu-mips --version | head -1
 
       - name: Cache Go modules and builds
         uses: actions/cache@v6
@@ -124,3 +128,11 @@ jobs:
       - name: go test -race, the tags of the packages
         if: success() || failure()
         run: CGO_ENABLED=1 go test -ldflags=-checklinkname=0 -count=1 -race -tags "$PACKAGE" -skip "$SKIP" . ./dns/... ./protocol/group/...
+
+      # big-endian MIPS (ath79): what of common/probesock needs no socket, the byte order of the
+      # capture socket's protocol among it (r30 and before swapped it there, and the loss probes of
+      # such a router counted nothing). The capture itself cannot run here: qemu-user does not carry
+      # SO_TIMESTAMPNS for a MIPS program
+      - name: go test of common/probesock for big-endian MIPS, under qemu-user
+        if: success() || failure()
+        run: CGO_ENABLED=0 GOARCH=mips GOMIPS=softfloat go test -ldflags=-checklinkname=0 -count=1 -tags "$PACKAGE" -exec qemu-mips -run '^(TestHtonsBytes|TestCounter|TestSegments|TestReorderWindow)' ./common/probesock/
