@@ -1,4 +1,4 @@
-From ce0392f9c906327b5abeb91574e5a3342c4614a8 Mon Sep 17 00:00:00 2001
+From a5f1eff661679b646eddfeb866132019a11204f1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:00:56 +0300
 Subject: [PATCH 04/77] tls: certificate_sha256, a pin of the whole server

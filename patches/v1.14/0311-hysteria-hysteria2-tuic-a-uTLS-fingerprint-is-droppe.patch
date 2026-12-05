@@ -1,4 +1,4 @@
-From a7528d5932deaff2b7993e917b6180ea01091119 Mon Sep 17 00:00:00 2001
+From 60c82d712cd127f5f07ee1772429b54c33b3dd40 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
 Subject: [PATCH 30/77] hysteria, hysteria2, tuic: a uTLS fingerprint is

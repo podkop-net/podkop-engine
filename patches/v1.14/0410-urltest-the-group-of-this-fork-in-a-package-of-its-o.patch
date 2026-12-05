@@ -1,4 +1,4 @@
-From 9b44ed3f69f0dd58b93ea3e4983051e92e1162c0 Mon Sep 17 00:00:00 2001
+From e3793488b24f2c052d9b575d752cafa88b858fa9 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 46/77] urltest: the group of this fork, in a package of its
@@ -55,19 +55,25 @@ Since r31:
   outage of the line that the network monitor does not see the group went on
   refusing for up to an interval. The fallback stays what it is: nothing the
   group sees tells the line from the servers.
-- The download test tells how long the bytes after its first 20 KiB took. A
-  member whose download came whole with them at 20 KB/s or less (the speeds
-  operators throttle to, after the first 10-20 KB) is held as a frozen one is,
-  but it is passed over only while another outbound is neither frozen nor
-  throttled, and no fallback is taken in its place: it carries connections.
+- The download test tells how long its 64 KiB took from the request. A
+  member whose download came whole with the bytes after the first 20 KiB at
+  20 KB/s or less over that time, 2.2 s or more (operators throttle to 2-20
+  KB/s after the first 10-20 KB), is held as a frozen one is, but it is passed
+  over only while another outbound is neither frozen nor throttled, and no
+  fallback is taken in its place: it carries connections. The time is taken
+  from the request, not from the moment the first 20 KiB are in: the bytes
+  come in whole pieces of up to 16 KiB (a Shadowsocks chunk), and that moment
+  is seen up to a piece late, a second at these speeds. While the outbound in
+  use is one the download test holds, the members that are down do not rest
+  between tests: they are what the group waits for.
 
 Pdk-Feature: urltest
 Pdk-Zone: groups
 Pdk-Layer: 04
 ---
- common/urltest/download.go                    |  196 +++
- common/urltest/download_test.go               |  213 ++++
- common/urltest/history_detail.go              |  214 ++++
+ common/urltest/download.go                    |  208 ++++
+ common/urltest/download_test.go               |  240 ++++
+ common/urltest/history_detail.go              |  215 ++++
  common/urltest/history_update_test.go         |   36 +
  common/urltest/loss.go                        |  357 ++++++
  common/urltest/loss_test.go                   |  143 +++
@@ -88,8 +94,8 @@ Pdk-Layer: 04
  .../group/urltestgroup/urltest_box_test.go    |   98 ++
  protocol/group/urltestgroup/urltest_choice.go |   83 ++
  .../group/urltestgroup/urltest_choice_test.go |   87 ++
- protocol/group/urltestgroup/urltest_dead.go   |   98 ++
- .../group/urltestgroup/urltest_dead_test.go   |  112 ++
+ protocol/group/urltestgroup/urltest_dead.go   |  116 ++
+ .../group/urltestgroup/urltest_dead_test.go   |  133 ++
  .../group/urltestgroup/urltest_download.go    |  397 ++++++
  .../urltestgroup/urltest_download_test.go     |  611 ++++++++++
  .../group/urltestgroup/urltest_failure.go     |  461 +++++++
@@ -121,7 +127,7 @@ Pdk-Layer: 04
  protocol/group/urltestgroup/urltest_use.go    |   59 +
  .../group/urltestgroup/urltest_use_test.go    |  325 +++++
  route/network.go                              |    9 +
- 56 files changed, 12108 insertions(+), 30 deletions(-)
+ 56 files changed, 12187 insertions(+), 30 deletions(-)
  create mode 100644 common/urltest/download.go
  create mode 100644 common/urltest/download_test.go
  create mode 100644 common/urltest/history_detail.go
@@ -171,10 +177,10 @@ Pdk-Layer: 04
 
 diff --git a/common/urltest/download.go b/common/urltest/download.go
 new file mode 100644
-index 000000000..8f3970336
+index 000000000..3c11274a8
 --- /dev/null
 +++ b/common/urltest/download.go
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,208 @@
 +package urltest
 +
 +import (
@@ -183,6 +189,7 @@ index 000000000..8f3970336
 +	"io"
 +	"net"
 +	"net/http"
++	"net/http/httptrace"
 +	"net/url"
 +	"strconv"
 +	"sync"
@@ -204,9 +211,22 @@ index 000000000..8f3970336
 +// to a foreign server but slow it down: after its first 10-20 KB it runs at 2-20 KB/s (seen
 +// in some regions of Russia; the hand-over's table of blocks). Such a download passes the
 +// test, in a few seconds, and nothing larger than a page works through the server. So the
-+// test also tells how long the bytes after the first DownloadTestHead took: the head is
-+// past the largest size reported for the start of the throttling, and a tail that came at
-+// DownloadSlowRate or less is a throttled one (DownloadResult.Slow).
++// test also tells how long the body took from the request (DownloadResult.Tail). Under such
++// a throttle the head comes at once and the time is that of the bytes after
++// DownloadTestHead, which is past the largest size reported for the start of the
++// throttling: those bytes at DownloadSlowRate or less are a throttled download
++// (DownloadResult.Slow), 64 KiB in 2.2 s or more.
++//
++// The time is not taken from the moment the head is in, nor from the first bytes of the
++// body. The bytes come in pieces delivered whole (a Shadowsocks chunk holds up to 16 KiB),
++// with smaller TLS records inside, so either moment is seen when its piece is complete, up
++// to a piece late, a second at these speeds. Timed from the head, a download throttled to
++// 16 KB/s through a Shadowsocks server measured 20 KB/s, the very edge, and was not held;
++// timed from the first bytes, two tests of that server measured 19 and 15 KB/s (an OpenWrt
++// VM, lab/runs/2026-12-05-r31-wider, s2d). The request is written when this side says so.
++// What that adds: the way of the request to the server and back, and for a download that
++// is slow from its first byte the time of its head, so that 64 KiB at up to 30 KB/s are
++// taken for throttled too; such a server is no better.
 +const (
 +	DownloadTestHead = 20 * 1024
 +	// DownloadSlowRate is the top of the reported speeds, in bytes a second
@@ -236,8 +256,8 @@ index 000000000..8f3970336
 +	return
 +}
 +
-+// DownloadTestTail is DownloadTest that also tells how long the bytes after the first
-+// DownloadTestHead took (0 when the download did not get that far).
++// DownloadTestTail is DownloadTest that also tells how long the body took from the request
++// (0 when the download did not get past DownloadTestHead).
 +func DownloadTestTail(ctx context.Context, link string, detour N.Dialer) (received int64, elapsed time.Duration, tail time.Duration, err error) {
 +	linkURL, err := url.Parse(link)
 +	if err != nil {
@@ -268,7 +288,12 @@ index 000000000..8f3970336
 +	conn := &stallConn{Conn: instance}
 +	stopWatch := conn.watch(lossStall, cancel)
 +	defer stopWatch()
-+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
++	// when the request was written, after start
++	var wrote atomic.Int64
++	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) {
++		wrote.Store(int64(time.Since(start)))
++	}})
++	req, err := http.NewRequestWithContext(traced, http.MethodGet, link, nil)
 +	if err != nil {
 +		return
 +	}
@@ -289,17 +314,10 @@ index 000000000..8f3970336
 +	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 +		return 0, 0, 0, E.New("HTTP ", resp.StatusCode)
 +	}
-+	// read in small pieces: when the head is in is told close to its time
-+	var (
-+		headAt time.Time
-+		piece  [4096]byte
-+	)
++	var piece [4096]byte
 +	for received < DownloadTestSize {
 +		n, readErr := resp.Body.Read(piece[:min(int64(len(piece)), DownloadTestSize-received)])
 +		received += int64(n)
-+		if headAt.IsZero() && received >= DownloadTestHead {
-+			headAt = time.Now()
-+		}
 +		if readErr != nil {
 +			err = readErr
 +			break
@@ -310,8 +328,8 @@ index 000000000..8f3970336
 +	}
 +	stopWatch()
 +	elapsed = time.Since(start)
-+	if !headAt.IsZero() {
-+		tail = time.Since(headAt)
++	if received > DownloadTestHead {
++		tail = elapsed - time.Duration(wrote.Load())
 +	}
 +	switch {
 +	case err == nil:
@@ -373,10 +391,10 @@ index 000000000..8f3970336
 +}
 diff --git a/common/urltest/download_test.go b/common/urltest/download_test.go
 new file mode 100644
-index 000000000..e08cf7857
+index 000000000..d97786e48
 --- /dev/null
 +++ b/common/urltest/download_test.go
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,240 @@
 +package urltest
 +
 +import (
@@ -537,7 +555,10 @@ index 000000000..e08cf7857
 +// comes whole at the speed operators throttle to is a slow one, a quick one is not, and
 +// one whose head alone came has no speed to tell.
 +func TestDownloadTestTail(t *testing.T) {
-+	const pause = 2300 * time.Millisecond
++	const (
++		pause      = 2300 * time.Millisecond
++		piecePause = 900 * time.Millisecond
++	)
 +	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +		w.Header().Set("Content-Length", strconv.Itoa(DownloadTestSize))
 +		switch r.URL.Path {
@@ -552,6 +573,20 @@ index 000000000..e08cf7857
 +				return
 +			}
 +			w.Write(make([]byte, DownloadTestSize-DownloadTestHead))
++		case "/pieces":
++			// what a Shadowsocks server behind a throttle gives: whole pieces of 16 KiB, one
++			// every 900 ms (18 KB/s)
++			for sent := 0; sent < DownloadTestSize; sent += 16 << 10 {
++				if sent > 0 {
++					select {
++					case <-time.After(piecePause):
++					case <-r.Context().Done():
++						return
++					}
++				}
++				w.Write(make([]byte, 16<<10))
++				w.(http.Flusher).Flush()
++			}
 +		case "/head":
 +			w.Write(make([]byte, DownloadTestHead))
 +			w.(http.Flusher).Flush()
@@ -577,6 +612,16 @@ index 000000000..e08cf7857
 +	require.True(t, slow.Slow(), "%.0f bytes a second", slow.Rate())
 +	require.InDelta(t, float64(DownloadTestSize-DownloadTestHead)/pause.Seconds(), slow.Rate(), 2000)
 +
++	// in whole pieces of 16 KiB the head is in with the second piece, 900 ms after the first
++	// bytes. Timed from then, as it was, the bytes after the head measured 44 KiB in 1.8 s,
++	// 24 KB/s, and the download passed for a quick one; from the request the body took 2.7 s
++	received, elapsed, tail, err = DownloadTestTail(ctx, server.URL+"/pieces", N.SystemDialer)
++	require.NoError(t, err)
++	pieces := DownloadResult{Received: received, Elapsed: elapsed, Tail: tail}
++	require.InDelta(t, (3 * piecePause).Seconds(), tail.Seconds(), 0.2)
++	require.True(t, pieces.Slow(), "%.0f bytes a second", pieces.Rate())
++	require.Greater(t, float64(DownloadTestSize-DownloadTestHead)/(tail-piecePause).Seconds(), float64(DownloadSlowRate), "the control: timed from the piece that passed the head")
++
 +	received, _, tail, err = DownloadTestTail(ctx, server.URL+"/head", N.SystemDialer)
 +	require.ErrorIs(t, err, ErrDownloadStopped)
 +	stopped := DownloadResult{Received: received, Tail: tail, Stopped: true}
@@ -592,10 +637,10 @@ index 000000000..e08cf7857
 +}
 diff --git a/common/urltest/history_detail.go b/common/urltest/history_detail.go
 new file mode 100644
-index 000000000..dcc8ee91f
+index 000000000..6bb229051
 --- /dev/null
 +++ b/common/urltest/history_detail.go
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,215 @@
 +package urltest
 +
 +import (
@@ -658,14 +703,15 @@ index 000000000..dcc8ee91f
 +	Received int64
 +	// the body stopped on the way, after Received bytes
 +	Stopped bool
-+	// how long the test took, and how long the bytes after the first DownloadTestHead took
-+	// (0: not measured, or the download did not get that far)
++	// how long the test took, and how long the body took from the request (0: not
++	// measured, or the download did not get past DownloadTestHead)
 +	Elapsed time.Duration
 +	Tail    time.Duration
 +}
 +
-+// Rate is the speed of the bytes after the first DownloadTestHead, in bytes a second; 0 when
-+// it was not measured.
++// Rate is the bytes after the first DownloadTestHead over the time the body took from the
++// request, in bytes a second; 0 when it was not measured. It is the speed of those bytes
++// when the head came at once, as it does under a throttle (see DownloadTestHead).
 +func (r DownloadResult) Rate() float64 {
 +	if r.Tail <= 0 || r.Received <= DownloadTestHead {
 +		return 0
@@ -3696,10 +3742,10 @@ index 000000000..548ef7dbd
 +}
 diff --git a/protocol/group/urltestgroup/urltest_dead.go b/protocol/group/urltestgroup/urltest_dead.go
 new file mode 100644
-index 000000000..6bc377d3a
+index 000000000..ce96a83e9
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_dead.go
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,116 @@
 +package urltestgroup
 +
 +import (
@@ -3727,8 +3773,10 @@ index 000000000..6bc377d3a
 +// has failed the rounds in a row is passed over by the periodic rounds for a while: for one
 +// round after two failed rounds, three after three, then deadRoundsMost, so it is tested
 +// at every 8th round at least. Not in a forced round (a change of the network, a test
-+// asked for through the Clash API), and not while no outbound of the group answers: then
-+// every member is what the group waits for, and all are tested at every round as before.
++// asked for through the Clash API), and not while no outbound of the group answers, or
++// while the one in use is held by the download test, frozen or throttled, and was taken for
++// want of another: then every member is what the group waits for, and all are tested at
++// every round as before.
 +
 +// deadRoundsMost bounds the rounds a member that stays down is passed over between two
 +// tests of it. A bound on how late a server that came back is found while the group has
@@ -3753,10 +3801,26 @@ index 000000000..6bc377d3a
 +	return false
 +}
 +
-+// withoutResting is the members a round tests: all of them when it is forced or no outbound
-+// answers, else those that are not passed over for having stayed down.
++// onHeld tells whether the member the group uses is one the download test holds now (the
++// selections would pass it over, had they another).
++func (g *URLTestGroup) onHeld() bool {
++	if g.held.Load() == 0 {
++		return false
++	}
++	current := g.selectedOutboundTCP.Load()
++	if current == nil {
++		return false
++	}
++	tag := group.RealTag(current, N.NetworkTCP)
++	history := g.history.LoadURLTestHistory(tag)
++	return history != nil && g.skipHeld()(tag, history)
++}
++
++// withoutResting is the members a round tests: all of them when it is forced, no outbound
++// answers or the one in use is held, else those that are not passed over for having stayed
++// down.
 +func (g *URLTestGroup) withoutResting(members []adapter.Outbound, force bool) []adapter.Outbound {
-+	if force || !g.anyOutboundAnswers() {
++	if force || !g.anyOutboundAnswers() || g.onHeld() {
 +		return members
 +	}
 +	now := time.Now()
@@ -3800,10 +3864,10 @@ index 000000000..6bc377d3a
 +}
 diff --git a/protocol/group/urltestgroup/urltest_dead_test.go b/protocol/group/urltestgroup/urltest_dead_test.go
 new file mode 100644
-index 000000000..c10fd7a70
+index 000000000..daa07db59
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_dead_test.go
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,133 @@
 +package urltestgroup
 +
 +import (
@@ -3906,8 +3970,29 @@ index 000000000..c10fd7a70
 +		require.Equal(t, int32(1), round(false))
 +		later()
 +	}
-+	// it is back: the next test finds it, and it rests no more
++	// the outbound in use is held by the download test (throttled, taken for want of
++	// another): every round tests the one that is down, which is what the group waits for
 +	live.dial = dialWorking
++	require.Equal(t, int32(1), round(true))
++	require.NotNil(t, group.history.LoadURLTestHistory("live"))
++	group.selectedOutboundTCP.Store(live)
++	for range 4 {
++		group.history.StoreURLTestHistory("live", &adapter.URLTestHistory{Time: time.Now().Add(-2 * group.interval), Delay: 10})
++		round(false)
++		later()
++	}
++	group.deadAccess.Lock()
++	rests := !group.state("dead").deadUntil.IsZero()
++	group.deadAccess.Unlock()
++	require.True(t, rests, "the control: it rests again while the outbound in use is not held")
++	group.setFrozen("live", time.Now(), true)
++	for range 3 {
++		group.history.StoreURLTestHistory("live", &adapter.URLTestHistory{Time: time.Now().Add(-2 * group.interval), Delay: 10})
++		require.Equal(t, int32(1), round(false))
++	}
++	group.setFrozen("live", time.Time{}, false)
++
++	// it is back: the next test finds it, and it rests no more
 +	deadDown.Store(false)
 +	require.Equal(t, int32(1), round(true))
 +	require.NotNil(t, group.history.LoadURLTestHistory("dead"))

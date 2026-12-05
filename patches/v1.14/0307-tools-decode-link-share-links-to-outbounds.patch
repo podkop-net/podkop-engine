@@ -1,4 +1,4 @@
-From b3ce22c5b4fd45d0a17db9e874079aca0e4a7a7b Mon Sep 17 00:00:00 2001
+From 7c0f9c6031b9c6106b7c83c6f31e68d3c023c69e Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
 Subject: [PATCH 26/77] tools decode-link: share links to outbounds

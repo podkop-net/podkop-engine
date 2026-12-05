@@ -1,4 +1,4 @@
-From ebb9eec0359a7bf6197a45657ecd05ddcc844262 Mon Sep 17 00:00:00 2001
+From 06bfb9b0347e3b620700cb3dab6887ec96eaf618 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 50/77] tls: the fingerprint fallback

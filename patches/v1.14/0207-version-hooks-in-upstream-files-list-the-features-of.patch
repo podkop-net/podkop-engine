@@ -1,4 +1,4 @@
-From 7ca9f1c75a2f510cd34b1294e7a72f4fff7626aa Mon Sep 17 00:00:00 2001
+From f31448701e8470f79d8fc42eabd3650117dcae90 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
 Subject: [PATCH 11/77] version, hooks in upstream files: list the features of

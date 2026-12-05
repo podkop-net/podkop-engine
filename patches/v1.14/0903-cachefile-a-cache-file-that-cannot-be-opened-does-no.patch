@@ -1,4 +1,4 @@
-From 71eb65cd2089488bef7fd911ab6be4978037d8ad Mon Sep 17 00:00:00 2001
+From b93b659467ac6a3d63db13816d8ea2926d28eb07 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:35:54 +0300
 Subject: [PATCH 75/77] cachefile: a cache file that cannot be opened does not

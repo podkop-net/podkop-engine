@@ -1,4 +1,4 @@
-From 2ab1747edfe85035f418ca37090508a6d823dcae Mon Sep 17 00:00:00 2001
+From f83b07a67cd3ced785ee4bfa5634346c7e3400a2 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 00:57:07 +0300
 Subject: [PATCH 77/77] urltest: a verdict of the UDP of each member, and a
@@ -63,7 +63,7 @@ Pdk-Layer: 09
  create mode 100644 protocol/group/urltestgroup/urltest_udp_test.go
 
 diff --git a/common/urltest/history_detail.go b/common/urltest/history_detail.go
-index dcc8ee91f..74de8f07c 100644
+index 6bb229051..653999bd1 100644
 --- a/common/urltest/history_detail.go
 +++ b/common/urltest/history_detail.go
 @@ -11,10 +11,11 @@ import (
@@ -95,7 +95,7 @@ index dcc8ee91f..74de8f07c 100644
  	delete(d.samples, tag)
  	delete(d.keeps, tag)
  	delete(d.links, tag)
-@@ -112,9 +115,11 @@ func (s *HistoryStorage) URLTestLinkAnswered(tag string, link string) (answered
+@@ -113,9 +116,11 @@ func (s *HistoryStorage) URLTestLinkAnswered(tag string, link string) (answered
  func (s *HistoryStorage) StoreURLTestFailure(tag string, at time.Time) {
  	s.access.Lock()
  	delete(s.delayHistory, tag)
@@ -108,7 +108,7 @@ index dcc8ee91f..74de8f07c 100644
  	s.detail.failures[tag] = at
  	s.notifyUpdated()
  	s.access.Unlock()
-@@ -194,6 +199,33 @@ func (s *HistoryStorage) LoadURLTestFailure(tag string) (at time.Time, loaded bo
+@@ -195,6 +200,33 @@ func (s *HistoryStorage) LoadURLTestFailure(tag string) (at time.Time, loaded bo
  	return
  }
  

@@ -1,4 +1,4 @@
-From 3da9b2bf2b602637f2d4be559049a24f7d7c1af0 Mon Sep 17 00:00:00 2001
+From f12028ed6e0356ca34bd132e3bdae55662ba3b42 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 00:13:23 +0300
 Subject: [PATCH 76/77] tls: the fingerprints chrome and edge order their

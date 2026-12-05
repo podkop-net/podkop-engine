@@ -1,4 +1,4 @@
-From 87dd75c76f4478f4183919d1ed6dc606337edfec Mon Sep 17 00:00:00 2001
+From 0e7dbe470d5b6b026d0567763b57ff9134037f0c Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
 Subject: [PATCH 06/77] route, hooks in upstream files: the DNS of a NAT

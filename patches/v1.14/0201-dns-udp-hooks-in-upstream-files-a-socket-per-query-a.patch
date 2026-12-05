@@ -1,4 +1,4 @@
-From b42724fb58d00f72de4c16256117cab42c147c7e Mon Sep 17 00:00:00 2001
+From 773a4a1cfb3470af28f97b273fce7bc950f51be7 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
 Subject: [PATCH 05/77] dns/udp, hooks in upstream files: a socket per query, a

@@ -1,4 +1,4 @@
-From 5cecaee9fa72e27b30e254be49e33d43964700d2 Mon Sep 17 00:00:00 2001
+From a4ede1391d12c8663de49759b215af3ea7ec6487 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 49/77] tlsspoof: the forged ClientHello the way the connection
