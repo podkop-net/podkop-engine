@@ -1,7 +1,7 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.7` plus the 75 patches of `patches/v1.14`: the branch
+nothing else. The 1.14 line is `v1.14.7` plus the 77 patches of `patches/v1.14`: the branch
 `podkop-engine-1.14` of podkop-net/sing-box at `657af5736d98414305d157fae88527e4b8c4b1ac`
 (`SB_1_14_FORK_COMMIT` in `versions.env`, release r31), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
@@ -29,7 +29,7 @@ layer × 100 + place in the layer.
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
-| 09 | 0901–0903 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened; same form as 05 |
+| 09 | 0901–0905 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members; same form as 05 |
 
 Every patch ends with three trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its
 hooks in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`,
@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.7 — 75 patches
+## 1.14.7 — 77 patches
 
 ### Layer 00: build
 
@@ -325,6 +325,16 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   `update_interval`: a set with a list waited a whole interval, one without was tried every 30 s for
   ever, through every way of its download. A network reset tries what failed at once
   (`RuleSetUpdater.ResetNetwork`, called by `Router.ResetNetwork`).
+- r31: the code of this patch is in files of its own (`rule_set_remote_load.go`,
+  `rule_set_remote_fetch.go`, `rule_set_updater_loop.go`, `rule_set_heavy.go`). Upstream's
+  `rule_set_remote.go` and `rule_set_updater.go` keep their declarations with the hooks, 43 and 12
+  added lines where there were 466 and 214; the functions written anew here (`loadBytes`,
+  `updateOnce`, `fetch`, `loopUpdate`, `waitUntilNext`) are deleted there, so a change of upstream
+  to one of them is a conflict of the patch and not a quiet merge, as one was at 1.14.5.
+- r31: one list of 1 MiB or more is parsed at a time, by the size of the text that is parsed
+  (`parseTurn`): a remote list and a file, at the start and at an update. The turn went by what a
+  set held, so sets that held nothing (a start without a cache) and the lists the start reads were
+  parsed five at a time.
 
 #### 0403 dns: the TCP, TLS and HTTPS transports under loss
 `dns-transport` · since r5 · [patch](../patches/v1.14/0403-dns-the-TCP-TLS-and-HTTPS-transports-under-loss.patch)
@@ -348,6 +358,12 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - The server gets 3.5 s, the provider 3 s, provider answers live 60 s at most. Two failures in a
   row (only for names the provider resolved) set the server aside, probed after 30 s up to every
   5 minutes. Every message is a warning.
+- r31: a query whose caller gives it no more than those 3.5 s is split, half for the server and
+  the rest for the provider (`primaryTimeoutWithin`), and the failure of the server is counted. The
+  deadline of the caller ended the server's turn: the provider was never asked. Such callers are
+  the lookups of the names of DNS servers (a DoH or DoT server given by name resolves it inside
+  its own turn): behind an uplink that drops port 53 to the bootstrap server such a server never
+  got its address, though the provider would have given it.
 
 #### 0405 fakeip: a store that answers from memory and saves in the background
 `fakeip` · since r6 (the store in memory since r7) · [patch](../patches/v1.14/0405-fakeip-a-store-that-answers-from-memory-and-saves-in.patch)
@@ -362,6 +378,11 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   without giving one; the Clash API FakeIP flush resets the store in memory too (upstream's flush,
   since 1.14.6 for every FakeIP server). A name given out while a reset resets the file keeps its
   record, and the reserve is saved again before the next new name (r30).
+- r31: a range with neither a saved position nor a saved address (no storage, a new or a replaced
+  cache file, another range) begins at a place of its ring drawn at random (`startAnywhere`), not
+  at its first address: the table of before is lost then, clients may still hold its addresses,
+  and those very addresses went to other domains at once. A range with a saved position goes on
+  from it; a flush keeps the position, as before.
 
 #### 0406 route: a FakeIP address without a record goes by the sniffed domain
 `fakeip-route` · since r7 · [patch](../patches/v1.14/0406-route-a-FakeIP-address-without-a-record-goes-by-the-.patch)
@@ -451,6 +472,25 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   use stayed in use. After a test that passed, or could not run, the next one waits an interval, then
   twice as long each time, up to 8 intervals. And the connections left open on a member the group has
   left as down, with nothing received since, are closed; one that still receives is left alone.
+- r31: what the group keeps of a member is one record by its real tag (`urltest_member.go`,
+  `memberState`), where it was a table for each of twelve things, each locked its own way; that a
+  member does not answer, or answers, is written in one place (`memberDown`, `memberUp`: the test of
+  a round, a failed dial, the test of a suspicion). Nothing changes in what the group does.
+- r31: a group that fell back (`urltest_fallen.go`). While the choice is a fallback because no
+  outbound answers, and connections still come, the outbounds are tested one at a time, the one
+  the group used last first; the first that answers is taken at once and a round of all follows.
+  Two tests begin 2 s apart at least (the spacing of 0410's tests to one server), twice as much
+  after each test that failed sooner, up to 15 s; without a connection since the last test they
+  stop. The rounds alone found a server that came back: 30 s after a block fallback was chosen,
+  then twice as late up to the interval, so after an outage of the line the network monitor does
+  not see the group went on refusing for up to an interval. The fallback is not taken away:
+  nothing the group sees tells the line from the servers.
+- r31: a download that is throttled. The test tells how long the bytes after its first 20 KiB took
+  (`urltest.DownloadTestTail`; `DownloadResult.Elapsed`, `Tail`, `Rate`, `Slow`). A member whose
+  download came whole with them at 20 KB/s or less (operators throttle to 2–20 KB/s after the first
+  10–20 KB) is held as a frozen one is, for 1, 3, then 7 rounds, but it is passed over only while
+  another outbound is neither frozen nor throttled, and no fallback is taken in its place: it
+  carries connections. The member in use is tested as before: on a suspicion, or taken frozen.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -688,7 +728,7 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - `embedder_test.go`: a configuration and a box as podkop-experimental makes them, with everything
   of [EMBEDDING.md](EMBEDDING.md).
 
-### Layer 09: answers where there were none, and a start without the cache file (r31)
+### Layer 09: answers where there were none, a start without the cache file, the hello of Chrome on this CPU, UDP judged apart (r31)
 
 #### 0901 dns: a failed exchange is answered SERVFAIL, a server that stopped answering is not waited for
 `dns-failure-answer` · since r31 · [patch](../patches/v1.14/0901-dns-a-failed-exchange-is-answered-SERVFAIL-a-server-.patch)
@@ -723,6 +763,54 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   one line (`adapter.CacheFileUnopened`).
 - The transaction that deletes unknown buckets is made only when there is one: it was a write to
   the file at every start.
+
+#### 0904 tls: the fingerprints chrome and edge order their ciphers as the browser does on this CPU
+`utls-cipher-order` · since r31 · [patch](../patches/v1.14/0904-tls-the-fingerprints-chrome-and-edge-order-their-cip.patch)
+- `common/tls/utls_cipher_order.go`: on a CPU without AES hardware (the rule of crypto/tls and
+  uTLS: no AES and carry-less multiplication instructions; every MIPS and 32-bit ARM) the Client
+  Hello of the fingerprints `chrome` and `edge` is the one BoringSSL writes there. It decides three
+  things by `EVP_has_aes_hardware`, and all three go together: the TLS 1.3 suites ChaCha20-Poly1305,
+  AES-128-GCM, AES-256-GCM; the two ECDHE ChaCha20-Poly1305 suites of TLS 1.2 before the four
+  AES-GCM; ChaCha20-Poly1305 as the AEAD of the GREASE ECH extension. The suites keep their places
+  in the list, so the hello keeps its length and every other extension.
+- Why: a server takes the first suite of the client it supports, uTLS has the hello of a desktop
+  (AES-GCM first), and AES-GCM in software runs at about half the speed of ChaCha20-Poly1305. On an
+  MT7621, XHTTP over TLS carried 1.8–2.0 MB/s with the fingerprint chrome and 3.25 MB/s with
+  ChaCha20.
+- `utls.cipher_order`: `auto` (the default: by the CPU for TLS, the order of uTLS with REALITY),
+  `aes_first` (the order of uTLS whatever the CPU), `chacha20_first` (the other one whatever the
+  CPU and the protocol). The hello is a genuine one of Chrome, and a rarer one: Chrome on a device
+  without AES hardware.
+- With REALITY the cipher is the one the target site takes of the hello, and the server has to go
+  on with it: the REALITY servers of Xray-core 25.4.30 and older refuse the connection when the
+  target took ChaCha20-Poly1305. The gate (`lab/gate.sh`, its third pass): chrome with ChaCha20
+  first failed against 24.11.21 and 25.4.30 with the target they pass with in the order of uTLS
+  (Debian bookworm), and passed against 25.5.16 and later. So `auto` leaves REALITY as it was; the
+  authentication in the session ID is not touched.
+- `firefox` and `safari` have one order on every CPU; `360`, `qq`, `ios`, `android` stay as uTLS has
+  them. The option is in the list of options a link may set (`sb.tls.utls.cipher_order`).
+
+#### 0905 urltest: a verdict of the UDP of each member, and a choice for UDP that passes over a member whose UDP does not get through
+`urltest-udp` · since r31 · [patch](../patches/v1.14/0905-urltest-a-verdict-of-the-UDP-of-each-member-and-a-ch.patch)
+- The members are tested over TCP, and the choice for UDP was the choice for TCP: a member whose TCP
+  works and whose UDP does not get through went on carrying the UDP of the group. With `udp_test`
+  (DNS servers, `host:port`) the group keeps a verdict of the UDP of each member
+  (`urltest_udp.go`); without the option nothing changes.
+- A suspicion: the group wraps the packet connections it dials; three packets written by flows
+  that have had no packet back for one retransmission timeout of the member (the one its TCP
+  connections give), after the last packet that came back through the member. Whatever their
+  destinations: a game or a call is one socket to one server.
+- The test (`common/urltest/udp.go`, `UDPTest`): a DNS question over UDP through the member to every
+  server of the list, again every retransmission timeout, for the time limit of a URL test; any DNS
+  answer passes. After a test that passed the next waits two retransmission timeouts, then twice as
+  long each time up to an interval: traffic that is never answered (the peers of BitTorrent) comes
+  to cost one question an interval.
+- A member that failed is passed over by the choice for UDP, and by the UDP of a balance, while
+  another outbound's UDP gets through; its TCP is untouched. When that leaves no outbound, UDP goes
+  by the choice for TCP as before. It is tested again after a round, then 1, 3 and 7 rounds later
+  each time it fails, while the group carries UDP.
+- The verdict is in the history of the process (`urltest.UDPResult`, `HistoryStorage.LoadUDPResult`,
+  `StoreUDPResult`) and goes when the member fails a URL test.
 
 ## 1.12.25 — 2 patches
 
@@ -803,3 +891,5 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `dns-failure-answer` | 0901 | SERVFAIL for a failed DNS exchange; a silent server is not waited for |
 | `dns-address-only-set` | 0902 | a rule-set of addresses only in a DNS rule matches nothing |
 | `cachefile-start` | 0903 | the box starts without a cache file that cannot be opened |
+| `utls-cipher-order` | 0904 | chrome and edge: the hello of the browser on this CPU; `utls.cipher_order` |
+| `urltest-udp` | 0905 | a verdict of the UDP of each member; `udp_test` |

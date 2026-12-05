@@ -62,6 +62,8 @@ this form.
 | `urltest.ContextWithTest(ctx) context.Context` | 0410 | r29 | marks its own dials through a group as tests |
 | `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool` | 0903 | r31 | not used yet: tells that the cache file could not be opened and the box runs without it |
 | `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseSilent(outbound string, since time.Time) int`, `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
+| `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | not used yet: how long a download test took, and the speed of the bytes after its first 20 KiB (a throttled server) |
+| `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | not used yet: whether the UDP of a server gets through, as the group found it |
 
 How the program reaches them, which decides how a change shows up:
 
@@ -76,6 +78,13 @@ How the program reaches them, which decides how a change shows up:
   `cache-file: open cache file <path>: running without it, nothing is kept over a restart: <cause>`
   at the error level, and `StartError` tells the cause. A program that took the failed start for
   the sign of a bad cache path asks `StartError` after the start.
+- **By behaviour**, since r31: FakeIP addresses do not begin at the first address of the range
+  when nothing was saved (a cache in memory, a new cache file): a program, or its tests, must take
+  any address of the range for a FakeIP address (podkop-exp's tests looked for `198.18.` in a range
+  of `198.18.0.0/15`). On a CPU without AES hardware the Client Hello of the fingerprints `chrome`
+  and `edge` offers ChaCha20-Poly1305 first to TLS servers, not to REALITY ones (0904;
+  `tls.utls.cipher_order` `aes_first` is the hello of before). A group on a fallback tests its outbounds while connections come to it, and takes one
+  back within seconds of its first answer, not at the next round.
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
@@ -110,6 +119,9 @@ by its `engine.Check`):
 | urltest `idle_timeout` of a fallback group in mode `loss` or `balance` | 0410 | r29 (bounds its loss probes) |
 | `tls.spoof` on a REALITY client | 0413 | r13 |
 | `tls.record_fragment` on a REALITY client | 0417 | r24 |
+| urltest `udp_test` | 0905 | r31 |
+| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it) | 0904 | r31 |
+| selector `interrupt_exist_connections` (upstream's option; a server chosen by hand takes the open connections) | — | podkop-exp 0.8.25 |
 
 Through the links it reads (and the Xray JSON it turns into links), podkop-exp also relies on the
 outbounds the decoder makes: the transport `xhttp` (0306, r11), VLESS `encryption` (0415, r14),

@@ -82,7 +82,7 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 - Tags are `v<sing-box version>-r<revision>`, for example `v1.14.7-r31`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.7, 75 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.7, 77 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
 - `sing-box version` prints `1.14.7-pdk-r31` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch

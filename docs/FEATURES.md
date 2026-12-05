@@ -134,7 +134,8 @@ Other Xray fields keep their names (`x_padding_*`, `session_*`, `seq_*`, `uplink
 `uplink_chunk_size`, `no_grpc_header`); server-side fields are accepted and not used. VLESS `flow`
 over XHTTP needs [VLESS Encryption](#vless-encryption). No server side or Browser Dialer; [finalmask](#finalmask) is a dial option of the outbound. Without
 hardware AES the cipher matters most: MT7621 (r11, 50 MB) gave 1.9 MB/s with `utls` `chrome`
-(AES-GCM first), 3.26 MB/s without `utls` (ChaCha20), 3.75 MB/s without a proxy.
+(AES-GCM first), 3.26 MB/s without `utls` (ChaCha20), 3.75 MB/s without a proxy. Since r31 `chrome`
+and `edge` offer ChaCha20 first on such a CPU: [cipher order](#cipher-order-of-chrome-and-edge).
 
 ### VLESS Encryption
 
@@ -208,6 +209,35 @@ not hysteria2, tuic, shadowtls; not with `tcp_fast_open`, kTLS or ECH from DNS);
 dropped silently. Other connections to a server wait up to 5 s while the first tries candidates. On
 a path that freezes bursts of `chrome` ClientHellos (r17, REALITY, Xray 26.6.27), of 20 requests at
 once 0 passed with `chrome` alone and 18–20 with the fallback.
+
+### Cipher order of chrome and edge
+
+```json
+"tls": { "enabled": true, "utls": { "enabled": true, "fingerprint": "chrome", "cipher_order": "aes_first" } }
+```
+
+A server takes the first cipher suite of the client that it supports. The Client Hello uTLS has
+for Chrome and Edge is the one of a desktop, with AES-GCM first, and a CPU without the AES
+instructions (MT7621 and other MIPS, 32-bit ARM, arm64 without the crypto extensions) runs AES-GCM
+in software at about half the speed of ChaCha20-Poly1305. Chrome itself sends another hello on such
+a device: BoringSSL puts ChaCha20-Poly1305 first among the TLS 1.3 suites and among the ECDHE suites
+of TLS 1.2, and takes it for the GREASE ECH extension. Since r31 the fingerprints `chrome` and
+`edge` do the same, by the CPU the engine runs on. The hello is a genuine one of Chrome, and a
+rarer one than a desktop's.
+
+| `cipher_order` | The hello of `chrome` and `edge` |
+|---|---|
+| `auto` (the default) | for TLS as the browser on this CPU: ChaCha20 first without AES hardware; with REALITY as before r31 |
+| `aes_first` | as on a CPU with AES hardware, whatever the CPU: the hello of before r31 |
+| `chacha20_first` | as on a CPU without AES hardware, whatever the CPU, with REALITY too |
+
+With REALITY the cipher is the one the target site takes of the hello, and the REALITY server has
+to go on with it. The servers of Xray-core 25.4.30 and older refuse the connection when the target
+took ChaCha20-Poly1305: in the release gate, chrome with ChaCha20 first failed against 24.11.21 and
+25.4.30, with a target they pass with in the order of before, and passed against 25.5.16 and
+later. So by default REALITY keeps the hello of before, and `chacha20_first` is for servers known
+to be newer. The other fingerprints are not touched: Firefox and Safari have one order on every
+CPU. A link may set the option: `sb.tls.utls.cipher_order`.
 
 ### fragment and record_fragment with REALITY
 
@@ -287,6 +317,7 @@ Options this build adds to an outbound of type `urltest`:
 | `loss_threshold` | `1` (percent) | r24 |
 | `balance_size` | `3` (1 to 16) | r24 |
 | `balance_idle` | `5m` | r24 |
+| `udp_test` | — (the UDP of the members is not judged) | r31 |
 
 ### Fallbacks
 
@@ -302,15 +333,37 @@ up to the interval. Before the first round after a start or a hot swap ends, no 
 `outbounds` may be left out (since r20). A tag cannot be in both lists. The Clash API `/proxies`
 ends `all` with them and, since r21, lists them in `fallbacks`. Feature name `urltest.fallbacks`.
 
+Since r31 a group that is on a fallback because none of its `outbounds` answers does not wait for
+those rounds while connections still come to it: it tests the outbounds one at a time, the one it
+used last first, and takes the first that answers at once (a round of all follows). Two tests begin
+2 s apart at least, and up to 15 s apart when they fail sooner than that; without a connection since
+the last test they stop. This is what cuts the time a rule refuses, or goes past the proxy, after
+an outage of the line that the system does not report (the link is up, the network behind it is
+not). The fallback itself stays: the engine cannot tell such an outage from servers that are all
+down.
+
 ### Download check
 
 A server behind a DPI that freezes connections after about 16 KB passes a URL test of a few hundred
 bytes. So before switching to a member the group downloads 64 KiB through it; a member whose download
-stops is passed over until its next test result. The member in use is not checked; with no other
-member a frozen one is taken. Cost: 64 KiB a switch. The group's `download_url` wins over
+stops is passed over until its next test result; with no other member a frozen one is taken. Cost:
+64 KiB a switch. The group's `download_url` wins over
 `urltest_download_url`: `""` turns the check off, a URL turns it on even with
 `urltest_download_check=0`; the body must be 64 KiB or more. Feature name `urltest.download_url`.
 Since r8; the option of the group since r10.
+
+Since r31 the member in use is tested as well when its connections show the freeze: three that
+ended after 4–48 KB received with no end from the server, in different 2 s, and none that carried
+more since (the box has to keep the records of connections: the Clash API). A download that stops
+freezes it, and the group leaves it. A member that stays frozen is tested after 1, 3, then 7
+rounds, and the test runs on its own, not inside the selection.
+
+Since r31 the test also tells a throttled download: operators that do not freeze a connection may
+slow it to 2–20 KB/s after its first 10–20 KB. A member whose download came whole with the bytes
+after the first 20 KiB at 20 KB/s or less is held as a frozen one, with one difference: it carries
+connections, so it is passed over only while another outbound is neither frozen nor throttled, and
+no fallback is taken in its place. The speed is kept with the result of the test
+(`urltest.DownloadResult`).
 
 ### Several URLs, median, retry
 
@@ -327,6 +380,36 @@ down when two URLs fail. With `urls`, `url` is not used. Since r24.
 All groups share one tester (since r24): a test another group waits for is not repeated, and tests
 through the same first server start 2 s apart. At most 4 URL tests run at once in the process (since
 r20; the wait is not part of the timeout), and one loss probe.
+
+### UDP of the members
+
+```json
+{ "type": "urltest", "tag": "auto", "outbounds": ["a", "b"], "udp_test": ["1.1.1.1:53", "8.8.8.8:53"] }
+```
+
+The members are tested over TCP, and without this option the choice for UDP is the choice for TCP.
+A member whose TCP works and whose UDP does not get through (a Shadowsocks server behind a firewall
+that passes TCP only, a proxy with its UDP relay off, UDP to the server filtered on the way) then
+carries the UDP of the group, QUIC, calls and games, for as long as it is chosen: a packet
+connection through it opens without an error, and nothing comes back.
+
+With `udp_test` (DNS servers as `host:port`, since r31) the group judges the UDP of each member the
+way it judges TCP: the traffic gives a suspicion, a test decides.
+
+- Three packets written through the member by flows that have had nothing back for one
+  retransmission timeout of the member, after the last packet that came back through it, are a
+  suspicion. They may all go to one destination from one socket: a game, a call.
+- The test asks every server of the list a DNS question over UDP through the member, again every
+  retransmission timeout, for 15 s at most. Any DNS answer passes. Traffic that is never answered
+  (the peers of BitTorrent) is a suspicion too; after a test that passed the next waits twice as
+  long each time, up to an interval.
+- A member that failed is passed over by the choice for UDP (and by the UDP of a balance) while
+  another outbound's UDP gets through; TCP is untouched. It is tested again after a round, then 1,
+  3 and 7 rounds later each time it fails, while the group carries UDP. When no outbound is left,
+  UDP goes by the choice for TCP.
+
+Name two servers: one of them out of reach of a member is then not taken for its UDP down. The
+verdict is kept with the test results of the member (`urltest.UDPResult`).
 
 ### Modes loss and balance
 
