@@ -1,7 +1,7 @@
-From a3b913a1e4cc71da0c6de2cab0da858a5f6b5a1a Mon Sep 17 00:00:00 2001
+From aa65344a206faf159bee5eca93140f52530b2599 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 56/75] box: StartWithoutClose leaves a box whose start failed
+Subject: [PATCH 56/77] box: StartWithoutClose leaves a box whose start failed
  to its caller
 
 StartWithoutClose leaves a box whose start failed to its caller.

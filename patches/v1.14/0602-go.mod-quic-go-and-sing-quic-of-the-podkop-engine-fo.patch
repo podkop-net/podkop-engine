@@ -1,7 +1,7 @@
-From 114c998d9bcc0a3ce5c77f17c65fef76d8dc3a80 Mon Sep 17 00:00:00 2001
+From ccc95293286a92398e47af24d081b353804e8e2b Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:12 +0300
-Subject: [PATCH 67/75] go.mod: quic-go and sing-quic of the podkop-engine
+Subject: [PATCH 67/77] go.mod: quic-go and sing-quic of the podkop-engine
  forks, the statistics of a QUIC connection
 
 The loss of a member over QUIC is counted by the packets of its QUIC connection.

@@ -1,7 +1,7 @@
-From 2edc1471b856c7884edd85d082b6c0b6f7cef58e Mon Sep 17 00:00:00 2001
+From 2acaf8ecd042f6ef58ae75c10d6f90847570e5a2 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:30:18 +0300
-Subject: [PATCH 73/75] dns: a failed exchange is answered SERVFAIL, a server
+Subject: [PATCH 73/77] dns: a failed exchange is answered SERVFAIL, a server
  that stopped answering is not waited for
 
 sing-box sends nothing back for a query whose exchange failed. The asker waits

@@ -1,7 +1,7 @@
-From c047ad91988af674db7c108fc5c7704d0ea95b9b Mon Sep 17 00:00:00 2001
+From c6cc67687c70b99f84438ef0dda61243332da750 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 14:38:32 +0300
-Subject: [PATCH 59/75] http client: outbounds, the ways a downloader takes in
+Subject: [PATCH 59/77] http client: outbounds, the ways a downloader takes in
  the order of what it knows of them
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -33,11 +33,12 @@ Pdk-Layer: 04
  docs/configuration/shared/http-client.md      |  26 +
  option/http.go                                |   6 +
  route/rule/export_test.go                     |  35 +-
- route/rule/rule_set_remote.go                 | 102 ++-
+ route/rule/rule_set_remote.go                 |  12 +-
  route/rule/rule_set_remote_downloader_test.go | 171 +++++
  route/rule/rule_set_remote_fallback.go        |  39 ++
  route/rule/rule_set_remote_fallback_test.go   |  35 +
- 11 files changed, 1442 insertions(+), 23 deletions(-)
+ route/rule/rule_set_remote_fetch.go           |  90 ++-
+ 12 files changed, 1442 insertions(+), 23 deletions(-)
  create mode 100644 common/httpclient/downloader.go
  create mode 100644 common/httpclient/downloader_test.go
  create mode 100644 route/rule/rule_set_remote_downloader_test.go
@@ -1277,10 +1278,10 @@ index 5507de93c..4b2635d7f 100644
 +	return len(s.content.Load().rules)
 +}
 diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
-index ace5e8882..03cfd91b7 100644
+index d96e816f3..39047fbb3 100644
 --- a/route/rule/rule_set_remote.go
 +++ b/route/rule/rule_set_remote.go
-@@ -51,8 +51,10 @@ type RemoteRuleSet struct {
+@@ -40,8 +40,10 @@ type RemoteRuleSet struct {
  	updateInterval time.Duration
  	httpClient     *http.Client
  	// the clients a fetch that failed through httpClient is repeated through, in order
@@ -1292,7 +1293,7 @@ index ace5e8882..03cfd91b7 100644
  	content        atomic.Pointer[ruleSetContent]
  	lastUpdated    time.Time
  	lastEtag       string
-@@ -127,6 +129,14 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
+@@ -116,6 +118,14 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
  		startContext.Register(fallback.Transport)
  		s.fallbacks = append(s.fallbacks, ruleSetFallback{tag: fallback.Tag, client: &http.Client{Transport: fallback.Transport}})
  	}
@@ -1307,180 +1308,6 @@ index ace5e8882..03cfd91b7 100644
  	s.loadCached()
  	var loadedFromInitialPath bool
  	if s.lastUpdated.IsZero() && s.initialPath != "" {
-@@ -418,12 +428,17 @@ var (
- type stallResetReader struct {
- 	reader io.Reader
- 	reset  func()
-+	// progress, when given, is told the size of every read that carries data
-+	progress func(int)
- }
- 
- func (r *stallResetReader) Read(p []byte) (int, error) {
- 	n, err := r.reader.Read(p)
- 	if n > 0 {
- 		r.reset()
-+		if r.progress != nil {
-+			r.progress(n)
-+		}
- 	}
- 	return n, err
- }
-@@ -499,8 +514,9 @@ func describeRuleSetBody(response *http.Response, size int64, sample []byte) str
- 	return description.String()
- }
- 
--// fetch downloads the list through the http client of the rule-set and, while that fails, through
--// each of its fallback clients in turn. Each way has the whole stall timeout of its own; the start
-+// fetch downloads the list through the downloader of the http client of the rule-set when it has
-+// outbounds (fetchWays); else through the client and, while that fails, through each of its
-+// fallback clients in turn. Each way has the whole stall timeout of its own; the start
- // deadline bounds them all. The error is that of every way.
- func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 	if isStart {
-@@ -508,10 +524,18 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 		ctx, stop = context.WithTimeout(ctx, ruleSetStartDeadline)
- 		defer stop()
- 	}
-+	if s.downloader != nil {
-+		return s.fetchWays(ctx, isStart)
-+	}
- 	err := s.fetchThrough(ctx, s.httpClient, isStart)
- 	if err == nil || len(s.fallbacks) == 0 {
- 		return err
- 	}
-+	var final *adapter.HTTPDownloadFinal
-+	if errors.As(err, &final) {
-+		// the file is not there: the fallback clients would be told the same
-+		return err
-+	}
- 	errs := []error{err}
- 	for _, fallback := range s.fallbacks {
- 		if s.ctx.Err() != nil || ctx.Err() != nil {
-@@ -528,8 +552,26 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 	return E.Errors(errs...)
- }
- 
--// fetchThrough downloads the list through client.
-+// fetchThrough downloads the list through client and takes it.
- func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, isStart bool) error {
-+	fetched, err := s.download(ctx, client, isStart, s.lastEtag, nil)
-+	if err != nil {
-+		return err
-+	}
-+	return s.apply(fetched)
-+}
-+
-+// ruleSetFetched is what a download of the list brought: the answer that it is not modified,
-+// or the body of a 200.
-+type ruleSetFetched struct {
-+	notModified bool
-+	response    *http.Response
-+	content     []byte
-+}
-+
-+// download downloads the list through client, bounded by the stall timeout, as new if it is not
-+// etag. progress, when given, is told the headers (0) and every part of the body.
-+func (s *RemoteRuleSet) download(ctx context.Context, client *http.Client, isStart bool, etag string, progress func(int)) (*ruleSetFetched, error) {
- 	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
- 	// a group that switches members closes the connections it does not know as routed
- 	// ones: a list half downloaded through it would wait for the next update_interval
-@@ -556,10 +598,10 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
- 	}
- 	request, err := http.NewRequest("GET", s.url, nil)
- 	if err != nil {
--		return err
-+		return nil, err
- 	}
--	if s.lastEtag != "" {
--		request.Header.Set("If-None-Match", s.lastEtag)
-+	if etag != "" {
-+		request.Header.Set("If-None-Match", etag)
- 	}
- 	if !isStart {
- 		defer client.CloseIdleConnections()
-@@ -571,18 +613,46 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
- 			// next batch of rule-sets into the same wait
- 			client.Transport.(adapter.HTTPTransport).Reset()
- 		}
--		return describe(err)
-+		return nil, describe(err)
- 	}
- 	defer response.Body.Close()
- 	stall.Reset(ruleSetStallTimeout)
-+	if progress != nil {
-+		progress(0)
-+	}
- 	switch response.StatusCode {
- 	case http.StatusOK:
- 	case http.StatusNotModified:
-+		return &ruleSetFetched{notModified: true, response: response}, nil
-+	case http.StatusNotFound, http.StatusGone:
-+		err = E.New("unexpected status: ", response.Status)
-+		if request.URL.Scheme == "https" {
-+			// the server itself says that the file is not there (over plain HTTP anything on
-+			// the way could have said it): no other way of the download brings another answer
-+			return nil, &adapter.HTTPDownloadFinal{Err: err}
-+		}
-+		return nil, err
-+	default:
-+		return nil, E.New("unexpected status: ", response.Status)
-+	}
-+	body := &stallResetReader{reader: response.Body, reset: func() { stall.Reset(ruleSetStallTimeout) }, progress: progress}
-+	content, err := s.readRuleSetBody(response, body)
-+	// the transfer is over: parsing a large list must not look like a stalled download
-+	stall.Stop()
-+	if err != nil {
-+		return nil, describe(err)
-+	}
-+	return &ruleSetFetched{response: response, content: content}, nil
-+}
-+
-+// apply takes what a download brought.
-+func (s *RemoteRuleSet) apply(fetched *ruleSetFetched) error {
-+	if fetched.notModified {
- 		s.lastUpdated = time.Now()
- 		if checks, kept := s.cacheFile.(adapter.RuleSetCheckCache); kept {
- 			// the time alone: a save of the set writes the whole list again, at every
- 			// update_interval, to a cache file that may be on flash
--			err = checks.StoreRuleSetChecked(s.tag, s.lastUpdated)
-+			err := checks.StoreRuleSetChecked(s.tag, s.lastUpdated)
- 			if err != nil {
- 				s.logger.Error("save rule-set updated time: ", err)
- 				return nil
-@@ -592,7 +662,7 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
- 			if savedRuleSet != nil {
- 				savedRuleSet.LastUpdated = s.lastUpdated
- 				savedRuleSet.URLHash = s.urlHash[:]
--				err = s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
-+				err := s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
- 				if err != nil {
- 					s.logger.Error("save rule-set updated time: ", err)
- 					return nil
-@@ -601,22 +671,14 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
- 		}
- 		s.logger.Info("update rule-set ", s.tag, ": not modified")
- 		return nil
--	default:
--		return E.New("unexpected status: ", response.Status)
--	}
--	body := &stallResetReader{reader: response.Body, reset: func() { stall.Reset(ruleSetStallTimeout) }}
--	content, err := s.readRuleSetBody(response, body)
--	// the transfer is over: parsing a large list must not look like a stalled download
--	stall.Stop()
--	if err != nil {
--		return describe(err)
- 	}
-+	response, content := fetched.response, fetched.content
- 	// a rule-set closed while its list came in does not parse it: the parse of a big list
- 	// is the most an update costs, and a box that replaces this one fetches its own
- 	if s.ctx.Err() != nil {
- 		return s.ctx.Err()
- 	}
--	err = s.commitBytes(content)
-+	err := s.commitBytes(content)
- 	if err != nil {
- 		return E.Cause(err, "read rule-set (", describeRuleSetBody(response, int64(len(content)), content), ")")
- 	}
 diff --git a/route/rule/rule_set_remote_downloader_test.go b/route/rule/rule_set_remote_downloader_test.go
 new file mode 100644
 index 000000000..d53a9432a
@@ -1756,6 +1583,184 @@ index 345db9da0..55dad4177 100644
 +		})
 +	}
 +}
+diff --git a/route/rule/rule_set_remote_fetch.go b/route/rule/rule_set_remote_fetch.go
+index 460b19330..5d8a1aa1a 100644
+--- a/route/rule/rule_set_remote_fetch.go
++++ b/route/rule/rule_set_remote_fetch.go
+@@ -97,12 +97,17 @@ var (
+ type stallResetReader struct {
+ 	reader io.Reader
+ 	reset  func()
++	// progress, when given, is told the size of every read that carries data
++	progress func(int)
+ }
+ 
+ func (r *stallResetReader) Read(p []byte) (int, error) {
+ 	n, err := r.reader.Read(p)
+ 	if n > 0 {
+ 		r.reset()
++		if r.progress != nil {
++			r.progress(n)
++		}
+ 	}
+ 	return n, err
+ }
+@@ -178,8 +183,9 @@ func describeRuleSetBody(response *http.Response, size int64, sample []byte) str
+ 	return description.String()
+ }
+ 
+-// fetch downloads the list through the http client of the rule-set and, while that fails, through
+-// each of its fallback clients in turn. Each way has the whole stall timeout of its own; the start
++// fetch downloads the list through the downloader of the http client of the rule-set when it has
++// outbounds (fetchWays); else through the client and, while that fails, through each of its
++// fallback clients in turn. Each way has the whole stall timeout of its own; the start
+ // deadline bounds them all. The error is that of every way.
+ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+ 	if isStart {
+@@ -187,10 +193,18 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+ 		ctx, stop = context.WithTimeout(ctx, ruleSetStartDeadline)
+ 		defer stop()
+ 	}
++	if s.downloader != nil {
++		return s.fetchWays(ctx, isStart)
++	}
+ 	err := s.fetchThrough(ctx, s.httpClient, isStart)
+ 	if err == nil || len(s.fallbacks) == 0 {
+ 		return err
+ 	}
++	var final *adapter.HTTPDownloadFinal
++	if errors.As(err, &final) {
++		// the file is not there: the fallback clients would be told the same
++		return err
++	}
+ 	errs := []error{err}
+ 	for _, fallback := range s.fallbacks {
+ 		if s.ctx.Err() != nil || ctx.Err() != nil {
+@@ -207,8 +221,26 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+ 	return E.Errors(errs...)
+ }
+ 
+-// fetchThrough downloads the list through client.
++// fetchThrough downloads the list through client and takes it.
+ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, isStart bool) error {
++	fetched, err := s.download(ctx, client, isStart, s.lastEtag, nil)
++	if err != nil {
++		return err
++	}
++	return s.apply(fetched)
++}
++
++// ruleSetFetched is what a download of the list brought: the answer that it is not modified,
++// or the body of a 200.
++type ruleSetFetched struct {
++	notModified bool
++	response    *http.Response
++	content     []byte
++}
++
++// download downloads the list through client, bounded by the stall timeout, as new if it is not
++// etag. progress, when given, is told the headers (0) and every part of the body.
++func (s *RemoteRuleSet) download(ctx context.Context, client *http.Client, isStart bool, etag string, progress func(int)) (*ruleSetFetched, error) {
+ 	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
+ 	// a group that switches members closes the connections it does not know as routed
+ 	// ones: a list half downloaded through it would wait for the next update_interval
+@@ -235,10 +267,10 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+ 	}
+ 	request, err := http.NewRequest("GET", s.url, nil)
+ 	if err != nil {
+-		return err
++		return nil, err
+ 	}
+-	if s.lastEtag != "" {
+-		request.Header.Set("If-None-Match", s.lastEtag)
++	if etag != "" {
++		request.Header.Set("If-None-Match", etag)
+ 	}
+ 	if !isStart {
+ 		defer client.CloseIdleConnections()
+@@ -250,18 +282,46 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+ 			// next batch of rule-sets into the same wait
+ 			client.Transport.(adapter.HTTPTransport).Reset()
+ 		}
+-		return describe(err)
++		return nil, describe(err)
+ 	}
+ 	defer response.Body.Close()
+ 	stall.Reset(ruleSetStallTimeout)
++	if progress != nil {
++		progress(0)
++	}
+ 	switch response.StatusCode {
+ 	case http.StatusOK:
+ 	case http.StatusNotModified:
++		return &ruleSetFetched{notModified: true, response: response}, nil
++	case http.StatusNotFound, http.StatusGone:
++		err = E.New("unexpected status: ", response.Status)
++		if request.URL.Scheme == "https" {
++			// the server itself says that the file is not there (over plain HTTP anything on
++			// the way could have said it): no other way of the download brings another answer
++			return nil, &adapter.HTTPDownloadFinal{Err: err}
++		}
++		return nil, err
++	default:
++		return nil, E.New("unexpected status: ", response.Status)
++	}
++	body := &stallResetReader{reader: response.Body, reset: func() { stall.Reset(ruleSetStallTimeout) }, progress: progress}
++	content, err := s.readRuleSetBody(response, body)
++	// the transfer is over: parsing a large list must not look like a stalled download
++	stall.Stop()
++	if err != nil {
++		return nil, describe(err)
++	}
++	return &ruleSetFetched{response: response, content: content}, nil
++}
++
++// apply takes what a download brought.
++func (s *RemoteRuleSet) apply(fetched *ruleSetFetched) error {
++	if fetched.notModified {
+ 		s.lastUpdated = time.Now()
+ 		if checks, kept := s.cacheFile.(adapter.RuleSetCheckCache); kept {
+ 			// the time alone: a save of the set writes the whole list again, at every
+ 			// update_interval, to a cache file that may be on flash
+-			err = checks.StoreRuleSetChecked(s.tag, s.lastUpdated)
++			err := checks.StoreRuleSetChecked(s.tag, s.lastUpdated)
+ 			if err != nil {
+ 				s.logger.Error("save rule-set updated time: ", err)
+ 				return nil
+@@ -271,7 +331,7 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+ 			if savedRuleSet != nil {
+ 				savedRuleSet.LastUpdated = s.lastUpdated
+ 				savedRuleSet.URLHash = s.urlHash[:]
+-				err = s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
++				err := s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
+ 				if err != nil {
+ 					s.logger.Error("save rule-set updated time: ", err)
+ 					return nil
+@@ -280,22 +340,14 @@ func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, i
+ 		}
+ 		s.logger.Info("update rule-set ", s.tag, ": not modified")
+ 		return nil
+-	default:
+-		return E.New("unexpected status: ", response.Status)
+-	}
+-	body := &stallResetReader{reader: response.Body, reset: func() { stall.Reset(ruleSetStallTimeout) }}
+-	content, err := s.readRuleSetBody(response, body)
+-	// the transfer is over: parsing a large list must not look like a stalled download
+-	stall.Stop()
+-	if err != nil {
+-		return describe(err)
+ 	}
++	response, content := fetched.response, fetched.content
+ 	// a rule-set closed while its list came in does not parse it: the parse of a big list
+ 	// is the most an update costs, and a box that replaces this one fetches its own
+ 	if s.ctx.Err() != nil {
+ 		return s.ctx.Err()
+ 	}
+-	err = s.commitBytes(content)
++	err := s.commitBytes(content)
+ 	if err != nil {
+ 		return E.Cause(err, "read rule-set (", describeRuleSetBody(response, int64(len(content)), content), ")")
+ 	}
 -- 
 2.53.0
 

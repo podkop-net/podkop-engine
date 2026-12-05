@@ -1,7 +1,7 @@
-From c6b20af22d45cf75a4c4c64a6bc73f75570e14ed Mon Sep 17 00:00:00 2001
+From 3bd501063fb26e78b8ad254196839ede4c716eb5 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 40/75] dns: the provider's DNS as the fallback of a server
+Subject: [PATCH 40/77] dns: the provider's DNS as the fallback of a server
  reached through the WAN
 
 When a server reached through the WAN fails, the query goes to the DNS of the provider, taken from
@@ -21,20 +21,28 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   60bb116f8 dns: every message of the provider DNS fallback is a warning
   69ccd4a80 dns: the fallback asks the provider of every uplink through it; a list for each box
 
+Since r31 a query whose caller gives it no more than the turn of the server
+(3.5 s) is split: half for the server, the rest for the provider, and the
+failure of the server is counted. The deadline of the caller used to end the
+server's turn, the provider was not asked and nothing was counted. Such callers
+are the lookups of the names of DNS servers: a DoH or DoT server given by name
+resolves it inside its own turn, and behind an uplink that drops port 53 to the
+bootstrap server it never got its address.
+
 Pdk-Feature: dns-provider
 Pdk-Zone: core
 Pdk-Layer: 04
 ---
  dns/client.go                        |   8 +-
- dns/client_fallback.go               | 515 ++++++++++++++++++
- dns/client_fallback_exchange_test.go | 767 +++++++++++++++++++++++++++
- dns/client_fallback_provider.go      | 552 +++++++++++++++++++
+ dns/client_fallback.go               | 535 +++++++++++++++++
+ dns/client_fallback_exchange_test.go | 823 +++++++++++++++++++++++++++
+ dns/client_fallback_provider.go      | 552 ++++++++++++++++++
  dns/client_fallback_reload_test.go   |  56 ++
  dns/client_fallback_test.go          | 319 +++++++++++
  dns/router.go                        |  20 +-
  dns/transport_adapter.go             |   6 +
  protocol/direct/outbound.go          |   7 +
- 9 files changed, 2244 insertions(+), 6 deletions(-)
+ 9 files changed, 2320 insertions(+), 6 deletions(-)
  create mode 100644 dns/client_fallback.go
  create mode 100644 dns/client_fallback_exchange_test.go
  create mode 100644 dns/client_fallback_provider.go
@@ -79,10 +87,10 @@ index f21003475..e94bdae03 100644
  
 diff --git a/dns/client_fallback.go b/dns/client_fallback.go
 new file mode 100644
-index 000000000..881439ae2
+index 000000000..93c06b9a6
 --- /dev/null
 +++ b/dns/client_fallback.go
-@@ -0,0 +1,515 @@
+@@ -0,0 +1,535 @@
 +package dns
 +
 +import (
@@ -249,7 +257,7 @@ index 000000000..881439ae2
 +	startAt := time.Now()
 +	primaryCtx, cancel := ctx, context.CancelFunc(func() {})
 +	if usable {
-+		primaryCtx, cancel = context.WithTimeout(ctx, fallbackPrimaryTimeout)
++		primaryCtx, cancel = context.WithTimeout(ctx, primaryTimeoutWithin(ctx))
 +	}
 +	response, err := transport.Exchange(primaryCtx, message)
 +	cancel()
@@ -279,6 +287,26 @@ index 000000000..881439ae2
 +		state.failure(ctx, logger, tag, startAt, err)
 +	}
 +	return alternative, nil
++}
++
++// primaryTimeoutWithin is how long the server has before the provider is asked. A query
++// whose caller gives it no more than fallbackPrimaryTimeout would spend all of it on the
++// server: the deadline of the caller ended the server's turn, the provider was not asked,
++// and no failure was counted, so a server that drops queries was never set aside for such
++// callers. They are the lookups of the names of DNS servers (a DoH or DoT server given by
++// name resolves it through its domain_resolver inside its own turn, or inside an attempt
++// of its group): behind an uplink that drops port 53 to the bootstrap server such a server
++// never got its address, though the provider would have given it. Such a query is split in
++// two: half of what the caller gives for the server, the rest for the provider.
++func primaryTimeoutWithin(ctx context.Context) time.Duration {
++	deadline, hasDeadline := ctx.Deadline()
++	if !hasDeadline {
++		return fallbackPrimaryTimeout
++	}
++	if remaining := time.Until(deadline); remaining <= fallbackPrimaryTimeout {
++		return max(remaining/2, 0)
++	}
++	return fallbackPrimaryTimeout
 +}
 +
 +func probeServer(ctx context.Context, logger logger.ContextLogger, transport adapter.DNSTransport, state *fallbackServer, message *mDNS.Msg) {
@@ -600,10 +628,10 @@ index 000000000..881439ae2
 +}
 diff --git a/dns/client_fallback_exchange_test.go b/dns/client_fallback_exchange_test.go
 new file mode 100644
-index 000000000..bf596fe9a
+index 000000000..5fd3e98d3
 --- /dev/null
 +++ b/dns/client_fallback_exchange_test.go
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,823 @@
 +package dns
 +
 +import (
@@ -1010,6 +1038,62 @@ index 000000000..bf596fe9a
 +	}
 +	if got := state.testState(); got.failures != 1 || got.down {
 +		t.Errorf("state %+v, want one failure", got)
++	}
++}
++
++// A query whose caller gives it no more than the time of the server's turn (the lookup of
++// the name of a DoH server inside that server's own turn) is split: the server has half,
++// the provider the rest, and the failure of the server is counted. The caller's deadline
++// used to end the server's turn: the provider was never asked, and nothing was counted.
++func TestFallbackWithinAShortDeadline(t *testing.T) {
++	t.Parallel()
++	transport, state, _ := newFallbackTest(testResolver(t, mDNS.RcodeSuccess))
++	transport.serve(func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++		<-ctx.Done()
++		return nil, ctx.Err()
++	})
++	const given = time.Second
++	for attempt := 1; attempt <= fallbackDownAfter; attempt++ {
++		ctx, cancel := context.WithTimeout(context.Background(), given)
++		startAt := time.Now()
++		got, err := fallbackTestAnswer(exchangeWithFallback(ctx, context.Background(), nil, transport, state, freshTestQuery()))
++		elapsed := time.Since(startAt)
++		cancel()
++		if got != "provider" || err != nil {
++			t.Fatalf("attempt %d: answered by %q (%v), want the provider", attempt, got, err)
++		}
++		if elapsed < given/2-50*time.Millisecond || elapsed >= given {
++			t.Errorf("attempt %d: answered after %v, want about half of %v", attempt, elapsed, given)
++		}
++		if got := state.testState(); got.failures != attempt && !got.down {
++			t.Errorf("attempt %d: state %+v, want the failure counted", attempt, got)
++		}
++	}
++	if got := state.testState(); !got.down {
++		t.Errorf("state %+v, want the server set aside after %d failures", got, fallbackDownAfter)
++	}
++	// set aside: the provider answers at once
++	ctx, cancel := context.WithTimeout(context.Background(), given)
++	defer cancel()
++	startAt := time.Now()
++	got, err := fallbackTestAnswer(exchangeWithFallback(ctx, context.Background(), nil, transport, state, freshTestQuery()))
++	if got != "provider" || err != nil || time.Since(startAt) > given/4 {
++		t.Errorf("answered by %q (%v) after %v, want the provider at once", got, err, time.Since(startAt))
++	}
++
++	// a caller that gives more than the server's turn is not split
++	ctx, cancel = context.WithTimeout(context.Background(), fallbackPrimaryTimeout+time.Second)
++	defer cancel()
++	if got := primaryTimeoutWithin(ctx); got != fallbackPrimaryTimeout {
++		t.Errorf("the turn of the server within a long deadline: %v", got)
++	}
++	if got := primaryTimeoutWithin(context.Background()); got != fallbackPrimaryTimeout {
++		t.Errorf("the turn of the server without a deadline: %v", got)
++	}
++	ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	if got := primaryTimeoutWithin(ctx); got < 900*time.Millisecond || got > time.Second {
++		t.Errorf("the turn of the server within 2 s: %v", got)
 +	}
 +}
 +

@@ -1,0 +1,1452 @@
+From 2ab1747edfe85035f418ca37090508a6d823dcae Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 5 Dec 2026 00:57:07 +0300
+Subject: [PATCH 77/77] urltest: a verdict of the UDP of each member, and a
+ choice for UDP that passes over a member whose UDP does not get through
+
+The members of a group are tested over TCP, and the choice for UDP was the
+choice for TCP. A member whose TCP works and whose UDP does not get through (a
+Shadowsocks server behind a firewall that passes TCP only, a proxy with its UDP
+relay off, UDP to the server filtered on the way) went on carrying the UDP of
+the group: QUIC, calls, games. On an OpenWrt VM every packet of ten rounds was
+lost through such a member while the group stayed on it, with a working member
+beside it and no line in the log (lab/runs/2026-12-03-vm-confirm, F63). A
+packet connection through such a member is opened without an error, as nothing
+is sent when it is opened; the test of a failed packet listen was a URL test
+over TCP, which the member passes.
+
+With udp_test (DNS servers, host:port) the group keeps a verdict of the UDP of
+each member, made as the one of TCP is: what the traffic shows is a suspicion,
+a test decides.
+- The group wraps the packet connections it dials. A flow that has written and
+  has had no packet back for one retransmission timeout of the member (the one
+  its TCP connections give) is silent; three packets written by silent flows
+  after the last packet that came back through the member are a suspicion,
+  whatever their destinations: a game or a call is one socket to one server.
+- The test (urltest.UDPTest) asks the servers a DNS question over UDP through
+  the member, again every retransmission timeout, for the time limit of a URL
+  test; any answer passes. After a test that passed the next waits two
+  retransmission timeouts, then twice as long each time up to an interval:
+  traffic that is never answered (the peers of BitTorrent) comes to cost one
+  question an interval.
+- A member that failed is passed over by the choice for UDP, and by the UDP of
+  a balance, as a member the download test froze is. Its TCP is untouched. When
+  that leaves no outbound, UDP goes by the choice for TCP as before: a fallback
+  is for a group none of whose outbounds answers.
+- It is tested again after a round, then 1, 3 and 7 rounds later each time it
+  fails, while the group carries UDP.
+- The verdict is kept in the history of the process (urltest.UDPResult,
+  HistoryStorage.LoadUDPResult), for a program that embeds sing-box, and goes
+  when the member fails a URL test.
+
+Without the option nothing changes.
+
+Pdk-Feature: urltest-udp
+Pdk-Zone: groups
+Pdk-Layer: 09
+---
+ common/urltest/history_detail.go              |  36 +-
+ common/urltest/udp.go                         | 104 +++++
+ common/urltest/udp_test.go                    | 216 ++++++++++
+ option/group.go                               |   4 +
+ protocol/group/urltestgroup/swap.go           |  63 ++-
+ protocol/group/urltestgroup/urltest.go        |  21 +-
+ .../group/urltestgroup/urltest_balance.go     |  14 +-
+ .../group/urltestgroup/urltest_download.go    |  10 +-
+ protocol/group/urltestgroup/urltest_member.go |   4 +
+ protocol/group/urltestgroup/urltest_udp.go    | 374 ++++++++++++++++++
+ .../group/urltestgroup/urltest_udp_test.go    | 325 +++++++++++++++
+ 11 files changed, 1160 insertions(+), 11 deletions(-)
+ create mode 100644 common/urltest/udp.go
+ create mode 100644 common/urltest/udp_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_udp.go
+ create mode 100644 protocol/group/urltestgroup/urltest_udp_test.go
+
+diff --git a/common/urltest/history_detail.go b/common/urltest/history_detail.go
+index dcc8ee91f..74de8f07c 100644
+--- a/common/urltest/history_detail.go
++++ b/common/urltest/history_detail.go
+@@ -11,10 +11,11 @@ import (
+ // measured (its delay is their median, over keeps[tag] rounds); whether its last URL test with a
+ // URL answered, per URL (a server may not reach one operator for good, as its hoster blocks it,
+ // and a URL that answered through it last time is the one to try once more after the URL of a
+-// round did not); its loss probes.
++// round did not); its loss probes; what its last UDP test found.
+ type historyDetail struct {
+ 	failures  map[string]time.Time
+ 	downloads map[string]DownloadResult
++	udp       map[string]UDPResult
+ 	samples   map[string][]Sample
+ 	keeps     map[string]int
+ 	links     map[string]map[string]bool
+@@ -25,6 +26,7 @@ func newHistoryDetail() historyDetail {
+ 	return historyDetail{
+ 		failures:  make(map[string]time.Time),
+ 		downloads: make(map[string]DownloadResult),
++		udp:       make(map[string]UDPResult),
+ 		samples:   make(map[string][]Sample),
+ 		keeps:     make(map[string]int),
+ 		links:     make(map[string]map[string]bool),
+@@ -37,6 +39,7 @@ func newHistoryDetail() historyDetail {
+ func (d *historyDetail) forget(tag string) {
+ 	delete(d.failures, tag)
+ 	delete(d.downloads, tag)
++	delete(d.udp, tag)
+ 	delete(d.samples, tag)
+ 	delete(d.keeps, tag)
+ 	delete(d.links, tag)
+@@ -112,9 +115,11 @@ func (s *HistoryStorage) URLTestLinkAnswered(tag string, link string) (answered
+ func (s *HistoryStorage) StoreURLTestFailure(tag string, at time.Time) {
+ 	s.access.Lock()
+ 	delete(s.delayHistory, tag)
+-	// what it measured before it went down says nothing of it when it comes back
++	// what it measured before it went down says nothing of it when it comes back, nor does
++	// what was found of its UDP
+ 	delete(s.detail.samples, tag)
+ 	delete(s.detail.keeps, tag)
++	delete(s.detail.udp, tag)
+ 	s.detail.failures[tag] = at
+ 	s.notifyUpdated()
+ 	s.access.Unlock()
+@@ -194,6 +199,33 @@ func (s *HistoryStorage) LoadURLTestFailure(tag string) (at time.Time, loaded bo
+ 	return
+ }
+ 
++// UDPResult is what the last UDP test of a tag found (podkop-engine): whether packets sent
++// through it came back.
++type UDPResult struct {
++	At     time.Time
++	Passed bool
++}
++
++// StoreUDPResult keeps what a UDP test of a tag found (podkop-engine).
++func (s *HistoryStorage) StoreUDPResult(tag string, result UDPResult) {
++	s.access.Lock()
++	s.detail.udp[tag] = result
++	s.notifyUpdated()
++	s.access.Unlock()
++}
++
++// LoadUDPResult returns what the last UDP test of a tag found, when one was made since its
++// URL test last failed (podkop-engine).
++func (s *HistoryStorage) LoadUDPResult(tag string) (result UDPResult, loaded bool) {
++	if s == nil {
++		return
++	}
++	s.access.RLock()
++	defer s.access.RUnlock()
++	result, loaded = s.detail.udp[tag]
++	return
++}
++
+ // StoreDownloadResult keeps what a download test of a tag found (podkop-engine).
+ func (s *HistoryStorage) StoreDownloadResult(tag string, result DownloadResult) {
+ 	s.access.Lock()
+diff --git a/common/urltest/udp.go b/common/urltest/udp.go
+new file mode 100644
+index 000000000..a60e30ea1
+--- /dev/null
++++ b/common/urltest/udp.go
+@@ -0,0 +1,104 @@
++package urltest
++
++import (
++	"context"
++	"errors"
++	"math/rand/v2"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	E "github.com/sagernet/sing/common/exceptions"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	mDNS "github.com/miekg/dns"
++)
++
++// The UDP test (podkop-engine).
++//
++// The URL test runs over TCP: a member whose UDP does not get through (a Shadowsocks
++// server behind a firewall that passes TCP only, a proxy with its UDP relay off, UDP to the
++// server filtered on the way) passes it, and a packet connection through such a member is
++// opened without an error, as nothing is sent when it is opened. UDPTest sends a DNS
++// question over UDP through the member to public DNS servers, which every proxy that
++// relays UDP reaches, and any DNS answer to it passes: what is tested is the way there
++// and back, not the answer.
++
++// ErrUDPNoAnswer is the failure of a UDP test whose questions went out and got no answer.
++var ErrUDPNoAnswer = errors.New("no answer over UDP")
++
++// UDPTest asks every one of servers a DNS question over UDP through detour, again each
++// time every has passed, until one answers or ctx ends. It returns nil for an answer,
++// ErrUDPNoAnswer (with how many questions went out) when none came, and the error of the
++// packet connection when it could not be opened or written to.
++func UDPTest(ctx context.Context, detour N.Dialer, servers []M.Socksaddr, every time.Duration) error {
++	if len(servers) == 0 {
++		return E.New("no server to ask")
++	}
++	ctx = ContextWithTest(ctx)
++	conn, err := detour.ListenPacket(ctx, servers[0])
++	if err != nil {
++		return err
++	}
++	defer conn.Close()
++	packetConn := bufio.NewPacketConn(conn)
++	question := new(mDNS.Msg)
++	question.SetQuestion(".", mDNS.TypeNS)
++	question.Id = uint16(rand.Uint32())
++	packed, err := question.Pack()
++	if err != nil {
++		return err
++	}
++	answered := make(chan struct{})
++	go func() {
++		// ended by the close of the connection
++		for {
++			buffer := buf.NewPacket()
++			_, readErr := packetConn.ReadPacket(buffer)
++			if readErr != nil {
++				buffer.Release()
++				return
++			}
++			var answer mDNS.Msg
++			isAnswer := answer.Unpack(buffer.Bytes()) == nil && answer.Response && answer.Id == question.Id
++			buffer.Release()
++			if isAnswer {
++				close(answered)
++				return
++			}
++		}
++	}()
++	timer := time.NewTimer(every)
++	defer timer.Stop()
++	// a protocol writes its header in front of the packet and what it seals it with behind
++	// it, in the buffer it is given: the room for both is the caller's to leave
++	front, rear := N.CalculateFrontHeadroom(packetConn), N.CalculateRearHeadroom(packetConn)
++	asked := 0
++	for {
++		for _, server := range servers {
++			buffer := buf.NewSize(front + len(packed) + rear)
++			buffer.Resize(front, 0)
++			buffer.Write(packed)
++			err = packetConn.WritePacket(buffer, server)
++			if err != nil {
++				buffer.Release()
++				select {
++				case <-answered:
++					return nil
++				default:
++				}
++				return err
++			}
++			asked++
++		}
++		timer.Reset(every)
++		select {
++		case <-answered:
++			return nil
++		case <-ctx.Done():
++			return E.Extend(ErrUDPNoAnswer, asked, " questions")
++		case <-timer.C:
++		}
++	}
++}
+diff --git a/common/urltest/udp_test.go b/common/urltest/udp_test.go
+new file mode 100644
+index 000000000..6ea2ee039
+--- /dev/null
++++ b/common/urltest/udp_test.go
+@@ -0,0 +1,216 @@
++package urltest
++
++import (
++	"context"
++	"errors"
++	"net"
++	"os"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// udpTestDialer opens a UDP socket of this host for every packet connection.
++type udpTestDialer struct {
++	listenErr error
++}
++
++func (d udpTestDialer) DialContext(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return nil, os.ErrInvalid
++}
++
++func (d udpTestDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	if d.listenErr != nil {
++		return nil, d.listenErr
++	}
++	return net.ListenPacket("udp", "127.0.0.1:0")
++}
++
++// headroomDialer opens packet connections of a protocol that writes a header in front of
++// every packet and a tag behind it, in the buffer it is given, as Shadowsocks does: a
++// buffer without the room for them is a panic of the protocol.
++type headroomDialer struct {
++	udpTestDialer
++}
++
++const (
++	testFrontHeadroom = 23
++	testRearHeadroom  = 16
++)
++
++func (d headroomDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	conn, err := d.udpTestDialer.ListenPacket(ctx, destination)
++	if err != nil {
++		return nil, err
++	}
++	return &headroomConn{NetPacketConn: bufio.NewPacketConn(conn)}, nil
++}
++
++type headroomConn struct {
++	N.NetPacketConn
++}
++
++func (c *headroomConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
++	length := buffer.Len()
++	clear(buffer.ExtendHeader(testFrontHeadroom))
++	clear(buffer.Extend(testRearHeadroom))
++	// the far end of the test is a plain socket: what the protocol added comes off again
++	buffer.Advance(testFrontHeadroom)
++	buffer.Truncate(length)
++	return c.NetPacketConn.WritePacket(buffer, destination)
++}
++
++func (c *headroomConn) FrontHeadroom() int {
++	return testFrontHeadroom
++}
++
++func (c *headroomConn) RearHeadroom() int {
++	return testRearHeadroom
++}
++
++// udpTestServer answers DNS questions over UDP: from the question number from on (0:
++// never), with what answer makes of the question.
++func udpTestServer(t *testing.T, from int32, answer func(question *mDNS.Msg) []byte) (M.Socksaddr, *atomic.Int32) {
++	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { conn.Close() })
++	var questions atomic.Int32
++	go func() {
++		buffer := make([]byte, 1500)
++		for {
++			n, addr, err := conn.ReadFrom(buffer)
++			if err != nil {
++				return
++			}
++			var question mDNS.Msg
++			if question.Unpack(buffer[:n]) != nil {
++				continue
++			}
++			if count := questions.Add(1); from == 0 || count < from {
++				continue
++			}
++			conn.WriteTo(answer(&question), addr)
++		}
++	}()
++	return M.SocksaddrFromNet(conn.LocalAddr()), &questions
++}
++
++func dnsReply(question *mDNS.Msg) []byte {
++	reply := new(mDNS.Msg)
++	reply.SetReply(question)
++	packed, _ := reply.Pack()
++	return packed
++}
++
++func TestUDPTest(t *testing.T) {
++	t.Parallel()
++	every := 50 * time.Millisecond
++	limited := func(limit time.Duration) context.Context {
++		ctx, cancel := context.WithTimeout(context.Background(), limit)
++		t.Cleanup(cancel)
++		return ctx
++	}
++	t.Run("an answer passes", func(t *testing.T) {
++		t.Parallel()
++		server, questions := udpTestServer(t, 1, dnsReply)
++		require.NoError(t, UDPTest(limited(5*time.Second), udpTestDialer{}, []M.Socksaddr{server}, every))
++		require.Equal(t, int32(1), questions.Load())
++	})
++	t.Run("an answer with an error code passes: the way there and back is what is tested", func(t *testing.T) {
++		t.Parallel()
++		server, _ := udpTestServer(t, 1, func(question *mDNS.Msg) []byte {
++			reply := new(mDNS.Msg)
++			reply.SetRcode(question, mDNS.RcodeRefused)
++			packed, _ := reply.Pack()
++			return packed
++		})
++		require.NoError(t, UDPTest(limited(5*time.Second), udpTestDialer{}, []M.Socksaddr{server}, every))
++	})
++	t.Run("no answer: asked again until the time is over", func(t *testing.T) {
++		t.Parallel()
++		server, questions := udpTestServer(t, 0, dnsReply)
++		start := time.Now()
++		err := UDPTest(limited(300*time.Millisecond), udpTestDialer{}, []M.Socksaddr{server}, every)
++		require.ErrorIs(t, err, ErrUDPNoAnswer)
++		require.GreaterOrEqual(t, time.Since(start), 300*time.Millisecond)
++		require.GreaterOrEqual(t, questions.Load(), int32(3))
++		require.Contains(t, err.Error(), "questions")
++	})
++	t.Run("the third question is answered", func(t *testing.T) {
++		t.Parallel()
++		server, questions := udpTestServer(t, 3, dnsReply)
++		start := time.Now()
++		require.NoError(t, UDPTest(limited(5*time.Second), udpTestDialer{}, []M.Socksaddr{server}, every))
++		require.GreaterOrEqual(t, time.Since(start), 2*every)
++		require.Equal(t, int32(3), questions.Load())
++	})
++	t.Run("one of two servers answers", func(t *testing.T) {
++		t.Parallel()
++		silent, _ := udpTestServer(t, 0, dnsReply)
++		server, _ := udpTestServer(t, 1, dnsReply)
++		require.NoError(t, UDPTest(limited(5*time.Second), udpTestDialer{}, []M.Socksaddr{silent, server}, every))
++	})
++	t.Run("what is no answer to the question does not pass", func(t *testing.T) {
++		t.Parallel()
++		garbage, _ := udpTestServer(t, 1, func(*mDNS.Msg) []byte { return []byte("not a DNS message") })
++		other, _ := udpTestServer(t, 1, func(question *mDNS.Msg) []byte {
++			reply := new(mDNS.Msg)
++			reply.SetReply(question)
++			reply.Id++
++			packed, _ := reply.Pack()
++			return packed
++		})
++		echo, _ := udpTestServer(t, 1, func(question *mDNS.Msg) []byte {
++			packed, _ := question.Pack()
++			return packed
++		})
++		for _, server := range []M.Socksaddr{garbage, other, echo} {
++			require.ErrorIs(t, UDPTest(limited(150*time.Millisecond), udpTestDialer{}, []M.Socksaddr{server}, every), ErrUDPNoAnswer)
++		}
++	})
++	t.Run("through a protocol that writes its header into the packet's buffer", func(t *testing.T) {
++		t.Parallel()
++		// the buffer of a question had no room for it: the engine ended with a panic at the
++		// first UDP test through a Shadowsocks server (an OpenWrt VM, 2026-12-05)
++		server, questions := udpTestServer(t, 2, dnsReply)
++		require.NoError(t, UDPTest(limited(5*time.Second), headroomDialer{}, []M.Socksaddr{server}, every))
++		require.Equal(t, int32(2), questions.Load())
++	})
++	t.Run("a packet connection that cannot be opened", func(t *testing.T) {
++		t.Parallel()
++		refused := errors.New("udp is not relayed")
++		require.ErrorIs(t, UDPTest(limited(time.Second), udpTestDialer{listenErr: refused}, []M.Socksaddr{M.ParseSocksaddr("192.0.2.1:53")}, every), refused)
++		require.Error(t, UDPTest(limited(time.Second), udpTestDialer{}, nil, every))
++	})
++}
++
++func TestUDPResult(t *testing.T) {
++	t.Parallel()
++	history := NewHistoryStorage()
++	_, tested := history.LoadUDPResult("a")
++	require.False(t, tested)
++	at := time.Now()
++	history.StoreUDPResult("a", UDPResult{At: at, Passed: false})
++	result, tested := history.LoadUDPResult("a")
++	require.True(t, tested)
++	require.Equal(t, UDPResult{At: at, Passed: false}, result)
++	// a member that fails its URL test is down altogether: what was found of its UDP goes
++	history.StoreURLTestFailure("a", time.Now())
++	_, tested = history.LoadUDPResult("a")
++	require.False(t, tested)
++	history.StoreUDPResult("a", UDPResult{At: at, Passed: true})
++	history.DeleteURLTestHistory("a")
++	_, tested = history.LoadUDPResult("a")
++	require.False(t, tested)
++	var none *HistoryStorage
++	_, tested = none.LoadUDPResult("a")
++	require.False(t, tested)
++}
+diff --git a/option/group.go b/option/group.go
+index 20975de68..ea6c8e1ee 100644
+--- a/option/group.go
++++ b/option/group.go
+@@ -31,4 +31,8 @@ type URLTestOutboundOptions struct {
+ 	LossThreshold float64            `json:"loss_threshold,omitempty"`
+ 	BalanceSize   int                `json:"balance_size,omitempty"`
+ 	BalanceIdle   badoption.Duration `json:"balance_idle,omitempty"`
++	// UDPTest are DNS servers, host:port (podkop-engine): with them the group judges the UDP
++	// of each member by a DNS question over UDP through it, and the choice for UDP passes
++	// over a member whose UDP does not get through
++	UDPTest badoption.Listable[string] `json:"udp_test,omitempty"`
+ }
+diff --git a/protocol/group/urltestgroup/swap.go b/protocol/group/urltestgroup/swap.go
+index 0f81dc359..778464bb8 100644
+--- a/protocol/group/urltestgroup/swap.go
++++ b/protocol/group/urltestgroup/swap.go
+@@ -6,7 +6,9 @@ import (
+ 	"sync"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common/buf"
+ 	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ )
+ 
+@@ -198,36 +200,87 @@ func (c *useConn) Upstream() any {
+ 	return c.Conn
+ }
+ 
+-// usePacketConn is useConn of a packet connection, as interrupt.PacketConn.
++// usePacketConn is useConn of a packet connection, as interrupt.PacketConn. With a flow
++// (urltest_udp.go) it tells the first packet written and the first one read: the copy loop
++// reads and writes below it and reports through the counters, and a caller that reads and
++// writes the connection itself is seen by the methods.
+ type usePacketConn struct {
+ 	N.NetPacketConn
+ 	done func()
+ 	once sync.Once
++	flow *udpFlow
+ }
+ 
+-func (g *URLTestGroup) newUsePacketConn(member adapter.Outbound, conn net.PacketConn, isExternal bool, balanced func()) net.PacketConn {
++func (g *URLTestGroup) newUsePacketConn(member adapter.Outbound, conn net.PacketConn, isExternal bool, balanced func(), flow *udpFlow) net.PacketConn {
+ 	remove := g.interruptGroup.Add(conn, isExternal)
+ 	release := g.use(member)
+-	return &usePacketConn{NetPacketConn: bufio.NewPacketConn(conn), done: func() {
++	return &usePacketConn{NetPacketConn: bufio.NewPacketConn(conn), flow: flow, done: func() {
+ 		remove()
+ 		release()
+ 		if balanced != nil {
+ 			balanced()
+ 		}
++		if flow != nil {
++			flow.closed()
++		}
+ 	}}
+ }
+ 
++func (c *usePacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
++	destination, err := c.NetPacketConn.ReadPacket(buffer)
++	if err == nil && c.flow != nil {
++		c.flow.read()
++	}
++	return destination, err
++}
++
++func (c *usePacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
++	if c.flow != nil {
++		c.flow.wrote()
++	}
++	return c.NetPacketConn.WritePacket(buffer, destination)
++}
++
++func (c *usePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
++	n, addr, err := c.NetPacketConn.ReadFrom(p)
++	if err == nil && c.flow != nil {
++		c.flow.read()
++	}
++	return n, addr, err
++}
++
++func (c *usePacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
++	if c.flow != nil {
++		c.flow.wrote()
++	}
++	return c.NetPacketConn.WriteTo(p, addr)
++}
++
++func (c *usePacketConn) UnwrapPacketReader() (N.PacketReader, []N.CountFunc) {
++	if c.flow == nil {
++		return c.NetPacketConn, nil
++	}
++	return c.NetPacketConn, []N.CountFunc{func(int64) { c.flow.read() }}
++}
++
++func (c *usePacketConn) UnwrapPacketWriter() (N.PacketWriter, []N.CountFunc) {
++	if c.flow == nil {
++		return c.NetPacketConn, nil
++	}
++	return c.NetPacketConn, []N.CountFunc{func(int64) { c.flow.wrote() }}
++}
++
+ func (c *usePacketConn) Close() error {
+ 	c.once.Do(c.done)
+ 	return c.NetPacketConn.Close()
+ }
+ 
+ func (c *usePacketConn) ReaderReplaceable() bool {
+-	return true
++	return c.flow == nil
+ }
+ 
+ func (c *usePacketConn) WriterReplaceable() bool {
+-	return true
++	return c.flow == nil
+ }
+ 
+ func (c *usePacketConn) Upstream() any {
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index b66f5052a..503693ae8 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -57,6 +57,7 @@ type URLTest struct {
+ 	interruptExternalConnections bool
+ 	mode                         string
+ 	loss                         lossOptions
++	udpServers                   []M.Socksaddr
+ }
+ 
+ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.URLTestOutboundOptions) (adapter.Outbound, error) {
+@@ -118,6 +119,10 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	outbound.udpServers, err = parseUDPTest(options.UDPTest)
++	if err != nil {
++		return nil, err
++	}
+ 	if options.DownloadURL == nil && outbound.downloadLink != "" {
+ 		err = checkDownloadLink("SING_BOX_URLTEST_DOWNLOAD_URL", outbound.downloadLink)
+ 		if err != nil {
+@@ -152,6 +157,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 			return err
+ 		}
+ 		group.links = s.links
++		group.udpServers = s.udpServers
+ 		group.mode, group.loss = s.mode, s.loss
+ 		if s.mode == modeBalance {
+ 			group.balance.Store(newBalancer())
+@@ -338,7 +344,11 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
+ 	s.group.fallenBy(ctx, outbound)
+ 	conn, err := outbound.ListenPacket(ctx, destination)
+ 	if err == nil {
+-		return s.group.newUsePacketConn(outbound, conn, interrupt.IsExternalConnectionFromContext(ctx), release), nil
++		var flow *udpFlow
++		if !urltest.TestFromContext(ctx) {
++			flow = s.group.watchUDP(outbound, destination)
++		}
++		return s.group.newUsePacketConn(outbound, conn, interrupt.IsExternalConnectionFromContext(ctx), release, flow), nil
+ 	}
+ 	if release != nil {
+ 		release()
+@@ -417,6 +427,12 @@ type URLTestGroup struct {
+ 	// the tests of the outbounds while the choice is a fallback because none answers
+ 	// (urltest_fallen.go)
+ 	fallen fallenWatch
++	// the DNS servers of the UDP test (none: the UDP of the members is not judged), its time
++	// limit, and when a packet connection was last dialed through the group, since the
++	// epoch (urltest_udp.go)
++	udpServers []M.Socksaddr
++	udpTimeout time.Duration
++	udpUse     atomic.Int64
+ 	// cancel ends the rounds, the selection and the tests of the group at its close, and
+ 	// closed tells it was closed: set under access, so that Touch starts no ticker after
+ 	// (podkop-engine)
+@@ -474,6 +490,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+ 		epoch:                        time.Now(),
+ 		downloadLink:                 downloadLink,
+ 		downloadTimeout:              downloadTestTimeout,
++		udpTimeout:                   C.TCPTimeout,
+ 		uses:                         make(map[adapter.Outbound]int),
+ 		mode:                         modeFastest,
+ 	}
+@@ -706,6 +723,8 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+ 	g.lossRound()
+ 	// the open connections of the members in use that wait (urltest_stalled.go)
+ 	g.checkStalled("")
++	// the UDP of the members (urltest_udp.go)
++	g.roundUDP()
+ 	return result, err
+ }
+ 
+diff --git a/protocol/group/urltestgroup/urltest_balance.go b/protocol/group/urltestgroup/urltest_balance.go
+index 1e2bb46b9..1ea579bbb 100644
+--- a/protocol/group/urltestgroup/urltest_balance.go
++++ b/protocol/group/urltestgroup/urltest_balance.go
+@@ -77,14 +77,24 @@ func newBalancer() *balancer {
+ }
+ 
+ // balanceMembers chooses the members of the balance for the network, passing over those of
+-// skip.
++// skip, and for UDP those whose UDP does not get through (urltest_udp.go) while another
++// member's does.
+ func (g *URLTestGroup) balanceMembers(network string, view lossView, skip map[string]bool) []adapter.Outbound {
++	if network == N.NetworkUDP && len(g.udpServers) > 0 {
++		if members := g.balanceMembersOf(network, view, skip, true); len(members) > 0 {
++			return members
++		}
++	}
++	return g.balanceMembersOf(network, view, skip, false)
++}
++
++func (g *URLTestGroup) balanceMembersOf(network string, view lossView, skip map[string]bool, udpTested bool) []adapter.Outbound {
+ 	ranked, delays := g.rankedOutbounds(network, view)
+ 	var members []adapter.Outbound
+ 	best := -1
+ 	for i, member := range ranked {
+ 		tag := group.RealTag(member, network)
+-		if skip[tag] {
++		if skip[tag] || udpTested && g.udpDown(tag) {
+ 			continue
+ 		}
+ 		if loss, known := view[tag]; known && loss.excess > g.loss.threshold {
+diff --git a/protocol/group/urltestgroup/urltest_download.go b/protocol/group/urltestgroup/urltest_download.go
+index 3a3be515b..759b94800 100644
+--- a/protocol/group/urltestgroup/urltest_download.go
++++ b/protocol/group/urltestgroup/urltest_download.go
+@@ -270,8 +270,16 @@ func (g *URLTestGroup) selectionMayWait() bool {
+ 	return g.downloadLink != ""
+ }
+ 
+-// selectUDP chooses the UDP member as Select does, passing over the members frozen for TCP.
++// selectUDP chooses the UDP member as Select does, passing over the members frozen for TCP
++// and, with a UDP test, the outbounds whose UDP does not get through (urltest_udp.go). When
++// that leaves no outbound, UDP goes as it did without the test: a fallback is for a group
++// none of whose outbounds answers, not for one whose outbounds carry TCP.
+ func (g *URLTestGroup) selectUDP() (adapter.Outbound, bool) {
++	if len(g.udpServers) > 0 {
++		if candidate, exists := g.selectAmong(N.NetworkUDP, g.skipUDPDown(g.skipFrozen())); exists && !g.isFallback(candidate) {
++			return candidate, true
++		}
++	}
+ 	if candidate, exists := g.selectAmong(N.NetworkUDP, g.skipFrozen()); exists {
+ 		return candidate, true
+ 	}
+diff --git a/protocol/group/urltestgroup/urltest_member.go b/protocol/group/urltestgroup/urltest_member.go
+index 678832b06..52e7126e6 100644
+--- a/protocol/group/urltestgroup/urltest_member.go
++++ b/protocol/group/urltestgroup/urltest_member.go
+@@ -55,6 +55,10 @@ type memberState struct {
+ 	// the last one began
+ 	switchProbe  stamp
+ 	switchProbed stamp
++	// its UDP (urltest_udp.go): the flows through it and its UDP tests, with a lock of
++	// their own; the tests of a suspicion of its UDP, under confirmAccess
++	udp        udpWatch
++	udpConfirm memberConfirm
+ }
+ 
+ // state returns the record of the member with the real tag.
+diff --git a/protocol/group/urltestgroup/urltest_udp.go b/protocol/group/urltestgroup/urltest_udp.go
+new file mode 100644
+index 000000000..efab8f0bc
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_udp.go
+@@ -0,0 +1,374 @@
++package urltestgroup
++
++import (
++	"context"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	"github.com/sagernet/sing-box/protocol/group"
++	E "github.com/sagernet/sing/common/exceptions"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// UDP through a member (podkop-engine).
++//
++// The members are tested over TCP, and the choice for UDP was the choice for TCP: a member
++// whose TCP works and whose UDP does not get through (a Shadowsocks server behind a
++// firewall that passes TCP only, a proxy with its UDP relay off, UDP to the server filtered
++// on the way) went on carrying the UDP of the group, QUIC, calls and games, while another
++// member could (an OpenWrt VM: every packet of 10 rounds lost, the group stayed, no line in
++// the log; lab/runs/2026-12-03-vm-confirm, F63). A packet connection through such a member
++// is opened without an error: nothing is sent when it is opened.
++//
++// With the option udp_test (DNS servers, host:port) the group keeps a verdict of the UDP of
++// each member, made the way the one of TCP is: what the traffic shows is a suspicion, a
++// test decides.
++//
++//   - The group wraps the packet connections it dials. A flow that has written and has had
++//     no packet back for one retransmission timeout of the member (the one the first answers
++//     of its TCP connections give, urltest_response.go) is silent. udpHits packets written
++//     by silent flows after the last packet that came back through the member are a
++//     suspicion. They need not go to different destinations, nor come from different flows:
++//     a game or a call is one socket to one server, which sends again and again. Traffic
++//     that is never answered (one dead destination, the peers of BitTorrent) is a suspicion
++//     too, and the test clears it.
++//   - The test asks the servers of udp_test a DNS question over UDP through the member
++//     (urltest.UDPTest), again every retransmission timeout, for the time limit of a URL
++//     test. Any answer passes. After a test that passed the next one waits: two
++//     retransmission timeouts the first time (a suspicion takes one to form, so a shorter
++//     pause would hold back nothing), twice as long each time after, up to an interval, and
++//     from the start again after an interval without a suspicion. Traffic that is never
++//     answered so comes to cost one question an interval.
++//   - A member that failed the test is passed over by the choice for UDP, as one the
++//     download test froze is; its TCP is untouched. When every outbound is so, UDP follows
++//     the choice for TCP, as it did. The verdict is kept in the history of the process
++//     (urltest.UDPResult), for the Clash API and a program that embeds sing-box, and is
++//     forgotten when the member fails a URL test.
++//   - Such a member is tested again after a round, then after 1, 3 and udpRoundsMost rounds
++//     more each time it fails, while the group carries UDP: the traffic that showed the
++//     failure goes through another member by then.
++
++const (
++	// udpHits is how many packets the silent flows of a suspicion have written: as many as
++	// the connections of a suspicion of the stalled watch (stalledHits)
++	udpHits = stalledHits
++	// udpSilentMost bounds the ended flows a member is remembered by: a bound on memory
++	udpSilentMost = 64
++	// udpRoundsMost bounds the rounds between two tests of a member whose UDP stays down,
++	// as deadRoundsMost does for one that is down altogether: not a measured time
++	udpRoundsMost = 7
++)
++
++// What a UDP test of a member came to.
++const (
++	udpTestPassed = iota
++	udpTestFailed
++	// ended by the group or by the network, or the member is down altogether
++	udpTestUnsure
++)
++
++// udpWatch is what the record of a member keeps of its UDP.
++type udpWatch struct {
++	access sync.Mutex
++	// the flows through the member that have had no packet back yet
++	pending map[*udpFlow]struct{}
++	// those that ended without one
++	silent []udpSilent
++	// when a packet last came back through the member, or its UDP test last passed, and
++	// when its flows were last looked at, since the epoch of the group
++	answered time.Duration
++	checked  time.Duration
++	// its UDP tests that failed in a row, when it is to be tested again, and whether a
++	// test of it runs
++	stops   int
++	retest  time.Time
++	testing bool
++}
++
++// udpSilent is a flow that ended without a packet back: where it went, when it first
++// wrote, how long it waited after that, and how many packets it wrote.
++type udpSilent struct {
++	host   string
++	wrote  time.Duration
++	waited time.Duration
++	writes int32
++}
++
++// udpFlow is a packet connection the group dialed through a member, until its first
++// packet back.
++type udpFlow struct {
++	group   *URLTestGroup
++	watch   *udpWatch
++	host    string
++	wroteAt atomic.Int64 // the first packet written, since the epoch; 0: none
++	writes  atomic.Int32 // the packets written before the first one back
++	state   atomic.Uint32
++}
++
++// parseUDPTest reads the option udp_test.
++func parseUDPTest(servers []string) ([]M.Socksaddr, error) {
++	var parsed []M.Socksaddr
++	for _, server := range servers {
++		address := M.ParseSocksaddr(server)
++		if !address.IsValid() || address.Port == 0 {
++			return nil, E.New("udp_test: a DNS server as host:port expected: ", server)
++		}
++		parsed = append(parsed, address)
++	}
++	return parsed, nil
++}
++
++// watchUDP begins the watch of a packet connection dialed through the member to the
++// destination: nil when the group has no UDP test, or the member is not one whose answers
++// are watched.
++func (g *URLTestGroup) watchUDP(member adapter.Outbound, destination M.Socksaddr) *udpFlow {
++	if len(g.udpServers) == 0 || !watchResponses(member) {
++		return nil
++	}
++	tag := group.RealTag(member, N.NetworkUDP)
++	if !g.alive(tag) {
++		return nil
++	}
++	g.udpUse.Store(max(int64(g.now()), 1))
++	watch := &g.state(tag).udp
++	flow := &udpFlow{group: g, watch: watch, host: destination.AddrString()}
++	watch.access.Lock()
++	if watch.pending == nil {
++		watch.pending = make(map[*udpFlow]struct{})
++	}
++	watch.pending[flow] = struct{}{}
++	watch.access.Unlock()
++	// the flows before this one
++	g.checkUDP(tag, member)
++	return flow
++}
++
++func (f *udpFlow) wrote() {
++	if f.state.Load() != responseWaiting {
++		return
++	}
++	f.writes.Add(1)
++	if f.wroteAt.Load() == 0 {
++		f.wroteAt.CompareAndSwap(0, max(int64(f.group.now()), 1))
++	}
++}
++
++func (f *udpFlow) read() {
++	if f.state.Load() != responseWaiting || !f.state.CompareAndSwap(responseWaiting, responseAnswered) {
++		return
++	}
++	now := f.group.now()
++	f.watch.access.Lock()
++	delete(f.watch.pending, f)
++	f.watch.answered = max(f.watch.answered, now)
++	f.watch.access.Unlock()
++}
++
++func (f *udpFlow) closed() {
++	if f.state.Swap(responseClosed) != responseWaiting {
++		return
++	}
++	now := f.group.now()
++	f.watch.access.Lock()
++	delete(f.watch.pending, f)
++	if wrote := time.Duration(f.wroteAt.Load()); wrote != 0 && wrote > f.watch.answered && len(f.watch.silent) < udpSilentMost {
++		f.watch.silent = append(f.watch.silent, udpSilent{host: f.host, wrote: wrote, waited: now - wrote, writes: f.writes.Load()})
++	}
++	f.watch.access.Unlock()
++}
++
++// udpWait is how long a flow through the member waits for its first packet back before it
++// counts as silent, and how often a UDP test asks again: the retransmission timeout of the
++// member.
++func (g *URLTestGroup) udpWait(tag string) time.Duration {
++	responses := g.memberResponses(tag)
++	responses.access.Lock()
++	defer responses.access.Unlock()
++	return g.retransmissionTimeout(responses, tag)
++}
++
++// udpDown tells whether the last UDP test of the member failed.
++func (g *URLTestGroup) udpDown(tag string) bool {
++	result, tested := g.history.LoadUDPResult(tag)
++	return tested && !result.Passed
++}
++
++// udpInUse tells whether the group carries UDP: a packet connection was dialed through it
++// within idle_timeout.
++func (g *URLTestGroup) udpInUse() bool {
++	last := g.udpUse.Load()
++	return last != 0 && g.now()-time.Duration(last) <= g.idleTimeout
++}
++
++// checkUDP looks at the flows of a member, once in its retransmission timeout at most, and
++// has its UDP tested when they are a suspicion.
++func (g *URLTestGroup) checkUDP(tag string, member adapter.Outbound) {
++	if g.closed.Load() || g.networkPaused() {
++		return
++	}
++	wait := g.udpWait(tag)
++	now := g.now()
++	watch := &g.state(tag).udp
++	watch.access.Lock()
++	if watch.checked != 0 && now-watch.checked < wait {
++		watch.access.Unlock()
++		return
++	}
++	watch.checked = now
++	hosts := make(map[string]struct{})
++	var packets int32
++	for flow := range watch.pending {
++		wrote := time.Duration(flow.wroteAt.Load())
++		if wrote != 0 && wrote > watch.answered && now-wrote >= wait {
++			hosts[flow.host] = struct{}{}
++			packets += flow.writes.Load()
++		}
++	}
++	kept := watch.silent[:0]
++	for _, flow := range watch.silent {
++		// refuted by a packet that came back later, or of the past
++		if flow.wrote <= watch.answered || now-flow.wrote > g.interval {
++			continue
++		}
++		kept = append(kept, flow)
++		if flow.waited >= wait {
++			hosts[flow.host] = struct{}{}
++			packets += flow.writes
++		}
++	}
++	watch.silent = kept
++	watch.access.Unlock()
++	if packets < udpHits || g.udpDown(tag) {
++		// a member whose UDP is known to be down is tested again by the rounds
++		return
++	}
++	g.confirmUDP(tag, member, packets, len(hosts))
++}
++
++// confirmUDP has one UDP test of the member decide a suspicion, with a pause after each
++// test that passed.
++func (g *URLTestGroup) confirmUDP(tag string, member adapter.Outbound, packets int32, hosts int) {
++	now := time.Now()
++	wait := g.udpWait(tag)
++	state := &g.state(tag).udpConfirm
++	g.confirmAccess.Lock()
++	if now.Sub(state.lastFailure) > g.interval {
++		state.pause, state.notBefore = 0, time.Time{}
++	}
++	state.lastFailure = now
++	if state.running || now.Before(state.notBefore) {
++		g.confirmAccess.Unlock()
++		return
++	}
++	state.running = true
++	g.confirmAccess.Unlock()
++	g.logger.Info("outbound ", tag, ": ", packets, " UDP packets to ", hosts, " destinations got no answer, testing UDP through the outbound")
++	go func() {
++		result := g.udpTest(tag, member)
++		ended := time.Now()
++		g.confirmAccess.Lock()
++		state.running = false
++		if result == udpTestPassed {
++			state.pause = min(max(2*state.pause, 2*wait), g.interval)
++			state.notBefore = ended.Add(state.pause)
++		}
++		g.confirmAccess.Unlock()
++	}()
++}
++
++// udpTest runs the UDP test of a member and writes what it found.
++func (g *URLTestGroup) udpTest(tag string, member adapter.Outbound) int {
++	ctx, cancel := context.WithTimeout(g.ctx, g.udpTimeout)
++	defer cancel()
++	// a new connection to the first server of the member, like a URL test (probes)
++	if probes.waitHop(ctx, firstHop(g.outbound, member)) != nil {
++		return udpTestUnsure
++	}
++	start := time.Now()
++	err := urltest.UDPTest(ctx, member, g.udpServers, g.udpWait(tag))
++	if g.ctx.Err() != nil || g.closed.Load() || g.networkPaused() || g.networkChangedSince(start) || !g.alive(tag) {
++		// a test the close of the group or a change of the network cut says nothing, and
++		// the UDP of a member that is down altogether is nobody's question
++		return udpTestUnsure
++	}
++	watch := &g.state(tag).udp
++	wasDown := g.udpDown(tag)
++	if err == nil {
++		g.history.StoreUDPResult(tag, urltest.UDPResult{At: time.Now(), Passed: true})
++		watch.access.Lock()
++		watch.answered = max(watch.answered, g.now())
++		watch.stops, watch.retest = 0, time.Time{}
++		watch.access.Unlock()
++		if wasDown {
++			g.logger.Info("outbound ", tag, ": UDP gets through again")
++			g.requestUpdateCheck()
++		} else {
++			g.logger.Debug("outbound ", tag, " UDP test: answered in ", time.Since(start).Milliseconds(), "ms")
++		}
++		return udpTestPassed
++	}
++	g.history.StoreUDPResult(tag, urltest.UDPResult{At: time.Now(), Passed: false})
++	watch.access.Lock()
++	watch.stops = min(watch.stops+1, 8)
++	rounds := min(1<<(watch.stops-1)-1, udpRoundsMost)
++	watch.retest = time.Now().Add(time.Duration(rounds) * g.interval)
++	watch.access.Unlock()
++	if wasDown {
++		g.logger.Debug("outbound ", tag, ": UDP still does not get through: ", err)
++		return udpTestFailed
++	}
++	g.logger.Warn("outbound ", tag, ": UDP does not get through (", err, "): the UDP of the group goes by the other outbounds")
++	g.requestUpdateCheck()
++	return udpTestFailed
++}
++
++// roundUDP follows a round: the flows of the member UDP goes through are looked at (they
++// may have waited their time with no new flow to look at them), and the members whose UDP is
++// down and due are tested again, while the group carries UDP.
++func (g *URLTestGroup) roundUDP() {
++	if len(g.udpServers) == 0 || g.closed.Load() || g.networkPaused() || !g.udpInUse() {
++		return
++	}
++	if selected := g.selectedOutboundUDP.Load(); selected != nil && watchResponses(selected) {
++		if tag := group.RealTag(selected, N.NetworkUDP); g.alive(tag) {
++			g.checkUDP(tag, selected)
++		}
++	}
++	now := time.Now()
++	for _, member := range g.outbounds {
++		if !watchResponses(member) {
++			continue
++		}
++		tag := group.RealTag(member, N.NetworkUDP)
++		if !g.alive(tag) || !g.udpDown(tag) {
++			continue
++		}
++		watch := &g.state(tag).udp
++		watch.access.Lock()
++		due := !watch.testing && !now.Before(watch.retest)
++		if due {
++			watch.testing = true
++		}
++		watch.access.Unlock()
++		if !due {
++			continue
++		}
++		go func() {
++			g.udpTest(tag, member)
++			watch.access.Lock()
++			watch.testing = false
++			watch.access.Unlock()
++		}()
++	}
++}
++
++// skipUDPDown passes over what skip does, and the members whose UDP is down.
++func (g *URLTestGroup) skipUDPDown(skip func(tag string, history *adapter.URLTestHistory) bool) func(tag string, history *adapter.URLTestHistory) bool {
++	return func(tag string, history *adapter.URLTestHistory) bool {
++		return skip(tag, history) || g.udpDown(tag)
++	}
++}
+diff --git a/protocol/group/urltestgroup/urltest_udp_test.go b/protocol/group/urltestgroup/urltest_udp_test.go
+new file mode 100644
+index 000000000..46326c301
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_udp_test.go
+@@ -0,0 +1,325 @@
++package urltestgroup
++
++import (
++	"context"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// udpMember is a test member whose packet connections reach the responder of the stand
++// while its UDP is up: whatever the destination, but those of port 9, which never answer.
++type udpMember struct {
++	*testMember
++	up      atomic.Bool
++	listens atomic.Int32
++	target  net.Addr
++}
++
++func (m *udpMember) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	m.listens.Add(1)
++	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		return nil, err
++	}
++	return &udpMemberConn{PacketConn: conn, member: m}, nil
++}
++
++type udpMemberConn struct {
++	net.PacketConn
++	member *udpMember
++}
++
++func (c *udpMemberConn) WriteTo(p []byte, addr net.Addr) (int, error) {
++	if !c.member.up.Load() || addr.(*net.UDPAddr).Port == 9 {
++		return len(p), nil
++	}
++	return c.PacketConn.WriteTo(p, c.member.target)
++}
++
++// udpStand is a group of the members a (faster) and b with a UDP test, and a responder
++// that answers DNS questions and sends everything else back.
++type udpStand struct {
++	test  *URLTest
++	group *URLTestGroup
++	a, b  *udpMember
++}
++
++func newUDPStand(t *testing.T) *udpStand {
++	responder, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { responder.Close() })
++	go func() {
++		buffer := make([]byte, 1500)
++		for {
++			n, addr, err := responder.ReadFrom(buffer)
++			if err != nil {
++				return
++			}
++			var question mDNS.Msg
++			if question.Unpack(buffer[:n]) == nil && !question.Response && len(question.Question) == 1 {
++				reply := new(mDNS.Msg)
++				reply.SetReply(&question)
++				packed, _ := reply.Pack()
++				responder.WriteTo(packed, addr)
++				continue
++			}
++			responder.WriteTo(buffer[:n], addr)
++		}
++	}()
++	stand := &udpStand{}
++	make := func(tag string) *udpMember {
++		member := &udpMember{testMember: newTestMember(C.TypeSOCKS, tag, dialRefused), target: responder.LocalAddr()}
++		member.up.Store(true)
++		return member
++	}
++	stand.a, stand.b = make("a"), make("b")
++	stand.test, stand.group = newTestFallbackGroup(t, "http://www.example.com/generate_204", "", []adapter.Outbound{stand.a, stand.b}, nil, map[string]uint16{"a": 20, "b": 100})
++	t.Cleanup(func() { _ = stand.group.Close() })
++	stand.group.udpServers = []M.Socksaddr{M.ParseSocksaddr("192.0.2.53:53")}
++	stand.group.udpTimeout = 300 * time.Millisecond
++	stand.test.logger = log.NewNOPFactory().NewLogger("urltest")
++	tcp, udp := selectedTags(stand.group)
++	require.Equal(t, "a", tcp)
++	require.Equal(t, "a", udp)
++	return stand
++}
++
++// flow opens a packet connection through the group to the host and writes one packet.
++func (s *udpStand) flow(t *testing.T, host string) net.PacketConn {
++	t.Helper()
++	destination := M.ParseSocksaddr(host)
++	conn, err := s.test.ListenPacket(context.Background(), destination)
++	require.NoError(t, err)
++	t.Cleanup(func() { conn.Close() })
++	_, err = conn.WriteTo([]byte("hello"), destination.UDPAddr())
++	require.NoError(t, err)
++	return conn
++}
++
++func (s *udpStand) udpChoice(t *testing.T, tag string) {
++	t.Helper()
++	require.Eventually(t, func() bool {
++		_, udp := selectedTags(s.group)
++		return udp == tag
++	}, 10*time.Second, 10*time.Millisecond)
++}
++
++// waitOut waits out the time after which a flow through the member counts as silent.
++func (s *udpStand) waitOut(tag string) {
++	time.Sleep(s.group.udpWait(tag) + 50*time.Millisecond)
++}
++
++// The member whose UDP does not get through is found by its flows and one test, and the
++// choice for UDP passes over it; its TCP stays. When its UDP is back, a test after a round
++// finds it and the choice returns.
++func TestUDPDownMemberIsPassedOver(t *testing.T) {
++	stand := newUDPStand(t)
++	stand.a.up.Store(false)
++	for _, host := range []string{"198.51.100.1:443", "198.51.100.2:443", "198.51.100.3:443"} {
++		stand.flow(t, host)
++	}
++	tests := stand.a.listens.Load()
++	require.Equal(t, int32(3), tests)
++	_, tested := stand.group.history.LoadUDPResult("a")
++	require.False(t, tested, "three flows that have just written are no suspicion yet")
++
++	stand.waitOut("a")
++	// the next flow looks at those before it
++	stand.flow(t, "198.51.100.4:443")
++	stand.udpChoice(t, "b")
++	tcp, _ := selectedTags(stand.group)
++	require.Equal(t, "a", tcp, "its TCP is untouched")
++	result, tested := stand.group.history.LoadUDPResult("a")
++	require.True(t, tested)
++	require.False(t, result.Passed)
++	require.Equal(t, int32(5), stand.a.listens.Load(), "four flows and one test")
++
++	// a flow goes through b now
++	before := stand.b.listens.Load()
++	conn := stand.flow(t, "198.51.100.5:443")
++	require.Equal(t, before+1, stand.b.listens.Load())
++	buffer := make([]byte, 64)
++	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
++	n, _, err := conn.ReadFrom(buffer)
++	require.NoError(t, err)
++	require.Equal(t, "hello", string(buffer[:n]))
++
++	// back: the test after a round
++	stand.a.up.Store(true)
++	stand.group.roundUDP()
++	stand.udpChoice(t, "a")
++	result, _ = stand.group.history.LoadUDPResult("a")
++	require.True(t, result.Passed)
++}
++
++// One socket to one server that sends again and again and gets nothing, a game or a call,
++// is a suspicion as well: the packets count, not the destinations.
++func TestUDPDownMemberFoundByOneFlow(t *testing.T) {
++	stand := newUDPStand(t)
++	stand.a.up.Store(false)
++	conn := stand.flow(t, "198.51.100.1:27015")
++	destination := M.ParseSocksaddr("198.51.100.1:27015").UDPAddr()
++	for range 2 {
++		_, err := conn.WriteTo([]byte("hello"), destination)
++		require.NoError(t, err)
++	}
++	stand.waitOut("a")
++	stand.group.roundUDP()
++	stand.udpChoice(t, "b")
++	result, tested := stand.group.history.LoadUDPResult("a")
++	require.True(t, tested)
++	require.False(t, result.Passed)
++	require.Equal(t, int32(2), stand.a.listens.Load(), "one flow and one test")
++}
++
++// Two packets are not enough.
++func TestUDPTwoPacketsAreNoSuspicion(t *testing.T) {
++	stand := newUDPStand(t)
++	stand.a.up.Store(false)
++	conn := stand.flow(t, "198.51.100.1:27015")
++	_, err := conn.WriteTo([]byte("hello"), M.ParseSocksaddr("198.51.100.1:27015").UDPAddr())
++	require.NoError(t, err)
++	stand.waitOut("a")
++	stand.group.roundUDP()
++	time.Sleep(200 * time.Millisecond)
++	require.Equal(t, int32(1), stand.a.listens.Load(), "no test was made")
++}
++
++// Flows that are answered are no suspicion, and neither are silent ones when a packet came
++// back through the member after they wrote.
++func TestUDPAnsweredFlowsAreNoSuspicion(t *testing.T) {
++	stand := newUDPStand(t)
++	// port 9 never answers; the member's UDP works
++	for _, host := range []string{"198.51.100.1:9", "198.51.100.2:9", "198.51.100.3:9"} {
++		stand.flow(t, host)
++	}
++	answered := stand.flow(t, "198.51.100.4:443")
++	buffer := make([]byte, 64)
++	answered.SetReadDeadline(time.Now().Add(5 * time.Second))
++	_, _, err := answered.ReadFrom(buffer)
++	require.NoError(t, err)
++	stand.waitOut("a")
++	stand.flow(t, "198.51.100.5:443")
++	stand.group.roundUDP()
++	time.Sleep(200 * time.Millisecond)
++	require.Equal(t, int32(5), stand.a.listens.Load(), "no test was made")
++	_, tested := stand.group.history.LoadUDPResult("a")
++	require.False(t, tested)
++}
++
++// Traffic that is never answered while the member's UDP works costs one test, which
++// passes, and no other for the pause after it.
++func TestUDPUnansweredTrafficIsTestedOnce(t *testing.T) {
++	stand := newUDPStand(t)
++	silent := func(first int) {
++		for i := range 3 {
++			stand.flow(t, net.JoinHostPort("198.51.100."+string(rune('1'+first+i)), "9"))
++		}
++	}
++	silent(0)
++	stand.waitOut("a")
++	stand.flow(t, "198.51.100.200:9")
++	require.Eventually(t, func() bool {
++		result, tested := stand.group.history.LoadUDPResult("a")
++		return tested && result.Passed
++	}, 10*time.Second, 10*time.Millisecond)
++	require.Equal(t, int32(5), stand.a.listens.Load(), "four flows and the test")
++	_, udp := selectedTags(stand.group)
++	require.Equal(t, "a", udp)
++
++	// more of the same right after: within the pause of a test that passed
++	silent(3)
++	stand.waitOut("a")
++	stand.flow(t, "198.51.100.201:9")
++	stand.group.roundUDP()
++	time.Sleep(200 * time.Millisecond)
++	require.Equal(t, int32(9), stand.a.listens.Load(), "four more flows, no test")
++}
++
++// When the UDP of every outbound is down, UDP goes by the choice for TCP, as without the
++// test.
++func TestUDPDownEverywhereFollowsTCP(t *testing.T) {
++	stand := newUDPStand(t)
++	now := time.Now()
++	stand.group.history.StoreUDPResult("a", urltest.UDPResult{At: now, Passed: false})
++	stand.group.performUpdateCheck()
++	stand.udpChoice(t, "b")
++	stand.group.history.StoreUDPResult("b", urltest.UDPResult{At: now, Passed: false})
++	stand.group.performUpdateCheck()
++	stand.udpChoice(t, "a")
++	tcp, _ := selectedTags(stand.group)
++	require.Equal(t, "a", tcp)
++}
++
++// Without the option nothing is watched or tested.
++func TestUDPNotJudgedWithoutTheOption(t *testing.T) {
++	stand := newUDPStand(t)
++	stand.group.udpServers = nil
++	stand.a.up.Store(false)
++	for _, host := range []string{"198.51.100.1:443", "198.51.100.2:443", "198.51.100.3:443"} {
++		stand.flow(t, host)
++	}
++	stand.waitOut("a")
++	stand.flow(t, "198.51.100.4:443")
++	stand.group.roundUDP()
++	time.Sleep(200 * time.Millisecond)
++	require.Equal(t, int32(4), stand.a.listens.Load())
++	_, udp := selectedTags(stand.group)
++	require.Equal(t, "a", udp)
++}
++
++// The copy loop of the router reads and writes below the connection of the group and tells
++// it through the counters.
++func TestUDPFlowCountedBelowTheConnection(t *testing.T) {
++	stand := newUDPStand(t)
++	conn, err := stand.test.ListenPacket(context.Background(), M.ParseSocksaddr("198.51.100.1:443"))
++	require.NoError(t, err)
++	t.Cleanup(func() { conn.Close() })
++	watched := conn.(*usePacketConn)
++	require.NotNil(t, watched.flow)
++	require.False(t, watched.ReaderReplaceable())
++	require.False(t, watched.WriterReplaceable())
++	_, writeCounters := N.UnwrapCountPacketWriter(N.PacketWriter(watched), nil)
++	require.Len(t, writeCounters, 1)
++	require.Zero(t, watched.flow.wroteAt.Load())
++	writeCounters[0](5)
++	require.NotZero(t, watched.flow.wroteAt.Load())
++	_, readCounters := N.UnwrapCountPacketReader(N.PacketReader(watched), nil)
++	require.Len(t, readCounters, 1)
++	require.Equal(t, responseWaiting, watched.flow.state.Load())
++	readCounters[0](5)
++	require.Equal(t, responseAnswered, watched.flow.state.Load())
++
++	// the dial of a test is not watched
++	conn, err = stand.test.ListenPacket(urltest.ContextWithTest(context.Background()), M.ParseSocksaddr("198.51.100.1:443"))
++	require.NoError(t, err)
++	t.Cleanup(func() { conn.Close() })
++	require.Nil(t, conn.(*usePacketConn).flow)
++	require.True(t, conn.(*usePacketConn).ReaderReplaceable())
++}
++
++func TestUDPTestOption(t *testing.T) {
++	servers, err := parseUDPTest([]string{"1.1.1.1:53", "dns.example:5353", "[2606:4700:4700::1111]:53"})
++	require.NoError(t, err)
++	require.Len(t, servers, 3)
++	require.Equal(t, uint16(5353), servers[1].Port)
++	for _, wrong := range []string{"1.1.1.1", "", ":53", "dns.example:0"} {
++		_, err = parseUDPTest([]string{wrong})
++		require.ErrorContains(t, err, "udp_test", wrong)
++	}
++	servers, err = parseUDPTest(nil)
++	require.NoError(t, err)
++	require.Empty(t, servers)
++}
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
-From bd431dd07916c728cfc2206466db85c18f188ae0 Mon Sep 17 00:00:00 2001
+From 37e83239cf85cbc42647b9b0145d1997819ee188 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 12:55:34 +0300
-Subject: [PATCH 68/75] urltest: the loss of members over QUIC (hysteria2,
+Subject: [PATCH 68/77] urltest: the loss of members over QUIC (hysteria2,
  tuic)
 
 The loss mode counted a member's loss by the retransmissions of a TCP connection of its own to
@@ -746,7 +746,7 @@ index 000000000..9297dd087
 +	return 0, false
 +}
 diff --git a/protocol/group/urltestgroup/urltest_loss.go b/protocol/group/urltestgroup/urltest_loss.go
-index ad4d1cc09..abcafc343 100644
+index 5f16e1471..9861e9ded 100644
 --- a/protocol/group/urltestgroup/urltest_loss.go
 +++ b/protocol/group/urltestgroup/urltest_loss.go
 @@ -107,16 +107,57 @@ func groupMode(mode string, link string, interval time.Duration, threshold float

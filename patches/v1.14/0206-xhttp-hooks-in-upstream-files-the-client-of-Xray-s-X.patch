@@ -1,7 +1,7 @@
-From a6b3eb0a72fd10d87314114a5bfca7a5be2b5f44 Mon Sep 17 00:00:00 2001
+From d20a0707ff9b019a943a98f33c3c1bd08793de31 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 10/75] xhttp, hooks in upstream files: the client of Xray's
+Subject: [PATCH 10/77] xhttp, hooks in upstream files: the client of Xray's
  XHTTP transport
 
 The lines of upstream files that "xhttp: the client of Xray's XHTTP transport" needs; the feature

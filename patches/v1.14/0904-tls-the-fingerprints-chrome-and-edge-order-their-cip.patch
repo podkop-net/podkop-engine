@@ -1,0 +1,765 @@
+From 3da9b2bf2b602637f2d4be559049a24f7d7c1af0 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 5 Dec 2026 00:13:23 +0300
+Subject: [PATCH 76/77] tls: the fingerprints chrome and edge order their
+ ciphers as the browser does on this CPU
+
+A CPU without the AES instructions (MT7621 and other MIPS, 32-bit ARM, arm64
+without the crypto extensions) runs AES-GCM in software, at about half the speed
+of ChaCha20-Poly1305: on an MT7621, XHTTP over TLS carried 1.8-2.0 MB/s with the
+fingerprint chrome and 3.25 MB/s with ChaCha20 (measured 2026-10-06), and Trojan
+and VLESS over TLS cost 725-740 CPU seconds per GB there against 365 of
+Shadowsocks with ChaCha20 (lab/runs/2026-11-13-s3-elite-crypto). A server takes
+the first suite of the client that it supports, and the hello uTLS has for
+Chrome and Edge is the hello of a desktop, with AES-GCM first: every TLS link of
+such a router to a server with AES hardware ran AES-GCM.
+
+BoringSSL writes another hello on a CPU without AES hardware, as Chrome does on
+a phone, and it decides three things of it by EVP_has_aes_hardware:
+- the TLS 1.3 suites: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM
+  (ssl_write_client_cipher_list);
+- the ECDHE AEAD suites of TLS 1.2: the two ChaCha20-Poly1305 before the four
+  AES-GCM (ssl_create_cipher_list);
+- the AEAD of the GREASE ECH extension: ChaCha20-Poly1305 (setup_ech_grease).
+All three follow the CPU now for the fingerprints chrome and edge, by the rule
+crypto/tls and uTLS have for "AES-GCM is fast here". The suites stay the same
+set at the same places, so the hello keeps its length and every other extension.
+Firefox and Safari have one order on every CPU; 360, qq, ios and android stay as
+uTLS has them.
+
+The hello is a genuine one, but a rarer one: Chrome on a device without AES
+hardware. utls.cipher_order turns it off: "aes_first" keeps the order of uTLS
+whatever the CPU, "chacha20_first" takes the other one whatever the CPU and the
+protocol, "auto" (the default) goes by the CPU for TLS.
+
+With REALITY "auto" keeps the order of uTLS. There the cipher is the one the
+target site takes of the hello, and the REALITY server has to go on with it:
+the servers of Xray-core 25.4.30 and older refuse the connection when the
+target took ChaCha20-Poly1305. In the gate of podkop-engine chrome with
+ChaCha20 first failed against 24.11.21 and 25.4.30 with the target of the stand
+they pass with in the order of uTLS, and passed against 25.5.16 and later. A
+hello that fails against servers that work today is no default. The
+authentication in the session ID is not touched.
+
+Pdk-Feature: utls-cipher-order
+Pdk-Zone: protocols
+Pdk-Layer: 09
+---
+ common/sharelink/testdata/options-1.14.txt |  12 +
+ common/tls/hello_watch_linux_test.go       |   2 +-
+ common/tls/reality_client.go               |   2 +-
+ common/tls/utls_cipher_order.go            | 131 ++++++++++
+ common/tls/utls_cipher_order_test.go       | 290 +++++++++++++++++++++
+ common/tls/utls_client.go                  |  28 +-
+ common/tls/utls_fallback_test.go           |   2 +-
+ common/tls/utls_spec.go                    |   7 +-
+ common/tls/utls_spec_test.go               |   4 +-
+ option/tls.go                              |   4 +
+ 10 files changed, 468 insertions(+), 14 deletions(-)
+ create mode 100644 common/tls/utls_cipher_order.go
+ create mode 100644 common/tls/utls_cipher_order_test.go
+
+diff --git a/common/sharelink/testdata/options-1.14.txt b/common/sharelink/testdata/options-1.14.txt
+index 7328e1a81..83d32a955 100644
+--- a/common/sharelink/testdata/options-1.14.txt
++++ b/common/sharelink/testdata/options-1.14.txt
+@@ -63,6 +63,7 @@ anytls tls.record_fragment sb
+ anytls tls.server_name sb
+ anytls tls.spoof sb
+ anytls tls.spoof_method sb
++anytls tls.utls.cipher_order sb
+ anytls tls.utls.enabled sb
+ anytls tls.utls.fingerprint sb
+ anytls udp_fragment sb
+@@ -129,6 +130,7 @@ http tls.record_fragment sb
+ http tls.server_name sb
+ http tls.spoof sb
+ http tls.spoof_method sb
++http tls.utls.cipher_order sb
+ http tls.utls.enabled sb
+ http tls.utls.fingerprint sb
+ http udp_fragment sb
+@@ -211,6 +213,7 @@ hysteria tls.record_fragment sb
+ hysteria tls.server_name sb
+ hysteria tls.spoof sb
+ hysteria tls.spoof_method sb
++hysteria tls.utls.cipher_order sb
+ hysteria tls.utls.enabled sb
+ hysteria tls.utls.fingerprint sb
+ hysteria udp_fragment sb
+@@ -297,6 +300,7 @@ hysteria2 tls.record_fragment sb
+ hysteria2 tls.server_name sb
+ hysteria2 tls.spoof sb
+ hysteria2 tls.spoof_method sb
++hysteria2 tls.utls.cipher_order sb
+ hysteria2 tls.utls.enabled sb
+ hysteria2 tls.utls.fingerprint sb
+ hysteria2 udp_fragment sb
+@@ -368,6 +372,7 @@ naive tls.record_fragment sb
+ naive tls.server_name sb
+ naive tls.spoof sb
+ naive tls.spoof_method sb
++naive tls.utls.cipher_order sb
+ naive tls.utls.enabled sb
+ naive tls.utls.fingerprint sb
+ naive udp_fragment sb
+@@ -517,6 +522,7 @@ trojan tls.record_fragment sb
+ trojan tls.server_name sb
+ trojan tls.spoof sb
+ trojan tls.spoof_method sb
++trojan tls.utls.cipher_order sb
+ trojan tls.utls.enabled sb
+ trojan tls.utls.fingerprint sb
+ trojan transport.download.detour denied: another object
+@@ -574,6 +580,7 @@ trojan transport.download.tls.record_fragment sb
+ trojan transport.download.tls.server_name sb
+ trojan transport.download.tls.spoof sb
+ trojan transport.download.tls.spoof_method sb
++trojan transport.download.tls.utls.cipher_order sb
+ trojan transport.download.tls.utls.enabled sb
+ trojan transport.download.tls.utls.fingerprint sb
+ trojan transport.download.uplink_chunk_size sb
+@@ -705,6 +712,7 @@ tuic tls.record_fragment sb
+ tuic tls.server_name sb
+ tuic tls.spoof sb
+ tuic tls.spoof_method sb
++tuic tls.utls.cipher_order sb
+ tuic tls.utls.enabled sb
+ tuic tls.utls.fingerprint sb
+ tuic udp_fragment sb
+@@ -785,6 +793,7 @@ vless tls.record_fragment sb
+ vless tls.server_name sb
+ vless tls.spoof sb
+ vless tls.spoof_method sb
++vless tls.utls.cipher_order sb
+ vless tls.utls.enabled sb
+ vless tls.utls.fingerprint sb
+ vless transport.download.detour denied: another object
+@@ -842,6 +851,7 @@ vless transport.download.tls.record_fragment sb
+ vless transport.download.tls.server_name sb
+ vless transport.download.tls.spoof sb
+ vless transport.download.tls.spoof_method sb
++vless transport.download.tls.utls.cipher_order sb
+ vless transport.download.tls.utls.enabled sb
+ vless transport.download.tls.utls.fingerprint sb
+ vless transport.download.uplink_chunk_size sb
+@@ -978,6 +988,7 @@ vmess tls.record_fragment sb
+ vmess tls.server_name sb
+ vmess tls.spoof sb
+ vmess tls.spoof_method sb
++vmess tls.utls.cipher_order sb
+ vmess tls.utls.enabled sb
+ vmess tls.utls.fingerprint sb
+ vmess transport.download.detour denied: another object
+@@ -1035,6 +1046,7 @@ vmess transport.download.tls.record_fragment sb
+ vmess transport.download.tls.server_name sb
+ vmess transport.download.tls.spoof sb
+ vmess transport.download.tls.spoof_method sb
++vmess transport.download.tls.utls.cipher_order sb
+ vmess transport.download.tls.utls.enabled sb
+ vmess transport.download.tls.utls.fingerprint sb
+ vmess transport.download.uplink_chunk_size sb
+diff --git a/common/tls/hello_watch_linux_test.go b/common/tls/hello_watch_linux_test.go
+index ae7d6099c..29f3d0cd4 100644
+--- a/common/tls/hello_watch_linux_test.go
++++ b/common/tls/hello_watch_linux_test.go
+@@ -220,7 +220,7 @@ func cipherSuitesLength(t *testing.T, fingerprint string) uint16 {
+ 	t.Helper()
+ 	id, err := uTLSClientHelloID(fingerprint)
+ 	require.NoError(t, err)
+-	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, id)
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, id, false)
+ 	require.NoError(t, err)
+ 	require.NoError(t, uConn.BuildHandshakeState())
+ 	// the handshake header, the version, the random, the session ID with its length
+diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
+index a694274c7..debbed2f2 100644
+--- a/common/tls/reality_client.go
++++ b/common/tls/reality_client.go
+@@ -315,7 +315,7 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	uConn, err := newUClient(conn, uConfig, e.uClient.id)
++	uConn, err := newUClient(conn, uConfig, e.uClient.id, e.uClient.chachaFirstReality)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/common/tls/utls_cipher_order.go b/common/tls/utls_cipher_order.go
+new file mode 100644
+index 000000000..fc5203229
+--- /dev/null
++++ b/common/tls/utls_cipher_order.go
+@@ -0,0 +1,131 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"runtime"
++	"slices"
++
++	E "github.com/sagernet/sing/common/exceptions"
++
++	utls "github.com/metacubex/utls"
++	"github.com/metacubex/utls/dicttls"
++	"golang.org/x/sys/cpu"
++)
++
++// The values of utls.cipher_order: how a fingerprint of the Chrome family orders its
++// cipher suites.
++const (
++	// the empty value too: by the CPU, as the browser; with REALITY the order of uTLS (see
++	// chachaFirstOf)
++	cipherOrderAuto        = "auto"
++	cipherOrderAESFirst    = "aes_first"
++	cipherOrderChaChaFirst = "chacha20_first"
++)
++
++// hasAESGCMHardware tells a CPU on which AES-GCM is fast, as crypto/tls and uTLS tell it
++// (cipher_suites.go, hasAESGCMHardwareSupport): the AEAD of the connection is uTLS's, so
++// its speed is what the order of the suites has to follow. golang.org/x/sys/cpu does not
++// read the features of an Apple CPU, which has them all.
++var hasAESGCMHardware = cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3 ||
++	cpu.ARM64.HasAES && cpu.ARM64.HasPMULL ||
++	runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" ||
++	cpu.S390X.HasAES && cpu.S390X.HasAESCBC && cpu.S390X.HasAESCTR && (cpu.S390X.HasGHASH || cpu.S390X.HasAESGCM) ||
++	runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le"
++
++// chachaFirstOf reads utls.cipher_order: whether a fingerprint of the Chrome family is the
++// one the browser sends on a CPU without AES hardware, for a TLS connection and for a
++// REALITY one.
++//
++// By the CPU (auto) it is so for TLS only. With REALITY the cipher is the one the target
++// site takes of the hello, and the REALITY server has to go on with it: the servers of
++// Xray-core 25.4.30 and older refuse the connection when the target took
++// ChaCha20-Poly1305 ("processed invalid connection"; the gate of podkop-engine: chrome and
++// edge with ChaCha20 first failed against 24.11.21 and 25.4.30 with a target that goes by
++// the order of the client, and passed against 25.5.16 and later). A hello that fails
++// against servers that work today is no default; chacha20_first asks for it outright.
++func chachaFirstOf(order string) (forTLS bool, forReality bool, err error) {
++	switch order {
++	case "", cipherOrderAuto:
++		return !hasAESGCMHardware, false, nil
++	case cipherOrderAESFirst:
++		return false, false, nil
++	case cipherOrderChaChaFirst:
++		return true, true, nil
++	default:
++		return false, false, E.New("unknown uTLS cipher order: ", order)
++	}
++}
++
++// ofChromeFamily tells the fingerprints BoringSSL makes the hello of in a browser that
++// runs on phones and routers as well as on desktops: Chrome and Edge. Firefox and Safari
++// keep one order on every CPU; the other Chromium fingerprints of uTLS are desktop
++// browsers of their time and stay as uTLS has them.
++func ofChromeFamily(id utls.ClientHelloID) bool {
++	return id.Client == utls.HelloChrome_Auto.Client || id.Client == utls.HelloEdge_Auto.Client
++}
++
++var (
++	tls13AESSuites    = []uint16{utls.TLS_AES_128_GCM_SHA256, utls.TLS_AES_256_GCM_SHA384}
++	tls13ChaChaSuites = []uint16{utls.TLS_CHACHA20_POLY1305_SHA256}
++	ecdheAESSuites    = []uint16{
++		utls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, utls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
++		utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
++	}
++	ecdheChaChaSuites = []uint16{utls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305, utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305}
++)
++
++// orderWithoutAESHardware makes of the Client Hello of a Chrome-family fingerprint the one
++// the browser sends on a CPU without AES hardware (a phone or a router without the AES
++// instructions). uTLS has the hello of a desktop, where AES-GCM comes first; a server takes
++// the first suite of the client it supports, and AES-GCM in software costs such a CPU about
++// twice what ChaCha20-Poly1305 does.
++//
++// BoringSSL decides three things of a hello by EVP_has_aes_hardware, and all three go
++// together here, or the hello would be one no browser sends:
++//   - the TLS 1.3 suites (ssl_write_client_cipher_list): ChaCha20-Poly1305, AES-128-GCM,
++//     AES-256-GCM in place of AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305;
++//   - the ECDHE AEAD suites of TLS 1.2 (ssl_create_cipher_list): the two ChaCha20-Poly1305
++//     before the four AES-GCM in place of after them;
++//   - the AEAD of the GREASE ECH extension (setup_ech_grease): ChaCha20-Poly1305 in place
++//     of AES-128-GCM.
++//
++// The suites stay the same set at the same places of the list, so the length of the hello
++// and every other extension are untouched.
++func orderWithoutAESHardware(spec *utls.ClientHelloSpec) {
++	chachaBefore(spec.CipherSuites, tls13ChaChaSuites, tls13AESSuites)
++	chachaBefore(spec.CipherSuites, ecdheChaChaSuites, ecdheAESSuites)
++	for _, extension := range spec.Extensions {
++		if grease, isGrease := extension.(*utls.GREASEEncryptedClientHelloExtension); isGrease {
++			grease.CandidateCipherSuites = []utls.HPKESymmetricCipherSuite{{
++				KdfId:  dicttls.HKDF_SHA256,
++				AeadId: dicttls.AEAD_CHACHA20_POLY1305,
++			}}
++		}
++	}
++}
++
++// chachaBefore rewrites, in place, the places of suites that hold a suite of chacha or of
++// aes: the ChaCha20 suites of the list come to the first of those places, its AES suites
++// to the rest, each kind in the order it had.
++func chachaBefore(suites []uint16, chacha []uint16, aes []uint16) {
++	var (
++		places  []int
++		ordered []uint16
++	)
++	for i, suite := range suites {
++		if slices.Contains(chacha, suite) || slices.Contains(aes, suite) {
++			places = append(places, i)
++		}
++	}
++	for _, kind := range [][]uint16{chacha, aes} {
++		for _, i := range places {
++			if slices.Contains(kind, suites[i]) {
++				ordered = append(ordered, suites[i])
++			}
++		}
++	}
++	for n, i := range places {
++		suites[i] = ordered[n]
++	}
++}
+diff --git a/common/tls/utls_cipher_order_test.go b/common/tls/utls_cipher_order_test.go
+new file mode 100644
+index 000000000..e4e578394
+--- /dev/null
++++ b/common/tls/utls_cipher_order_test.go
+@@ -0,0 +1,290 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"bytes"
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/rsa"
++	stdtls "crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"math/big"
++	"net"
++	"testing"
++	"testing/cryptotest"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++
++	utls "github.com/metacubex/utls"
++	"github.com/stretchr/testify/require"
++	"golang.org/x/crypto/cryptobyte"
++)
++
++// Chrome's suites as BoringSSL writes them on a CPU with AES hardware and on one without
++// (ssl_write_client_cipher_list, ssl_create_cipher_list), after the GREASE value.
++var (
++	chromeSuitesAESHardware = []uint16{
++		0x1301, 0x1302, 0x1303,
++		0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8,
++		0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
++	}
++	chromeSuitesNoAESHardware = []uint16{
++		0x1303, 0x1301, 0x1302,
++		0xcca9, 0xcca8, 0xc02b, 0xc02f, 0xc02c, 0xc030,
++		0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
++	}
++)
++
++type helloExtension struct {
++	kind uint16
++	data []byte
++}
++
++// parseHello reads the cipher suites and the extensions of a Client Hello message.
++func parseHello(t *testing.T, raw []byte) ([]uint16, []helloExtension) {
++	t.Helper()
++	message := cryptobyte.String(raw)
++	var (
++		kind                             uint8
++		body, random, session, list, ext cryptobyte.String
++		version                          uint16
++		compression                      cryptobyte.String
++	)
++	require.True(t, message.ReadUint8(&kind) && kind == 1 && message.ReadUint24LengthPrefixed(&body) && message.Empty())
++	require.True(t, body.ReadUint16(&version) && body.ReadBytes((*[]byte)(&random), 32) && body.ReadUint8LengthPrefixed(&session))
++	require.True(t, body.ReadUint16LengthPrefixed(&list) && body.ReadUint8LengthPrefixed(&compression) && body.ReadUint16LengthPrefixed(&ext) && body.Empty())
++	var suites []uint16
++	for !list.Empty() {
++		var suite uint16
++		require.True(t, list.ReadUint16(&suite))
++		suites = append(suites, suite)
++	}
++	var extensions []helloExtension
++	for !ext.Empty() {
++		var (
++			extensionKind uint16
++			data          cryptobyte.String
++		)
++		require.True(t, ext.ReadUint16(&extensionKind) && ext.ReadUint16LengthPrefixed(&data))
++		extensions = append(extensions, helloExtension{extensionKind, data})
++	}
++	return suites, extensions
++}
++
++func isGREASE(value uint16) bool {
++	return value&0x0f0f == 0x0a0a && value>>8 == value&0xff
++}
++
++// buildHello returns the Client Hello of a fingerprint, made from one and the same random
++// stream every time.
++func buildHello(t *testing.T, name string, chachaFirst bool) []byte {
++	t.Helper()
++	id, err := uTLSClientHelloID(name)
++	require.NoError(t, err, name)
++	cryptotest.SetGlobalRandom(t, 20261205)
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.com", NextProtos: []string{"h2", "http/1.1"}}, id, chachaFirst)
++	require.NoError(t, err, name)
++	require.NoError(t, uConn.BuildHandshakeState(), name)
++	return uConn.HandshakeState.Hello.Raw
++}
++
++const extensionECH = 0xfe0d
++
++// The hello of chrome and edge for a CPU without AES hardware is the hello of before in
++// everything but the three things BoringSSL decides by the hardware: the order of the TLS
++// 1.3 suites, the order of the ECDHE AEAD suites, the AEAD of the GREASE ECH extension.
++func TestChromeHelloWithoutAESHardware(t *testing.T) {
++	// as TestNewUClientHelloUnchanged: a key share must not read, at random, one byte more
++	t.Setenv("GODEBUG", "cryptocustomrand=0")
++	for _, name := range []string{"chrome", "edge", "chrome_pq"} {
++		desktop := buildHello(t, name, false)
++		require.True(t, bytes.Equal(desktop, buildHello(t, name, false)), "%s: the test is not deterministic", name)
++		router := buildHello(t, name, true)
++		require.Equal(t, len(desktop), len(router), "%s: the length of the hello", name)
++
++		suites, extensions := parseHello(t, desktop)
++		require.True(t, isGREASE(suites[0]), name)
++		require.Equal(t, chromeSuitesAESHardware, suites[1:], "%s: uTLS has the order of a CPU with AES hardware", name)
++		routerSuites, routerExtensions := parseHello(t, router)
++		require.Equal(t, suites[0], routerSuites[0], "%s: the GREASE value", name)
++		require.Equal(t, chromeSuitesNoAESHardware, routerSuites[1:], name)
++
++		require.Equal(t, len(extensions), len(routerExtensions), name)
++		var withECH bool
++		for i, extension := range extensions {
++			other := routerExtensions[i]
++			require.Equal(t, extension.kind, other.kind, "%s: extension %d", name, i)
++			if extension.kind != extensionECH {
++				require.True(t, bytes.Equal(extension.data, other.data), "%s: extension %#04x differs", name, extension.kind)
++				continue
++			}
++			withECH = true
++			// outer(1) kdf(2) aead(2) config(1) ...: HKDF-SHA256 with AES-128-GCM, with
++			// ChaCha20-Poly1305 on a CPU without AES hardware
++			require.Equal(t, []byte{0, 0, 1, 0, 1}, extension.data[:5], name)
++			require.Equal(t, []byte{0, 0, 1, 0, 3}, other.data[:5], name)
++			require.True(t, bytes.Equal(extension.data[5:], other.data[5:]), "%s: the rest of the GREASE ECH extension", name)
++		}
++		// Edge 85 is older than ECH
++		require.Equal(t, name != "edge", withECH, "%s: a GREASE ECH extension", name)
++	}
++}
++
++// The other fingerprints have one order on every CPU.
++func TestOtherHellosKeepTheirOrder(t *testing.T) {
++	t.Setenv("GODEBUG", "cryptocustomrand=0")
++	for _, name := range []string{"firefox", "safari", "ios", "qq", "360", "android"} {
++		desktop := buildHello(t, name, false)
++		require.True(t, bytes.Equal(desktop, buildHello(t, name, true)), "%s: the hello changed", name)
++	}
++}
++
++func TestChaChaBefore(t *testing.T) {
++	suites := []uint16{9, 1, 2, 3, 8, 4, 7}
++	chachaBefore(suites, []uint16{3, 4}, []uint16{1, 2})
++	require.Equal(t, []uint16{9, 3, 4, 1, 8, 2, 7}, suites, "the places stay, ChaCha20 comes first")
++	suites = []uint16{1, 2, 5}
++	chachaBefore(suites, []uint16{3}, []uint16{1, 2})
++	require.Equal(t, []uint16{1, 2, 5}, suites, "a list without the ChaCha20 suite is left as it is")
++	chachaBefore(nil, []uint16{3}, []uint16{1, 2})
++}
++
++func TestCipherOrderOption(t *testing.T) {
++	hardware := hasAESGCMHardware
++	t.Cleanup(func() { hasAESGCMHardware = hardware })
++	for _, withHardware := range []bool{true, false} {
++		hasAESGCMHardware = withHardware
++		for order, expected := range map[string][2]bool{
++			// for TLS by the CPU; for REALITY the order of uTLS unless it is asked for
++			"": {!withHardware, false}, "auto": {!withHardware, false}, "aes_first": {false, false}, "chacha20_first": {true, true},
++		} {
++			forTLS, forReality, err := chachaFirstOf(order)
++			require.NoError(t, err, order)
++			require.Equal(t, expected, [2]bool{forTLS, forReality}, "%q with AES hardware %v", order, withHardware)
++		}
++	}
++	_, _, err := chachaFirstOf("fastest")
++	require.ErrorContains(t, err, "unknown uTLS cipher order: fastest")
++	// what the client of a configuration is made with
++	hasAESGCMHardware = false
++	for order, expected := range map[string][2]bool{"": {true, false}, "aes_first": {false, false}, "chacha20_first": {true, true}} {
++		config, err := NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "example.org", option.OutboundTLSOptions{
++			Enabled: true,
++			UTLS:    &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome", CipherOrder: order},
++		})
++		require.NoError(t, err, order)
++		client := config.(*UTLSClientConfig)
++		require.Equal(t, expected, [2]bool{client.chachaFirst, client.chachaFirstReality}, order)
++		clone := client.Clone().(*UTLSClientConfig)
++		require.Equal(t, expected, [2]bool{clone.chachaFirst, clone.chachaFirstReality}, "the clone, %q", order)
++	}
++	_, err = NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "example.org", option.OutboundTLSOptions{
++		Enabled: true,
++		UTLS:    &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome", CipherOrder: "fastest"},
++	})
++	require.ErrorContains(t, err, "unknown uTLS cipher order: fastest")
++}
++
++// A Go server (Xray's too) takes the first suite of the client that it supports when that
++// is not AES-GCM: with the order of a CPU without AES hardware the connection is
++// ChaCha20-Poly1305, under TLS 1.3 and under TLS 1.2, with either kind of certificate.
++func TestCipherOrderDecidesTheCipher(t *testing.T) {
++	hardware := hasAESGCMHardware
++	t.Cleanup(func() { hasAESGCMHardware = hardware })
++	serve := func(t *testing.T, certificate stdtls.Certificate, maxVersion uint16) string {
++		listener, err := stdtls.Listen("tcp", "127.0.0.1:0", &stdtls.Config{Certificates: []stdtls.Certificate{certificate}, MaxVersion: maxVersion})
++		require.NoError(t, err)
++		t.Cleanup(func() { listener.Close() })
++		go func() {
++			for {
++				conn, err := listener.Accept()
++				if err != nil {
++					return
++				}
++				go func() {
++					defer conn.Close()
++					conn.SetDeadline(time.Now().Add(10 * time.Second))
++					if conn.(*stdtls.Conn).Handshake() == nil {
++						var one [1]byte
++						conn.Read(one[:])
++					}
++				}()
++			}
++		}()
++		return listener.Addr().String()
++	}
++	negotiated := func(t *testing.T, address string, fingerprint string, order string) uint16 {
++		config, err := NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "127.0.0.1", option.OutboundTLSOptions{
++			Enabled:    true,
++			ServerName: "test.example",
++			Insecure:   true,
++			UTLS:       &option.OutboundUTLSOptions{Enabled: true, Fingerprint: fingerprint, CipherOrder: order},
++		})
++		require.NoError(t, err)
++		conn, err := net.DialTimeout("tcp", address, 5*time.Second)
++		require.NoError(t, err)
++		defer conn.Close()
++		conn.SetDeadline(time.Now().Add(10 * time.Second))
++		tlsConn, err := config.Client(conn)
++		require.NoError(t, err)
++		require.NoError(t, tlsConn.HandshakeContext(context.Background()))
++		return tlsConn.ConnectionState().CipherSuite
++	}
++	ecdsaCertificate := cipherOrderCertificate(t, false)
++	rsaCertificate := cipherOrderCertificate(t, true)
++	tls13 := serve(t, ecdsaCertificate, stdtls.VersionTLS13)
++	tls12ECDSA := serve(t, ecdsaCertificate, stdtls.VersionTLS12)
++	tls12RSA := serve(t, rsaCertificate, stdtls.VersionTLS12)
++
++	for _, fingerprint := range []string{"chrome", "edge"} {
++		require.Equal(t, uint16(0x1303), negotiated(t, tls13, fingerprint, "chacha20_first"), fingerprint)
++		require.Equal(t, uint16(0xcca9), negotiated(t, tls12ECDSA, fingerprint, "chacha20_first"), fingerprint)
++		require.Equal(t, uint16(0xcca8), negotiated(t, tls12RSA, fingerprint, "chacha20_first"), fingerprint)
++	}
++	// by the CPU when nothing is set
++	hasAESGCMHardware = false
++	require.Equal(t, uint16(0x1303), negotiated(t, tls13, "chrome", ""))
++	require.Equal(t, uint16(0x1303), negotiated(t, tls13, "chrome", "auto"))
++	if !hardware {
++		// the server of this test runs on the same CPU: without AES hardware it takes
++		// ChaCha20 whatever the client prefers
++		return
++	}
++	require.Equal(t, uint16(0x1301), negotiated(t, tls13, "chrome", "aes_first"), "the switch off")
++	require.Equal(t, uint16(0xc02b), negotiated(t, tls12ECDSA, "chrome", "aes_first"))
++	require.Equal(t, uint16(0xc02f), negotiated(t, tls12RSA, "chrome", "aes_first"))
++	require.Equal(t, uint16(0x1301), negotiated(t, tls13, "firefox", "chacha20_first"), "firefox has one order")
++	hasAESGCMHardware = true
++	require.Equal(t, uint16(0x1301), negotiated(t, tls13, "chrome", ""))
++}
++
++func cipherOrderCertificate(t *testing.T, withRSA bool) stdtls.Certificate {
++	t.Helper()
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: "test.example"},
++		DNSNames:     []string{"test.example"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
++		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++	}
++	if withRSA {
++		key, err := rsa.GenerateKey(rand.Reader, 2048)
++		require.NoError(t, err)
++		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++		require.NoError(t, err)
++		return stdtls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++	}
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	require.NoError(t, err)
++	return stdtls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++}
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index b571fae37..a6a7bbc7c 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -29,13 +29,17 @@ import (
+ )
+ 
+ type UTLSClientConfig struct {
+-	ctx                   context.Context
+-	config                *utls.Config
+-	serverName            string
+-	disableSNI            bool
+-	verifyServerName      bool
+-	handshakeTimeout      time.Duration
+-	id                    utls.ClientHelloID
++	ctx              context.Context
++	config           *utls.Config
++	serverName       string
++	disableSNI       bool
++	verifyServerName bool
++	handshakeTimeout time.Duration
++	id               utls.ClientHelloID
++	// a Chrome-family fingerprint as on a CPU without AES hardware: for a TLS connection of
++	// this client, and for a REALITY one made with it (chachaFirstOf)
++	chachaFirst           bool
++	chachaFirstReality    bool
+ 	fragment              bool
+ 	fragmentFallbackDelay time.Duration
+ 	recordFragment        bool
+@@ -102,7 +106,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	uConn, err := newUClient(conn, c.config.Clone(), c.id)
++	uConn, err := newUClient(conn, c.config.Clone(), c.id, c.chachaFirst)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -122,6 +126,8 @@ func (c *UTLSClientConfig) Clone() Config {
+ 		verifyServerName:      c.verifyServerName,
+ 		handshakeTimeout:      c.handshakeTimeout,
+ 		id:                    c.id,
++		chachaFirst:           c.chachaFirst,
++		chachaFirstReality:    c.chachaFirstReality,
+ 		fragment:              c.fragment,
+ 		fragmentFallbackDelay: c.fragmentFallbackDelay,
+ 		recordFragment:        c.recordFragment,
+@@ -390,6 +396,10 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	chachaFirst, chachaFirstReality, err := chachaFirstOf(options.UTLS.CipherOrder)
++	if err != nil {
++		return nil, err
++	}
+ 	var config Config = &UTLSClientConfig{
+ 		ctx:                   ctx,
+ 		config:                &tlsConfig,
+@@ -399,6 +409,8 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+ 		verifier:              verifier,
+ 		handshakeTimeout:      handshakeTimeout,
+ 		id:                    id,
++		chachaFirst:           chachaFirst,
++		chachaFirstReality:    chachaFirstReality,
+ 		fragment:              options.Fragment,
+ 		fragmentFallbackDelay: time.Duration(options.FragmentFallbackDelay),
+ 		recordFragment:        options.RecordFragment,
+diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
+index b44d71a52..3404de52f 100644
+--- a/common/tls/utls_fallback_test.go
++++ b/common/tls/utls_fallback_test.go
+@@ -859,7 +859,7 @@ func TestUTLSFallbackCache(t *testing.T) {
+ // The ClientHello without the X25519MLKEM768 key share: the group is gone from the supported
+ // groups and the key shares, X25519 stays, and the ClientHello fits a segment.
+ func TestDropMLKEM(t *testing.T) {
+-	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, utls.HelloChrome_Auto)
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, utls.HelloChrome_Auto, false)
+ 	require.NoError(t, err)
+ 	require.NoError(t, uConn.BuildHandshakeState())
+ 	groups := func() (shares []utls.CurveID, supported []utls.CurveID) {
+diff --git a/common/tls/utls_spec.go b/common/tls/utls_spec.go
+index 7e2d575bb..e2862a257 100644
+--- a/common/tls/utls_spec.go
++++ b/common/tls/utls_spec.go
+@@ -19,7 +19,9 @@ var (
+ 	helloSafari26_3 = utls.ClientHelloID{Client: "Safari", Version: "26.3"}
+ )
+ 
+-func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID) (*utls.UConn, error) {
++// newUClient makes the uTLS connection of a fingerprint. chachaFirst: a fingerprint of the
++// Chrome family is the one of a CPU without AES hardware (utls.cipher_order).
++func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chachaFirst bool) (*utls.UConn, error) {
+ 	var spec *utls.ClientHelloSpec
+ 	switch {
+ 	case id == helloFirefox148:
+@@ -45,6 +47,9 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID) (*utl
+ 		// as uTLS has it for a hello made by ID (the configuration is the caller's copy)
+ 		config.PreferSkipResumptionOnNilExtension = true
+ 		spec = &parrot
++		if chachaFirst && ofChromeFamily(id) {
++			orderWithoutAESHardware(spec)
++		}
+ 	}
+ 	uConn := utls.UClient(conn, config, utls.HelloCustom)
+ 	err := uConn.ApplyPreset(spec)
+diff --git a/common/tls/utls_spec_test.go b/common/tls/utls_spec_test.go
+index 3249027a0..435569d3e 100644
+--- a/common/tls/utls_spec_test.go
++++ b/common/tls/utls_spec_test.go
+@@ -35,7 +35,7 @@ func TestNewUClientHelloUnchanged(t *testing.T) {
+ 			return utls.UClient(conn, config, id)
+ 		}
+ 		makeBySpec := func(conn net.Conn, config *utls.Config) *utls.UConn {
+-			uConn, err := newUClient(conn, config, id)
++			uConn, err := newUClient(conn, config, id, false)
+ 			require.NoError(t, err, name)
+ 			return uConn
+ 		}
+@@ -89,7 +89,7 @@ func TestNewUClientSpecReleased(t *testing.T) {
+ 			return utls.UClient(nil, config, id)
+ 		})
+ 		bySpec := held(name, func(config *utls.Config) *utls.UConn {
+-			uConn, err := newUClient(nil, config, id)
++			uConn, err := newUClient(nil, config, id, false)
+ 			require.NoError(t, err, name)
+ 			return uConn
+ 		})
+diff --git a/option/tls.go b/option/tls.go
+index 7ad978502..7916251f3 100644
+--- a/option/tls.go
++++ b/option/tls.go
+@@ -250,6 +250,10 @@ type OutboundECHOptions struct {
+ type OutboundUTLSOptions struct {
+ 	Enabled     bool   `json:"enabled,omitempty"`
+ 	Fingerprint string `json:"fingerprint,omitempty" enum:"chrome_psk,chrome_psk_shuffle,chrome_padding_psk_shuffle,chrome_pq,chrome_pq_psk,chrome,firefox,edge,safari,360,qq,ios,android,random,randomized"`
++	// how the fingerprints chrome and edge order their cipher suites: as the browser on
++	// this CPU (auto; with REALITY as on a CPU with AES hardware), or as on a CPU with or
++	// without AES hardware whatever the CPU and the protocol
++	CipherOrder string `json:"cipher_order,omitempty" enum:"auto,aes_first,chacha20_first"`
+ }
+ 
+ type OutboundRealityOptions struct {
+-- 
+2.53.0
+

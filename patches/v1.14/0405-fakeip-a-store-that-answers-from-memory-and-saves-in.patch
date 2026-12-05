@@ -1,7 +1,7 @@
-From 8a030913e29488e7c4616d91def48d22625c7d44 Mon Sep 17 00:00:00 2001
+From ece61e5be2937092b68e605e44668fcf2d7a29cc Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 16:55:38 +0300
-Subject: [PATCH 41/75] fakeip: a store that answers from memory and saves in
+Subject: [PATCH 41/77] fakeip: a store that answers from memory and saves in
  the background
 
 TableStore: the whole map in memory, saved to the cache file in the background, new names answered
@@ -25,22 +25,30 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   11e6760c0 fakeip: Peek tells the address of a domain without giving it one
   448f5ebd0 fakeip: the store of the fork as TableStore, upstream's store and memory storage as upstream has them
 
+Since r31 a range that has neither a saved position nor a saved address (no
+storage, a new or a replaced cache file, another range than the saved one)
+begins at a place of its ring drawn at random, not at its first address. The
+table of before is lost then while clients may still hold its addresses: begun
+at the first address again, the store soon gave those very addresses to other
+domains, and such a client reached another site under an address it kept. A
+range with a saved position goes on from it.
+
 Pdk-Feature: fakeip
 Pdk-Zone: core
 Pdk-Layer: 04
 ---
- dns/transport/fakeip/table_store.go           | 1081 +++++++++++++
- .../fakeip/table_store_cachefile_test.go      |  123 ++
+ dns/transport/fakeip/table_store.go           | 1105 +++++++++++++
+ .../fakeip/table_store_cachefile_test.go      |  124 ++
  .../fakeip/table_store_clock_test.go          |   42 +
- dns/transport/fakeip/table_store_test.go      | 1342 +++++++++++++++++
+ dns/transport/fakeip/table_store_test.go      | 1435 +++++++++++++++++
  dns/transport/fakeip/table_transport.go       |   39 +
- dns/transport/fakeip/table_transport_test.go  |   85 ++
+ dns/transport/fakeip/table_transport_test.go  |   85 +
  experimental/cachefile/fakeip_table.go        |  151 ++
  experimental/cachefile/fakeip_table_test.go   |  223 +++
  experimental/clashapi/cache_fakeip_test.go    |   70 +
  include/fakeip_table_test.go                  |   68 +
  include/registry.go                           |    1 +
- 11 files changed, 3225 insertions(+)
+ 11 files changed, 3343 insertions(+)
  create mode 100644 dns/transport/fakeip/table_store.go
  create mode 100644 dns/transport/fakeip/table_store_cachefile_test.go
  create mode 100644 dns/transport/fakeip/table_store_clock_test.go
@@ -54,10 +62,10 @@ Pdk-Layer: 04
 
 diff --git a/dns/transport/fakeip/table_store.go b/dns/transport/fakeip/table_store.go
 new file mode 100644
-index 000000000..547f998dd
+index 000000000..7b10b0aba
 --- /dev/null
 +++ b/dns/transport/fakeip/table_store.go
-@@ -0,0 +1,1081 @@
+@@ -0,0 +1,1105 @@
 +package fakeip
 +
 +import (
@@ -66,6 +74,7 @@ index 000000000..547f998dd
 +	"encoding/binary"
 +	"maps"
 +	"math"
++	"math/rand/v2"
 +	"net/netip"
 +	"slices"
 +	"strings"
@@ -424,6 +433,10 @@ index 000000000..547f998dd
 +	done     chan struct{}
 +	loopDone chan struct{}
 +
++	// startOffset tells where in its ring a range begins that nothing was saved for, see
++	// startAnywhere: a number below the count of its addresses
++	startOffset func(usable uint32) uint32
++
 +	testStorage tableStorage
 +	manual      bool                     // tests move the clock and call sweep and save themselves
 +	removed     func(p *pool, r *record) // tests: a record is removed by the rules of the store
@@ -440,6 +453,7 @@ index 000000000..547f998dd
 +		sweepInterval: sweepInterval,
 +		saveRetry:     saveRetry,
 +		wake:          make(chan struct{}, 1),
++		startOffset:   rand.Uint32N,
 +	}
 +	// not zero, so that records read at start can be given a time of use in the past
 +	store.startTick = store.idleTicks + 2
@@ -495,6 +509,10 @@ index 000000000..547f998dd
 +	s.started = time.Now()
 +	if storage != nil {
 +		s.load(storage)
++	} else {
++		for _, p := range s.pools() {
++			s.startAnywhere(p)
++		}
 +	}
 +	if !s.manual {
 +		s.done = make(chan struct{})
@@ -502,6 +520,17 @@ index 000000000..547f998dd
 +		go s.loop()
 +	}
 +	return nil
++}
++
++// startAnywhere begins a range that has neither a saved position nor a saved address (no
++// storage, a new or a replaced cache file, another range than the saved one) at a place of
++// its ring taken at random. The table of before is lost then, but clients may still hold
++// its addresses: begun at the first address again, the store would soon give those very
++// addresses to other domains, and such a client would reach another site under an address
++// it kept. Begun anywhere, an address of before most likely has no domain, and its
++// connection is refused until the client asks again.
++func (s *TableStore) startAnywhere(p *pool) {
++	p.next = p.first + s.startOffset(p.usable())%p.usable()
 +}
 +
 +func (s *TableStore) load(storage tableStorage) {
@@ -538,6 +567,9 @@ index 000000000..547f998dd
 +		// restart no record is released or gives way before it is unused for the usual
 +		// time
 +		last, positioned := p.restore(current, s.startTick-1)
++		if !positioned && len(p.byOffset) == 0 {
++			s.startAnywhere(p)
++		}
 +		count += len(p.byOffset)
 +		if positioned && !clean && s.protectTicks > 0 {
 +			// they turn unused protectTime after the start
@@ -1141,10 +1173,10 @@ index 000000000..547f998dd
 +}
 diff --git a/dns/transport/fakeip/table_store_cachefile_test.go b/dns/transport/fakeip/table_store_cachefile_test.go
 new file mode 100644
-index 000000000..ada68def4
+index 000000000..d8b160435
 --- /dev/null
 +++ b/dns/transport/fakeip/table_store_cachefile_test.go
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,124 @@
 +package fakeip
 +
 +import (
@@ -1186,6 +1218,7 @@ index 000000000..ada68def4
 +	service.MustRegister[adapter.CacheFile](ctx, cacheFile)
 +	store := NewTableStore(ctx, logger.NOP(), netip.MustParsePrefix("198.18.0.0/15"), netip.Prefix{})
 +	store.manual = true
++	store.startOffset = fromTheFirst
 +	require.NoError(t, store.Start())
 +	require.NotNil(t, store.storage, "the cache file keeps the table")
 +	return store, &scopedCacheFile{cacheFile, scope}
@@ -1318,10 +1351,10 @@ index 000000000..009f5e8ed
 +}
 diff --git a/dns/transport/fakeip/table_store_test.go b/dns/transport/fakeip/table_store_test.go
 new file mode 100644
-index 000000000..ee9dfabb5
+index 000000000..180aa4f81
 --- /dev/null
 +++ b/dns/transport/fakeip/table_store_test.go
-@@ -0,0 +1,1342 @@
+@@ -0,0 +1,1435 @@
 +package fakeip
 +
 +import (
@@ -1487,6 +1520,7 @@ index 000000000..ee9dfabb5
 +	}
 +	store := NewTableStore(context.Background(), logger.NOP(), prefix4, prefix6)
 +	store.manual = true
++	store.startOffset = fromTheFirst
 +	store.idleTicks = testIdle
 +	store.protectTicks = testProtect
 +	store.startTick = testIdle + 2
@@ -1496,6 +1530,10 @@ index 000000000..ee9dfabb5
 +	}
 +	return store, store.Start()
 +}
++
++// fromTheFirst begins an empty range at its first address, so that the tests can name
++// the addresses they expect.
++func fromTheFirst(uint32) uint32 { return 0 }
 +
 +func (s *TableStore) advance(ticks uint32) {
 +	s.tick.Add(ticks)
@@ -2662,6 +2700,94 @@ index 000000000..ee9dfabb5
 +		for i := 0; b.Loop(); i++ {
 +			store.Lookup(addresses[i%names])
 +		}
++	})
++}
++
++// A range nothing was saved for begins at the place the store draws, not at its first
++// address: after a table that was lost (a cache in memory, a cache file that was replaced)
++// clients still hold addresses of before, and they must not meet other domains under them.
++// A range that has a saved position goes on from it.
++func TestEmptyRangeStartsAnywhere(t *testing.T) {
++	t.Parallel()
++	start := func(t *testing.T, storage *fakeStorage, offset uint32, inet4Range string) *TableStore {
++		store := NewTableStore(context.Background(), logger.NOP(), netip.MustParsePrefix(inet4Range), netip.MustParsePrefix("fc00::/18"))
++		store.manual = true
++		store.startOffset = func(uint32) uint32 { return offset }
++		if storage != nil {
++			store.testStorage = storage
++		}
++		require.NoError(t, store.Start())
++		return store
++	}
++	create6 := func(t *testing.T, store *TableStore, domain string) netip.Addr {
++		created, err := store.Create(domain, true)
++		require.NoError(t, err)
++		return created
++	}
++	t.Run("without a storage", func(t *testing.T) {
++		t.Parallel()
++		store := start(t, nil, 1000, "198.18.0.0/15")
++		// the offsets begin at .2: 2 + 1000 = 3*256 + 234
++		require.Equal(t, address("198.18.3.234"), mustCreate(t, store, "a.test"))
++		require.Equal(t, address("198.18.3.235"), mustCreate(t, store, "b.test"))
++		require.Equal(t, address("fc00::3ea"), create6(t, store, "a.test"))
++	})
++	t.Run("a storage with nothing in it, then the saved position", func(t *testing.T) {
++		t.Parallel()
++		storage := newFakeStorage()
++		store := start(t, storage, 1000, "198.18.0.0/15")
++		first := mustCreate(t, store, "a.test")
++		require.Equal(t, address("198.18.3.234"), first)
++		require.NoError(t, store.Close())
++		// the next start would draw another place: it has a position and takes that
++		store = start(t, storage, 5, "198.18.0.0/15")
++		require.Equal(t, first, mustCreate(t, store, "a.test"))
++		require.Equal(t, address("198.18.3.235"), mustCreate(t, store, "b.test"))
++	})
++	t.Run("after a kill the saved reserve is passed over, not a new place drawn", func(t *testing.T) {
++		t.Parallel()
++		storage := newFakeStorage()
++		store := start(t, storage, 1000, "198.18.0.0/15")
++		first := mustCreate(t, store, "a.test")
++		store = start(t, storage.crash(), 5, "198.18.0.0/15")
++		next := mustCreate(t, store, "b.test")
++		require.NotEqual(t, first, next)
++		offset, inRange := store.pool4.offset(next)
++		require.True(t, inRange)
++		require.Greater(t, offset, uint32(1002), "it goes on after the place of before: %s", next)
++	})
++	t.Run("the saved range is another one", func(t *testing.T) {
++		t.Parallel()
++		storage := newFakeStorage()
++		store := start(t, storage, 1000, "198.18.0.0/15")
++		mustCreate(t, store, "a.test")
++		require.NoError(t, store.Close())
++		store = start(t, storage, 7, "10.64.0.0/16")
++		require.Equal(t, address("10.64.0.9"), mustCreate(t, store, "a.test"))
++	})
++	t.Run("the last address, then the ring goes round", func(t *testing.T) {
++		t.Parallel()
++		// a /28 gives out .2 to .14: 13 addresses
++		store := start(t, nil, 12, "198.18.0.0/28")
++		require.Equal(t, address("198.18.0.14"), mustCreate(t, store, "a.test"))
++		require.Equal(t, address("198.18.0.2"), mustCreate(t, store, "b.test"))
++	})
++	t.Run("the place the store draws by itself is one of the range", func(t *testing.T) {
++		t.Parallel()
++		seen := make(map[netip.Addr]bool)
++		for range 64 {
++			store := NewTableStore(context.Background(), logger.NOP(), netip.MustParsePrefix("198.18.0.0/28"), netip.Prefix{})
++			store.manual = true
++			require.NoError(t, store.Start())
++			first := mustCreate(t, store, "a.test")
++			offset, inRange := store.pool4.offset(first)
++			require.True(t, inRange)
++			require.GreaterOrEqual(t, offset, uint32(2))
++			require.LessOrEqual(t, offset, uint32(14))
++			seen[first] = true
++		}
++		// 13 places: one and the same 64 times in a row is 13^-63
++		require.Greater(t, len(seen), 1, "every start began at the same address")
 +	})
 +}
 diff --git a/dns/transport/fakeip/table_transport.go b/dns/transport/fakeip/table_transport.go

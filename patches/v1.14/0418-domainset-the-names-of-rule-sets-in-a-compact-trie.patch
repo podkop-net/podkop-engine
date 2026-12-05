@@ -1,7 +1,7 @@
-From dafbb2062ddad3f3520615146a8739738aaba002 Mon Sep 17 00:00:00 2001
+From d82f504c54b12701ddb86e436fe758c1219ac117 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 54/75] domainset: the names of rule-sets in a compact trie
+Subject: [PATCH 54/77] domainset: the names of rule-sets in a compact trie
 
 The domain matcher of rule-sets built with a fraction of the memory of sing's: a trie whose levels
 are keys one after another and a bit a node, read from the source format in one pass, on 32-bit
@@ -2775,7 +2775,7 @@ index 7e6484ea8..b241c1898 100644
  	var domainHost string
  	if metadata.Domain != "" {
 diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
-index e304c2625..39632a66e 100644
+index 964cf970a..7e8cc2438 100644
 --- a/route/rule/rule_set_local.go
 +++ b/route/rule/rule_set_local.go
 @@ -9,6 +9,8 @@ import (

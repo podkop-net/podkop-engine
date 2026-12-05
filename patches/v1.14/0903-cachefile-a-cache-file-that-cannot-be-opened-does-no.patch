@@ -1,7 +1,7 @@
-From 56b9b5ba2b1214925ba81eeaf78693abbb2a491a Mon Sep 17 00:00:00 2001
+From 71eb65cd2089488bef7fd911ab6be4978037d8ad Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:35:54 +0300
-Subject: [PATCH 75/75] cachefile: a cache file that cannot be opened does not
+Subject: [PATCH 75/77] cachefile: a cache file that cannot be opened does not
  fail the start; a start with nothing to clean writes nothing
 
 The cache file holds what makes a start quicker and steadier (the content of
@@ -65,10 +65,10 @@ index d84469154..1123adf33 100644
  	LifecycleService
  
 diff --git a/dns/transport/fakeip/table_store.go b/dns/transport/fakeip/table_store.go
-index 547f998dd..a4f9d41c6 100644
+index 7b10b0aba..44c534857 100644
 --- a/dns/transport/fakeip/table_store.go
 +++ b/dns/transport/fakeip/table_store.go
-@@ -425,9 +425,15 @@ func (s *TableStore) Start() error {
+@@ -431,9 +431,15 @@ func (s *TableStore) Start() error {
  		cacheFile := service.FromContext[adapter.CacheFile](s.ctx)
  		if cacheFile != nil && cacheFile.StoreFakeIP() {
  			table, isTable := cacheFile.(tableStorage)
@@ -396,10 +396,10 @@ index 000000000..ff4f80d34
 +	require.Eventually(t, func() bool { return ruleSet.Metadata().ContainsNonIPCIDRRule && logs.count("starting empty") == 0 }, 5*time.Second, 50*time.Millisecond, logs.dump())
 +}
 diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
-index 03cfd91b7..dd8dbfa2b 100644
+index 39047fbb3..d4782f034 100644
 --- a/route/rule/rule_set_remote.go
 +++ b/route/rule/rule_set_remote.go
-@@ -115,6 +115,11 @@ func (s *RemoteRuleSet) String() string {
+@@ -104,6 +104,11 @@ func (s *RemoteRuleSet) String() string {
  
  func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.HTTPStartContext) error {
  	s.cacheFile = service.FromContext[adapter.CacheFile](s.ctx)

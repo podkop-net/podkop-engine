@@ -1,7 +1,7 @@
-From 868f6a6f19a585421a16fb19345839a68193adbc Mon Sep 17 00:00:00 2001
+From c7fef7178a87e2d44974f76b8a1c80c67e5fd28d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 38/75] rule-set: the download, the start and the update of
+Subject: [PATCH 38/77] rule-set: the download, the start and the update of
  remote rule-sets
 
 A remote rule-set starts empty when its first download fails and retries, its fetch is bounded by
@@ -28,50 +28,72 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   41f832ef9 patches: adapt to sing-box 1.14.4
   a1068a5cf rule-set updater: big lists one at a time
 
+Since r31 the code of this patch is in files of its own
+(rule_set_remote_load.go, rule_set_remote_fetch.go, rule_set_updater_loop.go,
+rule_set_heavy.go): upstream's rule_set_remote.go and rule_set_updater.go keep
+their declarations with the hooks, and the functions written anew here
+(loadBytes, updateOnce, fetch, loopUpdate, waitUntilNext) are deleted there, so
+that a change of upstream to one of them is a conflict of this patch and not a
+quiet merge.
+
+Since r31 one list of a megabyte or more is parsed at a time, by the size of
+the text that is parsed, for a remote list and for a file, at the start and at
+an update. The turn went by what a set held: sets that held nothing (a start
+without a cache) and the lists the start reads were parsed five at a time.
+
 Pdk-Feature: rule-set
 Pdk-Zone: core
 Pdk-Layer: 04
 ---
  common/domainset/stop_test.go                 |  52 +++
- common/httpclient/dial_context_test.go        | 103 +++++
+ common/httpclient/dial_context_test.go        | 103 ++++++
  common/ruletext/stop_test.go                  |  25 ++
- experimental/cachefile/cache.go               |  38 +-
+ experimental/cachefile/cache.go               |  38 ++-
  .../cachefile/rule_set_checked_test.go        |  30 ++
  route/router.go                               |  13 +
  route/rule/export_test.go                     |   8 +
- route/rule/rule_set_content_test.go           | 156 +++++++
- route/rule/rule_set_hook.go                   |  65 +++
- route/rule/rule_set_hook_test.go              |  74 ++++
- route/rule/rule_set_local.go                  |  20 +-
- route/rule/rule_set_local_race_test.go        |  63 +++
+ route/rule/rule_set_content_test.go           | 156 +++++++++
+ route/rule/rule_set_heavy.go                  |  48 +++
+ route/rule/rule_set_heavy_test.go             |  80 +++++
+ route/rule/rule_set_hook.go                   |  65 ++++
+ route/rule/rule_set_hook_test.go              |  74 +++++
+ route/rule/rule_set_local.go                  |  26 +-
+ route/rule/rule_set_local_race_test.go        |  63 ++++
  route/rule/rule_set_process_test.go           |  24 ++
- route/rule/rule_set_remote.go                 | 384 ++++++++++++++++--
- route/rule/rule_set_remote_body_test.go       | 172 ++++++++
+ route/rule/rule_set_remote.go                 | 174 ++--------
+ route/rule/rule_set_remote_body_test.go       | 172 ++++++++++
  route/rule/rule_set_remote_checked_test.go    |  69 ++++
- route/rule/rule_set_remote_race_test.go       |  54 +++
- route/rule/rule_set_remote_start_test.go      | 100 +++++
+ route/rule/rule_set_remote_fetch.go           | 299 ++++++++++++++++++
+ route/rule/rule_set_remote_load.go            | 174 ++++++++++
+ route/rule/rule_set_remote_race_test.go       |  54 ++++
+ route/rule/rule_set_remote_start_test.go      | 100 ++++++
  route/rule/rule_set_remote_stop_test.go       |  48 +++
- route/rule/rule_set_remote_timeout_test.go    | 110 +++++
+ route/rule/rule_set_remote_timeout_test.go    | 110 +++++++
  route/rule/rule_set_start.go                  |  52 +++
- route/rule/rule_set_start_empty_test.go       | 139 +++++++
+ route/rule/rule_set_start_empty_test.go       | 139 ++++++++
  route/rule/rule_set_start_test.go             |  52 +++
- route/rule/rule_set_update_log_test.go        | 101 +++++
- route/rule/rule_set_updater.go                | 254 +++++++++++-
- route/rule/rule_set_updater_test.go           | 161 ++++++++
- route/rule/rule_set_updater_times_test.go     | 165 ++++++++
- 27 files changed, 2463 insertions(+), 69 deletions(-)
+ route/rule/rule_set_update_log_test.go        | 101 ++++++
+ route/rule/rule_set_updater.go                |  61 +---
+ route/rule/rule_set_updater_loop.go           | 256 +++++++++++++++
+ route/rule/rule_set_updater_test.go           | 161 ++++++++++
+ route/rule/rule_set_updater_times_test.go     | 165 ++++++++++
+ 32 files changed, 2777 insertions(+), 215 deletions(-)
  create mode 100644 common/domainset/stop_test.go
  create mode 100644 common/httpclient/dial_context_test.go
  create mode 100644 common/ruletext/stop_test.go
  create mode 100644 experimental/cachefile/rule_set_checked_test.go
  create mode 100644 route/rule/export_test.go
  create mode 100644 route/rule/rule_set_content_test.go
+ create mode 100644 route/rule/rule_set_heavy.go
+ create mode 100644 route/rule/rule_set_heavy_test.go
  create mode 100644 route/rule/rule_set_hook.go
  create mode 100644 route/rule/rule_set_hook_test.go
  create mode 100644 route/rule/rule_set_local_race_test.go
  create mode 100644 route/rule/rule_set_process_test.go
  create mode 100644 route/rule/rule_set_remote_body_test.go
  create mode 100644 route/rule/rule_set_remote_checked_test.go
+ create mode 100644 route/rule/rule_set_remote_fetch.go
+ create mode 100644 route/rule/rule_set_remote_load.go
  create mode 100644 route/rule/rule_set_remote_race_test.go
  create mode 100644 route/rule/rule_set_remote_start_test.go
  create mode 100644 route/rule/rule_set_remote_stop_test.go
@@ -80,6 +102,7 @@ Pdk-Layer: 04
  create mode 100644 route/rule/rule_set_start_empty_test.go
  create mode 100644 route/rule/rule_set_start_test.go
  create mode 100644 route/rule/rule_set_update_log_test.go
+ create mode 100644 route/rule/rule_set_updater_loop.go
  create mode 100644 route/rule/rule_set_updater_test.go
  create mode 100644 route/rule/rule_set_updater_times_test.go
 
@@ -597,6 +620,146 @@ index 000000000..8ccd99a47
 +	require.NoError(t, err)
 +	return upgraded.Rules
 +}
+diff --git a/route/rule/rule_set_heavy.go b/route/rule/rule_set_heavy.go
+new file mode 100644
+index 000000000..78d3ac1c6
+--- /dev/null
++++ b/route/rule/rule_set_heavy.go
+@@ -0,0 +1,48 @@
++package rule
++
++import (
++	"context"
++	"os"
++)
++
++// One big list is parsed at a time (podkop-engine).
++//
++// A parse holds the text of the list and builds its rules beside the rules in use; for a
++// list of several megabytes that is the most memory the list ever takes. The updater lets
++// one list of heavyRuleSetSize or more be updated at a time, by the size of what the set
++// holds: a set that holds nothing yet has no size, so at a start without a cache (a first
++// start, a cache in memory after a reboot) up to five big lists were downloaded and parsed
++// at once, and the start reads the cached and the local lists five at a time as well.
++//
++// So the turn is taken where the size is known: at the parse itself, by the size of the
++// text that is parsed, for a remote list and for a file alike, at the start and at an
++// update. Lists below the size are parsed together as before.
++
++// heavyParse is the turn; of the process, not of a box: a box that replaces another one
++// parses its lists while the other still holds its own.
++var heavyParse = make(chan struct{}, 1)
++
++// parseTurn waits for the turn to parse a list of size bytes, and returns what gives the
++// turn back. A list below heavyRuleSetSize has no turn to wait for; a context that ends
++// while it waits is the error.
++func parseTurn(ctx context.Context, size int64) (func(), error) {
++	if size < heavyRuleSetSize {
++		return func() {}, nil
++	}
++	select {
++	case heavyParse <- struct{}{}:
++		return func() { <-heavyParse }, nil
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++// parseTurnOfFile is parseTurn for the file of a local list; a file whose size cannot be
++// told waits for nothing, and the read that follows tells what is wrong with it.
++func parseTurnOfFile(ctx context.Context, path string) (func(), error) {
++	info, err := os.Stat(path)
++	if err != nil {
++		return func() {}, nil
++	}
++	return parseTurn(ctx, info.Size())
++}
+diff --git a/route/rule/rule_set_heavy_test.go b/route/rule/rule_set_heavy_test.go
+new file mode 100644
+index 000000000..43ca44125
+--- /dev/null
++++ b/route/rule/rule_set_heavy_test.go
+@@ -0,0 +1,80 @@
++package rule
++
++import (
++	"context"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Big lists take the turn one at a time; small ones wait for nothing; a context that ends
++// ends the wait. Not parallel: the turn is the process's.
++func TestParseTurn(t *testing.T) {
++	ctx := context.Background()
++	small, err := parseTurn(ctx, heavyRuleSetSize-1)
++	require.NoError(t, err)
++	first, err := parseTurn(ctx, heavyRuleSetSize)
++	require.NoError(t, err)
++	// a small one does not wait for the big one that parses
++	again, err := parseTurn(ctx, 100)
++	require.NoError(t, err)
++	again()
++	small()
++
++	got := make(chan func(), 1)
++	go func() {
++		second, err := parseTurn(ctx, 5*heavyRuleSetSize)
++		if err == nil {
++			got <- second
++		}
++	}()
++	select {
++	case <-got:
++		t.Fatal("two big lists were given the turn at once")
++	case <-time.After(100 * time.Millisecond):
++	}
++	// one that gives up while it waits
++	limited, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
++	defer cancel()
++	_, err = parseTurn(limited, heavyRuleSetSize)
++	require.ErrorIs(t, err, context.DeadlineExceeded)
++
++	first()
++	select {
++	case second := <-got:
++		second()
++	case <-time.After(5 * time.Second):
++		t.Fatal("the turn was not passed on")
++	}
++	// the turn is free again
++	last, err := parseTurn(ctx, heavyRuleSetSize)
++	require.NoError(t, err)
++	last()
++}
++
++// The file of a local list takes the turn by its size.
++func TestParseTurnOfFile(t *testing.T) {
++	directory := t.TempDir()
++	big, small := filepath.Join(directory, "big.lst"), filepath.Join(directory, "small.lst")
++	require.NoError(t, os.WriteFile(big, make([]byte, heavyRuleSetSize), 0o644))
++	require.NoError(t, os.WriteFile(small, []byte("example.org\n"), 0o644))
++	ctx := context.Background()
++	held, err := parseTurnOfFile(ctx, big)
++	require.NoError(t, err)
++
++	free, err := parseTurnOfFile(ctx, small)
++	require.NoError(t, err)
++	free()
++	free, err = parseTurnOfFile(ctx, filepath.Join(directory, "missing.lst"))
++	require.NoError(t, err, "the read that follows tells what is wrong with the file")
++	free()
++
++	limited, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
++	defer cancel()
++	_, err = parseTurnOfFile(limited, big)
++	require.ErrorIs(t, err, context.DeadlineExceeded, "a second big file waits for the first")
++	held()
++}
 diff --git a/route/rule/rule_set_hook.go b/route/rule/rule_set_hook.go
 new file mode 100644
 index 000000000..1ab470a4e
@@ -749,7 +912,7 @@ index 000000000..442d6f697
 +	require.Contains(t, lines[1], "exit status 127")
 +}
 diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
-index a5777bf77..e304c2625 100644
+index a5777bf77..964cf970a 100644
 --- a/route/rule/rule_set_local.go
 +++ b/route/rule/rule_set_local.go
 @@ -14,7 +14,6 @@ import (
@@ -768,7 +931,20 @@ index a5777bf77..e304c2625 100644
  	callbacks  list.List[adapter.RuleSetUpdateCallback]
  	refs       atomic.Int32
  }
-@@ -101,7 +101,7 @@ func (s *LocalRuleSet) reloadFile(path string) error {
+@@ -94,6 +94,12 @@ func (s *LocalRuleSet) StartContext(ctx context.Context, startContext *adapter.H
+ }
+ 
+ func (s *LocalRuleSet) reloadFile(path string) error {
++	// one big list at a time (podkop-engine, rule_set_heavy.go)
++	release, err := parseTurnOfFile(s.ctx, path)
++	if err != nil {
++		return err
++	}
++	defer release()
+ 	var ruleSet option.PlainRuleSetCompat
+ 	switch s.fileFormat {
+ 	case C.RuleSetFormatSource, "":
+@@ -101,7 +107,7 @@ func (s *LocalRuleSet) reloadFile(path string) error {
  		if err != nil {
  			return err
  		}
@@ -777,7 +953,7 @@ index a5777bf77..e304c2625 100644
  		if err != nil {
  			return err
  		}
-@@ -149,8 +149,14 @@ func (s *LocalRuleSet) reloadRules(headlessRules []option.HeadlessRule) error {
+@@ -149,8 +155,14 @@ func (s *LocalRuleSet) reloadRules(headlessRules []option.HeadlessRule) error {
  	if err != nil {
  		return err
  	}
@@ -793,7 +969,7 @@ index a5777bf77..e304c2625 100644
  	callbacks := s.callbacks.Array()
  	s.access.Unlock()
  	for _, callback := range callbacks {
-@@ -179,7 +185,7 @@ func (s *LocalRuleSet) DecRef() {
+@@ -179,7 +191,7 @@ func (s *LocalRuleSet) DecRef() {
  
  func (s *LocalRuleSet) Cleanup() {
  	if s.refs.Load() == 0 {
@@ -802,7 +978,7 @@ index a5777bf77..e304c2625 100644
  	}
  }
  
-@@ -196,8 +202,12 @@ func (s *LocalRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSetU
+@@ -196,8 +208,12 @@ func (s *LocalRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSetU
  }
  
  func (s *LocalRuleSet) Close() error {
@@ -916,34 +1092,25 @@ index 000000000..d05e7daf6
 +	require.Equal(t, int32(2), requests.Load(), "the start fetch and one load")
 +}
 diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
-index f442cc6b9..42d5282a4 100644
+index f442cc6b9..ebabe4019 100644
 --- a/route/rule/rule_set_remote.go
 +++ b/route/rule/rule_set_remote.go
-@@ -1,25 +1,32 @@
+@@ -1,10 +1,8 @@
  package rule
  
  import (
-+	"bufio"
- 	"bytes"
+-	"bytes"
  	"context"
  	"crypto/sha256"
-+	"errors"
- 	"io"
+-	"io"
  	"net/http"
  	"path/filepath"
-+	"strconv"
  	"strings"
- 	"sync"
- 	"sync/atomic"
+@@ -13,13 +11,11 @@ import (
  	"time"
-+	"unicode"
-+	"unicode/utf8"
  
  	"github.com/sagernet/sing-box/adapter"
-+	"github.com/sagernet/sing-box/common/domainset"
-+	"github.com/sagernet/sing-box/common/interrupt"
-+	"github.com/sagernet/sing-box/common/ruletext"
- 	"github.com/sagernet/sing-box/common/srs"
+-	"github.com/sagernet/sing-box/common/srs"
  	C "github.com/sagernet/sing-box/constant"
  	"github.com/sagernet/sing-box/experimental/deprecated"
  	"github.com/sagernet/sing-box/option"
@@ -953,7 +1120,7 @@ index f442cc6b9..42d5282a4 100644
  	"github.com/sagernet/sing/common/logger"
  	"github.com/sagernet/sing/common/x/list"
  	"github.com/sagernet/sing/service"
-@@ -46,11 +53,20 @@ type RemoteRuleSet struct {
+@@ -46,11 +42,20 @@ type RemoteRuleSet struct {
  	content        atomic.Pointer[ruleSetContent]
  	lastUpdated    time.Time
  	lastEtag       string
@@ -974,7 +1141,7 @@ index f442cc6b9..42d5282a4 100644
  }
  
  func NewRemoteRuleSet(ctx context.Context, logger logger.ContextLogger, tag string, options option.RuleSet) (*RemoteRuleSet, error) {
-@@ -100,21 +116,9 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
+@@ -100,21 +105,9 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
  	}
  	startContext.Register(transport)
  	s.httpClient = &http.Client{Transport: transport}
@@ -999,7 +1166,7 @@ index f442cc6b9..42d5282a4 100644
  	}
  	var loadedFromInitialPath bool
  	if s.lastUpdated.IsZero() && s.initialPath != "" {
-@@ -130,15 +134,73 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
+@@ -130,15 +123,15 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
  		}
  	}
  	if s.lastUpdated.IsZero() && !loadedFromInitialPath {
@@ -1012,64 +1179,6 @@ index f442cc6b9..42d5282a4 100644
  	return nil
  }
  
-+// loadCached takes the content of the cache file, when there is one, made from the URL of
-+// the set, and when it was last downloaded or found up to date.
-+func (s *RemoteRuleSet) loadCached() {
-+	if s.cacheFile == nil {
-+		return
-+	}
-+	savedSet := s.cacheFile.LoadRuleSet(s.tag)
-+	if savedSet != nil {
-+		if len(savedSet.URLHash) > 0 && !bytes.Equal(savedSet.URLHash, s.urlHash[:]) {
-+			s.logger.Info("cached rule-set was downloaded from another URL, will refetch")
-+		} else {
-+			err := s.loadBytes(savedSet.Content)
-+			if err != nil {
-+				s.logger.Warn(E.Cause(err, "restore cached rule-set, will refetch"))
-+			} else {
-+				s.lastUpdated = savedSet.LastUpdated
-+				s.lastEtag = savedSet.LastEtag
-+				// found up to date since the content was saved
-+				if checks, kept := s.cacheFile.(adapter.RuleSetCheckCache); kept {
-+					if checked := checks.LoadRuleSetChecked(s.tag); checked.After(s.lastUpdated) {
-+						s.lastUpdated = checked
-+					}
-+				}
-+			}
-+		}
-+	}
-+}
-+
-+// startWithNothingLoaded starts a set that has neither a cached nor an initial content.
-+func (s *RemoteRuleSet) startWithNothingLoaded(ctx context.Context) {
-+	if remoteStartEmpty(s.ctx) {
-+		// nothing waits for the download: the inbounds start now, the updater fetches the
-+		// set right after the start and the callbacks tell who needs to know
-+		s.logger.Info("initial rule-set: ", s.tag, ", nothing cached: starting empty, downloading in the background")
-+		s.startEmpty()
-+		return
-+	}
-+	err := s.fetch(ctx, true)
-+	if err != nil {
-+		// Start with an empty rule-set instead of failing the whole start:
-+		// RuleSetUpdater keeps retrying until the first download succeeds.
-+		s.logger.Error("initial rule-set: ", s.tag, ", starting empty and retrying: ", logText(err))
-+		s.startEmpty()
-+	}
-+}
-+
-+// startEmpty marks a set that starts without content; the updater fetches it at once
-+// and then retries with a backoff until the first download succeeds. contentUnknown stays set
-+// until a list is in the content (commitBytes).
-+func (s *RemoteRuleSet) startEmpty() {
-+	s.startedEmpty = true
-+	// The DNS router decides its rule mode from the metadata of the referenced sets
-+	// when it starts, right after this. Until the content is known, report it as
-+	// mixed (domains and IP CIDRs): that is the only answer every later content is
-+	// compatible with under the DNS router's update validator.
-+	s.contentUnknown.Store(true)
-+}
-+
  func (s *RemoteRuleSet) Metadata() adapter.RuleSetMetadata {
 +	if s.contentUnknown.Load() {
 +		return adapter.RuleSetMetadata{ContainsIPCIDRRule: true, ContainsNonIPCIDRRule: true}
@@ -1077,7 +1186,7 @@ index f442cc6b9..42d5282a4 100644
  	return s.content.Load().metadata
  }
  
-@@ -158,7 +220,7 @@ func (s *RemoteRuleSet) DecRef() {
+@@ -158,7 +151,7 @@ func (s *RemoteRuleSet) DecRef() {
  
  func (s *RemoteRuleSet) Cleanup() {
  	if s.refs.Load() == 0 {
@@ -1086,363 +1195,143 @@ index f442cc6b9..42d5282a4 100644
  	}
  }
  
-@@ -174,19 +236,33 @@ func (s *RemoteRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSet
+@@ -174,135 +167,6 @@ func (s *RemoteRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSet
  	s.callbacks.Remove(element)
  }
  
-+// loadBytes takes a new content and runs the callbacks.
- func (s *RemoteRuleSet) loadBytes(content []byte) error {
-+	err := s.commitBytes(content)
-+	if err != nil {
-+		return err
-+	}
-+	s.notifyUpdated()
-+	return nil
-+}
-+
-+// commitBytes takes a new content without telling anyone: a download tells the callbacks
-+// once the content is in the cache file too. A rule set closed meanwhile stops reading it:
-+// the box that replaces this one reads its own, and two reads of a big list at once are
-+// the most memory an apply takes.
-+func (s *RemoteRuleSet) commitBytes(content []byte) error {
- 	var (
- 		ruleSet option.PlainRuleSetCompat
- 		err     error
- 	)
- 	switch s.options.Format {
- 	case C.RuleSetFormatSource:
+-func (s *RemoteRuleSet) loadBytes(content []byte) error {
+-	var (
+-		ruleSet option.PlainRuleSetCompat
+-		err     error
+-	)
+-	switch s.options.Format {
+-	case C.RuleSetFormatSource:
 -		ruleSet, err = json.UnmarshalExtended[option.PlainRuleSetCompat](content)
-+		ruleSet, err = domainset.ReadSourceContext(s.ctx, content)
- 		if err != nil {
- 			return err
- 		}
- 	case C.RuleSetFormatBinary:
+-		if err != nil {
+-			return err
+-		}
+-	case C.RuleSetFormatBinary:
 -		ruleSet, err = srs.Read(bytes.NewReader(content), false)
-+		ruleSet, err = srs.ReadSets(contextReader{s.ctx, bytes.NewReader(content)})
- 		if err != nil {
- 			return err
- 		}
-@@ -208,6 +284,9 @@ func (s *RemoteRuleSet) loadBytes(content []byte) error {
- 	}
- 	rules := make([]adapter.HeadlessRule, len(plainRuleSet.Rules))
- 	for i, ruleOptions := range plainRuleSet.Rules {
-+		if s.ctx.Err() != nil {
-+			return s.ctx.Err()
-+		}
- 		rules[i], err = NewHeadlessRule(s.ctx, ruleOptions)
- 		if err != nil {
- 			return E.Cause(err, "parse rule_set.rules.[", i, "]")
-@@ -219,26 +298,227 @@ func (s *RemoteRuleSet) loadBytes(content []byte) error {
- 		return err
- 	}
- 	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
-+	// after the content: Metadata must not report the empty content in between
-+	s.contentUnknown.Store(false)
-+	s.contentSize.Store(int64(len(content)))
-+	if s.ctx.Err() != nil {
-+		// closed while it parsed: Close may have dropped the content before this stored it
-+		s.content.Store(&ruleSetContent{})
-+		return s.ctx.Err()
-+	}
-+	return nil
-+}
-+
-+// contextReader ends with the error of ctx once it is done: a rule set of the binary
-+// format closed while it is read stops at the next read.
-+type contextReader struct {
-+	ctx    context.Context
-+	reader io.Reader
-+}
-+
-+func (r contextReader) Read(p []byte) (int, error) {
-+	if err := r.ctx.Err(); err != nil {
-+		return 0, err
-+	}
-+	return r.reader.Read(p)
-+}
-+
-+// notifyUpdated runs the callbacks of a new content. A download calls it once the content
-+// is saved to the cache file as well: a callback may read the set from there.
-+func (s *RemoteRuleSet) notifyUpdated() {
- 	s.access.Lock()
- 	callbacks := s.callbacks.Array()
- 	s.access.Unlock()
- 	for _, callback := range callbacks {
- 		callback(s)
- 	}
+-		if err != nil {
+-			return err
+-		}
+-	case C.RuleSetFormatText:
+-		var skipped ruletext.Skipped
+-		ruleSet, skipped, err = ruletext.ReadContext(s.ctx, content)
+-		if err != nil {
+-			return err
+-		}
+-		if skipped.Count > 0 {
+-			s.logger.Warn("rule-set ", s.tag, ": ", skipped.Count, " line(s) are neither a domain nor an IP CIDR and are left out, the first: ", logText(E.New(skipped.First)))
+-		}
+-	default:
+-		return E.New("unknown rule-set format: ", s.options.Format)
+-	}
+-	plainRuleSet, err := ruleSet.Upgrade()
+-	if err != nil {
+-		return err
+-	}
+-	rules := make([]adapter.HeadlessRule, len(plainRuleSet.Rules))
+-	for i, ruleOptions := range plainRuleSet.Rules {
+-		rules[i], err = NewHeadlessRule(s.ctx, ruleOptions)
+-		if err != nil {
+-			return E.Cause(err, "parse rule_set.rules.[", i, "]")
+-		}
+-	}
+-	metadata := buildRuleSetMetadata(plainRuleSet.Rules)
+-	err = validateRuleSetMetadataUpdate(s.ctx, s.tag, metadata)
+-	if err != nil {
+-		return err
+-	}
+-	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
+-	s.access.Lock()
+-	callbacks := s.callbacks.Array()
+-	s.access.Unlock()
+-	for _, callback := range callbacks {
+-		callback(s)
+-	}
 -	return nil
- }
- 
+-}
+-
 -func (s *RemoteRuleSet) updateOnce() {
-+// updateOnce updates the rule-set and reports whether it loaded a new list.
-+func (s *RemoteRuleSet) updateOnce() bool {
-+	s.fetchLoaded = false
- 	err := s.fetch(s.ctx, false)
- 	if err != nil {
+-	err := s.fetch(s.ctx, false)
+-	if err != nil {
 -		s.logger.Error("fetch rule-set ", s.tag, ": ", err)
 -	} else {
 -		s.Cleanup()
-+		if s.ctx.Err() != nil {
-+			// cut by the shutdown, not a failed update
-+			return false
-+		}
-+		s.fetchFailed(err)
-+		return false
-+	}
-+	if s.failures > 0 {
-+		s.logger.Info("fetch rule-set ", s.tag, ": succeeded after ", s.failures, " failed attempts")
-+		s.failures = 0
- 	}
-+	s.Cleanup()
-+	return s.fetchLoaded
- }
- 
-+// ruleSetFailureLogInterval is how often a rule-set that keeps failing to update logs its
-+// failures as an error.
-+const ruleSetFailureLogInterval = 10 * time.Minute
-+
-+// fetchFailed logs a failed update: the first of a series as an error, then a count with
-+// the last error once every ruleSetFailureLogInterval, the others at debug. A list that
-+// never came at the start is retried every 30 s, which logged 2880 errors a day.
-+func (s *RemoteRuleSet) fetchFailed(err error) {
-+	s.failures++
-+	switch {
-+	case s.failures == 1:
-+		s.failureLogged = time.Now()
-+		s.logger.Error("fetch rule-set ", s.tag, ": ", logText(err))
-+	case time.Since(s.failureLogged) >= ruleSetFailureLogInterval:
-+		s.failureLogged = time.Now()
-+		s.logger.Error("fetch rule-set ", s.tag, ": ", s.failures, " failed attempts, the last: ", logText(err))
-+	default:
-+		s.logger.Debug("fetch rule-set ", s.tag, ": ", logText(err))
-+	}
-+}
-+
-+// logText makes one line of the error of a fetch. It may carry what the server sent: the
-+// status line of the answer, the text of a rule that does not parse. That text is cut,
-+// and what is not printable in it is replaced.
-+func logText(err error) string {
-+	text := err.Error()
-+	if len(text) > 512 {
-+		text = strings.ToValidUTF8(text[:512], "") + "..."
-+	}
-+	return strings.Map(func(r rune) rune {
-+		if r == utf8.RuneError || !unicode.IsPrint(r) {
-+			return '?'
-+		}
-+		return r
-+	}, text)
-+}
-+
-+// A rule-set download must not hang the start (the inbounds listen only after every rule-set
-+// has started) nor the background updates, yet a large list on a slow router link is normal
-+// and must still load. So the start gets a short TOTAL deadline — on timeout it starts empty
-+// and the updater fills it in later — while every fetch, start or update, is bounded by a
-+// no-progress (stall) timer that fires only when the transfer delivers nothing for a while,
-+// never cutting off a slow but steady download. ruleSetMaxSize caps the bytes read into
-+// memory: a backstop against an endless stream, not a memory guarantee (parsing a list costs
-+// several times its wire size, so a genuinely large list is a separate memory concern).
-+var (
-+	ruleSetStartDeadline = 30 * time.Second
-+	ruleSetStallTimeout  = 30 * time.Second
-+	ruleSetMaxSize       = 50 << 20
-+)
-+
-+// stallResetReader resets a watchdog on every read that carries data, so a transfer making
-+// steady progress is never cut off while one that goes silent is.
-+type stallResetReader struct {
-+	reader io.Reader
-+	reset  func()
-+}
-+
-+func (r *stallResetReader) Read(p []byte) (int, error) {
-+	n, err := r.reader.Read(p)
-+	if n > 0 {
-+		r.reset()
-+	}
-+	return n, err
-+}
-+
-+// readRuleSetBody reads the body of a 200 response. What cannot be a rule-set is refused
-+// before it is held in memory: a declared length above the cap, and for the binary format a
-+// body that does not start with the magic bytes (an error or login page served with status
-+// 200). The slice is sized by the declared length, so a normal download is read without
-+// regrowing.
-+func (s *RemoteRuleSet) readRuleSetBody(response *http.Response, body io.Reader) ([]byte, error) {
-+	if response.ContentLength > int64(ruleSetMaxSize) {
-+		return nil, E.New("rule-set larger than ", ruleSetMaxSize>>20, " MB")
-+	}
-+	reader := bufio.NewReader(io.LimitReader(body, int64(ruleSetMaxSize)+1))
-+	if s.options.Format == C.RuleSetFormatBinary {
-+		head, err := reader.Peek(len(srs.MagicBytes))
-+		if err != nil && err != io.EOF {
-+			return nil, err
-+		}
-+		if !bytes.Equal(head, srs.MagicBytes[:]) {
-+			sample, _ := reader.Peek(ruleSetSampleSize)
-+			return nil, E.New("not a binary rule-set: ", describeRuleSetBody(response, response.ContentLength, sample))
-+		}
-+	}
-+	capacity := 512
-+	if response.ContentLength > 0 {
-+		// one byte more: the read that finds the end must not regrow the slice
-+		capacity = int(response.ContentLength) + 1
-+	}
-+	content := make([]byte, 0, capacity)
-+	for {
-+		if len(content) == cap(content) {
-+			content = append(content, 0)[:len(content)]
-+		}
-+		n, err := reader.Read(content[len(content):cap(content)])
-+		content = content[:len(content)+n]
-+		if err == io.EOF {
-+			break
-+		}
-+		if err != nil {
-+			return nil, err
-+		}
-+	}
-+	if len(content) > ruleSetMaxSize {
-+		return nil, E.New("rule-set larger than ", ruleSetMaxSize>>20, " MB")
-+	}
-+	return content, nil
-+}
-+
-+// ruleSetSampleSize is how much of a body that is not a rule-set an error shows.
-+const ruleSetSampleSize = 16
-+
-+// describeRuleSetBody tells a page from a damaged file in the log: the size, the declared
-+// type and the first bytes. The header and the bytes come from the server, so they are
-+// quoted and cut.
-+func describeRuleSetBody(response *http.Response, size int64, sample []byte) string {
-+	var description strings.Builder
-+	if size >= 0 {
-+		description.WriteString(strconv.FormatInt(size, 10))
-+		description.WriteString(" bytes, ")
-+	}
-+	contentType := response.Header.Get("Content-Type")
-+	if len(contentType) > 64 {
-+		contentType = contentType[:64]
-+	}
-+	description.WriteString("Content-Type ")
-+	description.WriteString(strconv.Quote(contentType))
-+	if len(sample) > ruleSetSampleSize {
-+		sample = sample[:ruleSetSampleSize]
-+	}
-+	description.WriteString(", starts with ")
-+	description.WriteString(strconv.Quote(string(sample)))
-+	return description.String()
-+}
-+
-+// fetch downloads the list through the http client of the rule-set and, while that fails, through
-+// each of its fallback clients in turn. Each way has the whole stall timeout of its own; the start
-+// deadline bounds them all. The error is that of every way.
- func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
-+	// a group that switches members closes the connections it does not know as routed
-+	// ones: a list half downloaded through it would wait for the next update_interval
-+	ctx = interrupt.ContextWithIsExternalConnection(ctx, true)
-+	ctx, cancel := context.WithCancel(ctx)
-+	defer cancel()
-+	// Fire the stall timer if the request produces nothing (no response headers, then no body
-+	// bytes) for the stall timeout; each read that carries data resets it below.
-+	var stalled atomic.Bool
-+	stall := time.AfterFunc(ruleSetStallTimeout, func() {
-+		stalled.Store(true)
-+		cancel()
-+	})
-+	defer stall.Stop()
-+	// name the bound that cut the fetch: the context errors alone read like a shutdown
-+	describe := func(err error) error {
-+		if stalled.Load() {
-+			return E.Cause(err, "no data for ", ruleSetStallTimeout)
-+		}
-+		if isStart && errors.Is(err, context.DeadlineExceeded) {
-+			return E.Cause(err, "start deadline of ", ruleSetStartDeadline, " reached")
-+		}
-+		return err
-+	}
- 	request, err := http.NewRequest("GET", s.url, nil)
- 	if err != nil {
- 		return err
-@@ -247,18 +527,32 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 		request.Header.Set("If-None-Match", s.lastEtag)
- 	}
- 	if !isStart {
+-	}
+-}
+-
+-func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
+-	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
+-	request, err := http.NewRequest("GET", s.url, nil)
+-	if err != nil {
+-		return err
+-	}
+-	if s.lastEtag != "" {
+-		request.Header.Set("If-None-Match", s.lastEtag)
+-	}
+-	if !isStart {
 -		defer s.httpClient.CloseIdleConnections()
-+		defer client.CloseIdleConnections()
- 	}
+-	}
 -	response, err := s.httpClient.Do(request.WithContext(ctx))
-+	response, err := client.Do(request.WithContext(ctx))
- 	if err != nil {
+-	if err != nil {
 -		return err
-+		if isStart {
-+			// the start fetches share pooled connections: one that stalled would carry the
-+			// next batch of rule-sets into the same wait
-+			client.Transport.(adapter.HTTPTransport).Reset()
-+		}
-+		return describe(err)
- 	}
- 	defer response.Body.Close()
-+	stall.Reset(ruleSetStallTimeout)
- 	switch response.StatusCode {
- 	case http.StatusOK:
- 	case http.StatusNotModified:
- 		s.lastUpdated = time.Now()
+-	}
+-	defer response.Body.Close()
+-	switch response.StatusCode {
+-	case http.StatusOK:
+-	case http.StatusNotModified:
+-		s.lastUpdated = time.Now()
 -		if s.cacheFile != nil {
-+		if checks, kept := s.cacheFile.(adapter.RuleSetCheckCache); kept {
-+			// the time alone: a save of the set writes the whole list again, at every
-+			// update_interval, to a cache file that may be on flash
-+			err = checks.StoreRuleSetChecked(s.tag, s.lastUpdated)
-+			if err != nil {
-+				s.logger.Error("save rule-set updated time: ", err)
-+				return nil
-+			}
-+		} else if s.cacheFile != nil {
- 			savedRuleSet := s.cacheFile.LoadRuleSet(s.tag)
- 			if savedRuleSet != nil {
- 				savedRuleSet.LastUpdated = s.lastUpdated
-@@ -275,14 +569,27 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 	default:
- 		return E.New("unexpected status: ", response.Status)
- 	}
+-			savedRuleSet := s.cacheFile.LoadRuleSet(s.tag)
+-			if savedRuleSet != nil {
+-				savedRuleSet.LastUpdated = s.lastUpdated
+-				savedRuleSet.URLHash = s.urlHash[:]
+-				err = s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
+-				if err != nil {
+-					s.logger.Error("save rule-set updated time: ", err)
+-					return nil
+-				}
+-			}
+-		}
+-		s.logger.Info("update rule-set ", s.tag, ": not modified")
+-		return nil
+-	default:
+-		return E.New("unexpected status: ", response.Status)
+-	}
 -	content, err := io.ReadAll(response.Body)
-+	body := &stallResetReader{reader: response.Body, reset: func() { stall.Reset(ruleSetStallTimeout) }}
-+	content, err := s.readRuleSetBody(response, body)
-+	// the transfer is over: parsing a large list must not look like a stalled download
-+	stall.Stop()
- 	if err != nil {
+-	if err != nil {
 -		return err
-+		return describe(err)
-+	}
-+	// a rule-set closed while its list came in does not parse it: the parse of a big list
-+	// is the most an update costs, and a box that replaces this one fetches its own
-+	if s.ctx.Err() != nil {
-+		return s.ctx.Err()
- 	}
+-	}
 -	err = s.loadBytes(content)
-+	err = s.commitBytes(content)
- 	if err != nil {
+-	if err != nil {
 -		return err
-+		return E.Cause(err, "read rule-set (", describeRuleSetBody(response, int64(len(content)), content), ")")
- 	}
-+	if s.ctx.Err() != nil {
-+		// closed during the parse: its cache file and the callbacks are closed too
-+		return s.ctx.Err()
-+	}
-+	s.fetchLoaded = true
- 	eTagHeader := response.Header.Get("Etag")
- 	if eTagHeader != "" {
- 		s.lastEtag = eTagHeader
-@@ -300,6 +607,7 @@ func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
- 		}
- 	}
- 	s.logger.Info("updated rule-set ", s.tag)
-+	s.notifyUpdated()
- 	return nil
- }
- 
-@@ -328,8 +636,10 @@ func (s *RemoteRuleSet) resolveTransport() (adapter.HTTPTransport, error) {
+-	}
+-	eTagHeader := response.Header.Get("Etag")
+-	if eTagHeader != "" {
+-		s.lastEtag = eTagHeader
+-	}
+-	s.lastUpdated = time.Now()
+-	if s.cacheFile != nil {
+-		err = s.cacheFile.SaveRuleSet(s.tag, &adapter.SavedBinary{
+-			LastUpdated: s.lastUpdated,
+-			Content:     content,
+-			LastEtag:    s.lastEtag,
+-			URLHash:     s.urlHash[:],
+-		})
+-		if err != nil {
+-			s.logger.Error("save rule-set cache: ", err)
+-		}
+-	}
+-	s.logger.Info("updated rule-set ", s.tag)
+-	return nil
+-}
+-
+ func (s *RemoteRuleSet) resolveTransport() (adapter.HTTPTransport, error) {
+ 	httpClientManager := service.FromContext[adapter.HTTPClientManager](s.ctx)
+ 	if s.options.RemoteOptions.HTTPClient != nil && !s.options.RemoteOptions.HTTPClient.IsEmpty() {
+@@ -328,8 +192,10 @@ func (s *RemoteRuleSet) resolveTransport() (adapter.HTTPTransport, error) {
  }
  
  func (s *RemoteRuleSet) Close() error {
@@ -1706,6 +1595,491 @@ index 000000000..5c0aaa25f
 +	require.True(t, next.lastUpdated.Equal(cache.checked["test"]))
 +	require.Equal(t, `"v1"`, next.lastEtag)
 +	require.NotEmpty(t, next.content.Load().rules)
++}
+diff --git a/route/rule/rule_set_remote_fetch.go b/route/rule/rule_set_remote_fetch.go
+new file mode 100644
+index 000000000..dae2a44ab
+--- /dev/null
++++ b/route/rule/rule_set_remote_fetch.go
+@@ -0,0 +1,299 @@
++package rule
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"errors"
++	"io"
++	"net/http"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"time"
++	"unicode"
++	"unicode/utf8"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/interrupt"
++	"github.com/sagernet/sing-box/common/srs"
++	C "github.com/sagernet/sing-box/constant"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// updateOnce updates the rule-set and reports whether it loaded a new list.
++func (s *RemoteRuleSet) updateOnce() bool {
++	s.fetchLoaded = false
++	err := s.fetch(s.ctx, false)
++	if err != nil {
++		if s.ctx.Err() != nil {
++			// cut by the shutdown, not a failed update
++			return false
++		}
++		s.fetchFailed(err)
++		return false
++	}
++	if s.failures > 0 {
++		s.logger.Info("fetch rule-set ", s.tag, ": succeeded after ", s.failures, " failed attempts")
++		s.failures = 0
++	}
++	s.Cleanup()
++	return s.fetchLoaded
++}
++
++// ruleSetFailureLogInterval is how often a rule-set that keeps failing to update logs its
++// failures as an error.
++const ruleSetFailureLogInterval = 10 * time.Minute
++
++// fetchFailed logs a failed update: the first of a series as an error, then a count with
++// the last error once every ruleSetFailureLogInterval, the others at debug. A list that
++// never came at the start is retried every 30 s, which logged 2880 errors a day.
++func (s *RemoteRuleSet) fetchFailed(err error) {
++	s.failures++
++	switch {
++	case s.failures == 1:
++		s.failureLogged = time.Now()
++		s.logger.Error("fetch rule-set ", s.tag, ": ", logText(err))
++	case time.Since(s.failureLogged) >= ruleSetFailureLogInterval:
++		s.failureLogged = time.Now()
++		s.logger.Error("fetch rule-set ", s.tag, ": ", s.failures, " failed attempts, the last: ", logText(err))
++	default:
++		s.logger.Debug("fetch rule-set ", s.tag, ": ", logText(err))
++	}
++}
++
++// logText makes one line of the error of a fetch. It may carry what the server sent: the
++// status line of the answer, the text of a rule that does not parse. That text is cut,
++// and what is not printable in it is replaced.
++func logText(err error) string {
++	text := err.Error()
++	if len(text) > 512 {
++		text = strings.ToValidUTF8(text[:512], "") + "..."
++	}
++	return strings.Map(func(r rune) rune {
++		if r == utf8.RuneError || !unicode.IsPrint(r) {
++			return '?'
++		}
++		return r
++	}, text)
++}
++
++// A rule-set download must not hang the start (the inbounds listen only after every rule-set
++// has started) nor the background updates, yet a large list on a slow router link is normal
++// and must still load. So the start gets a short TOTAL deadline — on timeout it starts empty
++// and the updater fills it in later — while every fetch, start or update, is bounded by a
++// no-progress (stall) timer that fires only when the transfer delivers nothing for a while,
++// never cutting off a slow but steady download. ruleSetMaxSize caps the bytes read into
++// memory: a backstop against an endless stream, not a memory guarantee (parsing a list costs
++// several times its wire size, so a genuinely large list is a separate memory concern).
++var (
++	ruleSetStartDeadline = 30 * time.Second
++	ruleSetStallTimeout  = 30 * time.Second
++	ruleSetMaxSize       = 50 << 20
++)
++
++// stallResetReader resets a watchdog on every read that carries data, so a transfer making
++// steady progress is never cut off while one that goes silent is.
++type stallResetReader struct {
++	reader io.Reader
++	reset  func()
++}
++
++func (r *stallResetReader) Read(p []byte) (int, error) {
++	n, err := r.reader.Read(p)
++	if n > 0 {
++		r.reset()
++	}
++	return n, err
++}
++
++// readRuleSetBody reads the body of a 200 response. What cannot be a rule-set is refused
++// before it is held in memory: a declared length above the cap, and for the binary format a
++// body that does not start with the magic bytes (an error or login page served with status
++// 200). The slice is sized by the declared length, so a normal download is read without
++// regrowing.
++func (s *RemoteRuleSet) readRuleSetBody(response *http.Response, body io.Reader) ([]byte, error) {
++	if response.ContentLength > int64(ruleSetMaxSize) {
++		return nil, E.New("rule-set larger than ", ruleSetMaxSize>>20, " MB")
++	}
++	reader := bufio.NewReader(io.LimitReader(body, int64(ruleSetMaxSize)+1))
++	if s.options.Format == C.RuleSetFormatBinary {
++		head, err := reader.Peek(len(srs.MagicBytes))
++		if err != nil && err != io.EOF {
++			return nil, err
++		}
++		if !bytes.Equal(head, srs.MagicBytes[:]) {
++			sample, _ := reader.Peek(ruleSetSampleSize)
++			return nil, E.New("not a binary rule-set: ", describeRuleSetBody(response, response.ContentLength, sample))
++		}
++	}
++	capacity := 512
++	if response.ContentLength > 0 {
++		// one byte more: the read that finds the end must not regrow the slice
++		capacity = int(response.ContentLength) + 1
++	}
++	content := make([]byte, 0, capacity)
++	for {
++		if len(content) == cap(content) {
++			content = append(content, 0)[:len(content)]
++		}
++		n, err := reader.Read(content[len(content):cap(content)])
++		content = content[:len(content)+n]
++		if err == io.EOF {
++			break
++		}
++		if err != nil {
++			return nil, err
++		}
++	}
++	if len(content) > ruleSetMaxSize {
++		return nil, E.New("rule-set larger than ", ruleSetMaxSize>>20, " MB")
++	}
++	return content, nil
++}
++
++// ruleSetSampleSize is how much of a body that is not a rule-set an error shows.
++const ruleSetSampleSize = 16
++
++// describeRuleSetBody tells a page from a damaged file in the log: the size, the declared
++// type and the first bytes. The header and the bytes come from the server, so they are
++// quoted and cut.
++func describeRuleSetBody(response *http.Response, size int64, sample []byte) string {
++	var description strings.Builder
++	if size >= 0 {
++		description.WriteString(strconv.FormatInt(size, 10))
++		description.WriteString(" bytes, ")
++	}
++	contentType := response.Header.Get("Content-Type")
++	if len(contentType) > 64 {
++		contentType = contentType[:64]
++	}
++	description.WriteString("Content-Type ")
++	description.WriteString(strconv.Quote(contentType))
++	if len(sample) > ruleSetSampleSize {
++		sample = sample[:ruleSetSampleSize]
++	}
++	description.WriteString(", starts with ")
++	description.WriteString(strconv.Quote(string(sample)))
++	return description.String()
++}
++
++// fetch downloads the list through the http client of the rule-set and, while that fails, through
++// each of its fallback clients in turn. Each way has the whole stall timeout of its own; the start
++// deadline bounds them all. The error is that of every way.
++func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
++	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
++	// a group that switches members closes the connections it does not know as routed
++	// ones: a list half downloaded through it would wait for the next update_interval
++	ctx = interrupt.ContextWithIsExternalConnection(ctx, true)
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	// Fire the stall timer if the request produces nothing (no response headers, then no body
++	// bytes) for the stall timeout; each read that carries data resets it below.
++	var stalled atomic.Bool
++	stall := time.AfterFunc(ruleSetStallTimeout, func() {
++		stalled.Store(true)
++		cancel()
++	})
++	defer stall.Stop()
++	// name the bound that cut the fetch: the context errors alone read like a shutdown
++	describe := func(err error) error {
++		if stalled.Load() {
++			return E.Cause(err, "no data for ", ruleSetStallTimeout)
++		}
++		if isStart && errors.Is(err, context.DeadlineExceeded) {
++			return E.Cause(err, "start deadline of ", ruleSetStartDeadline, " reached")
++		}
++		return err
++	}
++	request, err := http.NewRequest("GET", s.url, nil)
++	if err != nil {
++		return err
++	}
++	if s.lastEtag != "" {
++		request.Header.Set("If-None-Match", s.lastEtag)
++	}
++	if !isStart {
++		defer client.CloseIdleConnections()
++	}
++	response, err := client.Do(request.WithContext(ctx))
++	if err != nil {
++		if isStart {
++			// the start fetches share pooled connections: one that stalled would carry the
++			// next batch of rule-sets into the same wait
++			client.Transport.(adapter.HTTPTransport).Reset()
++		}
++		return describe(err)
++	}
++	defer response.Body.Close()
++	stall.Reset(ruleSetStallTimeout)
++	switch response.StatusCode {
++	case http.StatusOK:
++	case http.StatusNotModified:
++		s.lastUpdated = time.Now()
++		if checks, kept := s.cacheFile.(adapter.RuleSetCheckCache); kept {
++			// the time alone: a save of the set writes the whole list again, at every
++			// update_interval, to a cache file that may be on flash
++			err = checks.StoreRuleSetChecked(s.tag, s.lastUpdated)
++			if err != nil {
++				s.logger.Error("save rule-set updated time: ", err)
++				return nil
++			}
++		} else if s.cacheFile != nil {
++			savedRuleSet := s.cacheFile.LoadRuleSet(s.tag)
++			if savedRuleSet != nil {
++				savedRuleSet.LastUpdated = s.lastUpdated
++				savedRuleSet.URLHash = s.urlHash[:]
++				err = s.cacheFile.SaveRuleSet(s.tag, savedRuleSet)
++				if err != nil {
++					s.logger.Error("save rule-set updated time: ", err)
++					return nil
++				}
++			}
++		}
++		s.logger.Info("update rule-set ", s.tag, ": not modified")
++		return nil
++	default:
++		return E.New("unexpected status: ", response.Status)
++	}
++	body := &stallResetReader{reader: response.Body, reset: func() { stall.Reset(ruleSetStallTimeout) }}
++	content, err := s.readRuleSetBody(response, body)
++	// the transfer is over: parsing a large list must not look like a stalled download
++	stall.Stop()
++	if err != nil {
++		return describe(err)
++	}
++	// a rule-set closed while its list came in does not parse it: the parse of a big list
++	// is the most an update costs, and a box that replaces this one fetches its own
++	if s.ctx.Err() != nil {
++		return s.ctx.Err()
++	}
++	err = s.commitBytes(content)
++	if err != nil {
++		return E.Cause(err, "read rule-set (", describeRuleSetBody(response, int64(len(content)), content), ")")
++	}
++	if s.ctx.Err() != nil {
++		// closed during the parse: its cache file and the callbacks are closed too
++		return s.ctx.Err()
++	}
++	s.fetchLoaded = true
++	eTagHeader := response.Header.Get("Etag")
++	if eTagHeader != "" {
++		s.lastEtag = eTagHeader
++	}
++	s.lastUpdated = time.Now()
++	if s.cacheFile != nil {
++		err = s.cacheFile.SaveRuleSet(s.tag, &adapter.SavedBinary{
++			LastUpdated: s.lastUpdated,
++			Content:     content,
++			LastEtag:    s.lastEtag,
++			URLHash:     s.urlHash[:],
++		})
++		if err != nil {
++			s.logger.Error("save rule-set cache: ", err)
++		}
++	}
++	s.logger.Info("updated rule-set ", s.tag)
++	s.notifyUpdated()
++	return nil
++}
+diff --git a/route/rule/rule_set_remote_load.go b/route/rule/rule_set_remote_load.go
+new file mode 100644
+index 000000000..c534d5c95
+--- /dev/null
++++ b/route/rule/rule_set_remote_load.go
+@@ -0,0 +1,174 @@
++package rule
++
++import (
++	"bytes"
++	"context"
++	"io"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/domainset"
++	"github.com/sagernet/sing-box/common/ruletext"
++	"github.com/sagernet/sing-box/common/srs"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// loadCached takes the content of the cache file, when there is one, made from the URL of
++// the set, and when it was last downloaded or found up to date.
++func (s *RemoteRuleSet) loadCached() {
++	if s.cacheFile == nil {
++		return
++	}
++	savedSet := s.cacheFile.LoadRuleSet(s.tag)
++	if savedSet != nil {
++		if len(savedSet.URLHash) > 0 && !bytes.Equal(savedSet.URLHash, s.urlHash[:]) {
++			s.logger.Info("cached rule-set was downloaded from another URL, will refetch")
++		} else {
++			err := s.loadBytes(savedSet.Content)
++			if err != nil {
++				s.logger.Warn(E.Cause(err, "restore cached rule-set, will refetch"))
++			} else {
++				s.lastUpdated = savedSet.LastUpdated
++				s.lastEtag = savedSet.LastEtag
++				// found up to date since the content was saved
++				if checks, kept := s.cacheFile.(adapter.RuleSetCheckCache); kept {
++					if checked := checks.LoadRuleSetChecked(s.tag); checked.After(s.lastUpdated) {
++						s.lastUpdated = checked
++					}
++				}
++			}
++		}
++	}
++}
++
++// startWithNothingLoaded starts a set that has neither a cached nor an initial content.
++func (s *RemoteRuleSet) startWithNothingLoaded(ctx context.Context) {
++	if remoteStartEmpty(s.ctx) {
++		// nothing waits for the download: the inbounds start now, the updater fetches the
++		// set right after the start and the callbacks tell who needs to know
++		s.logger.Info("initial rule-set: ", s.tag, ", nothing cached: starting empty, downloading in the background")
++		s.startEmpty()
++		return
++	}
++	err := s.fetch(ctx, true)
++	if err != nil {
++		// Start with an empty rule-set instead of failing the whole start:
++		// RuleSetUpdater keeps retrying until the first download succeeds.
++		s.logger.Error("initial rule-set: ", s.tag, ", starting empty and retrying: ", logText(err))
++		s.startEmpty()
++	}
++}
++
++// startEmpty marks a set that starts without content; the updater fetches it at once
++// and then retries with a backoff until the first download succeeds. contentUnknown stays set
++// until a list is in the content (commitBytes).
++func (s *RemoteRuleSet) startEmpty() {
++	s.startedEmpty = true
++	// The DNS router decides its rule mode from the metadata of the referenced sets
++	// when it starts, right after this. Until the content is known, report it as
++	// mixed (domains and IP CIDRs): that is the only answer every later content is
++	// compatible with under the DNS router's update validator.
++	s.contentUnknown.Store(true)
++}
++
++// loadBytes takes a new content and runs the callbacks.
++func (s *RemoteRuleSet) loadBytes(content []byte) error {
++	err := s.commitBytes(content)
++	if err != nil {
++		return err
++	}
++	s.notifyUpdated()
++	return nil
++}
++
++// commitBytes takes a new content without telling anyone: a download tells the callbacks
++// once the content is in the cache file too. A rule set closed meanwhile stops reading it:
++// the box that replaces this one reads its own, and two reads of a big list at once are
++// the most memory an apply takes.
++func (s *RemoteRuleSet) commitBytes(content []byte) error {
++	// one big list at a time (rule_set_heavy.go)
++	release, err := parseTurn(s.ctx, int64(len(content)))
++	if err != nil {
++		return err
++	}
++	defer release()
++	var ruleSet option.PlainRuleSetCompat
++	switch s.options.Format {
++	case C.RuleSetFormatSource:
++		ruleSet, err = domainset.ReadSourceContext(s.ctx, content)
++		if err != nil {
++			return err
++		}
++	case C.RuleSetFormatBinary:
++		ruleSet, err = srs.ReadSets(contextReader{s.ctx, bytes.NewReader(content)})
++		if err != nil {
++			return err
++		}
++	case C.RuleSetFormatText:
++		var skipped ruletext.Skipped
++		ruleSet, skipped, err = ruletext.ReadContext(s.ctx, content)
++		if err != nil {
++			return err
++		}
++		if skipped.Count > 0 {
++			s.logger.Warn("rule-set ", s.tag, ": ", skipped.Count, " line(s) are neither a domain nor an IP CIDR and are left out, the first: ", logText(E.New(skipped.First)))
++		}
++	default:
++		return E.New("unknown rule-set format: ", s.options.Format)
++	}
++	plainRuleSet, err := ruleSet.Upgrade()
++	if err != nil {
++		return err
++	}
++	rules := make([]adapter.HeadlessRule, len(plainRuleSet.Rules))
++	for i, ruleOptions := range plainRuleSet.Rules {
++		if s.ctx.Err() != nil {
++			return s.ctx.Err()
++		}
++		rules[i], err = NewHeadlessRule(s.ctx, ruleOptions)
++		if err != nil {
++			return E.Cause(err, "parse rule_set.rules.[", i, "]")
++		}
++	}
++	metadata := buildRuleSetMetadata(plainRuleSet.Rules)
++	err = validateRuleSetMetadataUpdate(s.ctx, s.tag, metadata)
++	if err != nil {
++		return err
++	}
++	s.content.Store(&ruleSetContent{rules: rules, metadata: metadata})
++	// after the content: Metadata must not report the empty content in between
++	s.contentUnknown.Store(false)
++	s.contentSize.Store(int64(len(content)))
++	if s.ctx.Err() != nil {
++		// closed while it parsed: Close may have dropped the content before this stored it
++		s.content.Store(&ruleSetContent{})
++		return s.ctx.Err()
++	}
++	return nil
++}
++
++// contextReader ends with the error of ctx once it is done: a rule set of the binary
++// format closed while it is read stops at the next read.
++type contextReader struct {
++	ctx    context.Context
++	reader io.Reader
++}
++
++func (r contextReader) Read(p []byte) (int, error) {
++	if err := r.ctx.Err(); err != nil {
++		return 0, err
++	}
++	return r.reader.Read(p)
++}
++
++// notifyUpdated runs the callbacks of a new content. A download calls it once the content
++// is saved to the cache file as well: a callback may read the set from there.
++func (s *RemoteRuleSet) notifyUpdated() {
++	s.access.Lock()
++	callbacks := s.callbacks.Array()
++	s.access.Unlock()
++	for _, callback := range callbacks {
++		callback(s)
++	}
 +}
 diff --git a/route/rule/rule_set_remote_race_test.go b/route/rule/rule_set_remote_race_test.go
 new file mode 100644
@@ -2412,22 +2786,19 @@ index 000000000..adafc6d13
 +	return count
 +}
 diff --git a/route/rule/rule_set_updater.go b/route/rule/rule_set_updater.go
-index 66148c620..05ec7ab97 100644
+index 66148c620..58e3241dd 100644
 --- a/route/rule/rule_set_updater.go
 +++ b/route/rule/rule_set_updater.go
-@@ -1,8 +1,11 @@
- package rule
+@@ -2,8 +2,6 @@ package rule
  
  import (
-+	"cmp"
  	"context"
- 	"runtime"
-+	"slices"
-+	"sync"
- 	"time"
+-	"runtime"
+-	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -12,6 +15,22 @@ type RuleSetUpdater struct {
+ )
+@@ -12,6 +10,12 @@ type RuleSetUpdater struct {
  	ctx      context.Context
  	cancel   context.CancelFunc
  	ruleSets []*RemoteRuleSet
@@ -2437,20 +2808,10 @@ index 66148c620..05ec7ab97 100644
 +	networkReset chan struct{}
 +	// times: set before Start
 +	times ruleSetTimes
-+}
-+
-+// RuleSetUpdateSummary is what an update of the remote rule-sets came to.
-+type RuleSetUpdateSummary struct {
-+	// Total is the number of remote rule-sets.
-+	Total int
-+	// Loaded is how many of them got a new list.
-+	Loaded int
-+	// Failed is how many could not be downloaded or read.
-+	Failed int
  }
  
  func NewRuleSetUpdater(ctx context.Context, ruleSets []adapter.RuleSet) *RuleSetUpdater {
-@@ -27,9 +46,12 @@ func NewRuleSetUpdater(ctx context.Context, ruleSets []adapter.RuleSet) *RuleSet
+@@ -27,9 +31,12 @@ func NewRuleSetUpdater(ctx context.Context, ruleSets []adapter.RuleSet) *RuleSet
  	}
  	ctx, cancel := context.WithCancel(ctx)
  	return &RuleSetUpdater{
@@ -2466,10 +2827,81 @@ index 66148c620..05ec7ab97 100644
  	}
  }
  
-@@ -42,44 +64,236 @@ func (u *RuleSetUpdater) Close() error {
+@@ -41,47 +48,3 @@ func (u *RuleSetUpdater) Close() error {
+ 	u.cancel()
  	return nil
  }
- 
+-
+-func (u *RuleSetUpdater) loopUpdate() {
+-	nextUpdates := make([]time.Time, len(u.ruleSets))
+-	for i, ruleSet := range u.ruleSets {
+-		nextUpdates[i] = ruleSet.lastUpdated.Add(ruleSet.updateInterval)
+-	}
+-	timer := time.NewTimer(0)
+-	defer timer.Stop()
+-	for {
+-		select {
+-		case <-u.ctx.Done():
+-			return
+-		case <-timer.C:
+-		}
+-		now := time.Now()
+-		var updated bool
+-		for i, ruleSet := range u.ruleSets {
+-			if now.Before(nextUpdates[i]) {
+-				continue
+-			}
+-			ruleSet.updateOnce()
+-			nextUpdates[i] = now.Add(ruleSet.updateInterval)
+-			updated = true
+-		}
+-		if updated {
+-			runtime.GC()
+-		}
+-		timer.Reset(waitUntilNext(nextUpdates))
+-	}
+-}
+-
+-func waitUntilNext(nextUpdates []time.Time) time.Duration {
+-	next := nextUpdates[0]
+-	for _, nextUpdate := range nextUpdates[1:] {
+-		if nextUpdate.Before(next) {
+-			next = nextUpdate
+-		}
+-	}
+-	wait := time.Until(next)
+-	if wait < 0 {
+-		return 0
+-	}
+-	return wait
+-}
+diff --git a/route/rule/rule_set_updater_loop.go b/route/rule/rule_set_updater_loop.go
+new file mode 100644
+index 000000000..00d229449
+--- /dev/null
++++ b/route/rule/rule_set_updater_loop.go
+@@ -0,0 +1,256 @@
++package rule
++
++import (
++	"cmp"
++	"context"
++	"runtime"
++	"slices"
++	"sync"
++	"time"
++)
++
++// RuleSetUpdateSummary is what an update of the remote rule-sets came to.
++type RuleSetUpdateSummary struct {
++	// Total is the number of remote rule-sets.
++	Total int
++	// Loaded is how many of them got a new list.
++	Loaded int
++	// Failed is how many could not be downloaded or read.
++	Failed int
++}
++
 +// ruleSetUpdateConcurrency is how many rule-sets an update downloads at once, as many as
 +// the start does (route.Router): rule-sets that start empty, or that are due together,
 +// are not fetched one after another.
@@ -2558,22 +2990,20 @@ index 66148c620..05ec7ab97 100644
 +	s.next = now.Add(s.retry)
 +}
 +
- func (u *RuleSetUpdater) loopUpdate() {
--	nextUpdates := make([]time.Time, len(u.ruleSets))
++func (u *RuleSetUpdater) loopUpdate() {
 +	schedule := make([]ruleSetSchedule, len(u.ruleSets))
- 	for i, ruleSet := range u.ruleSets {
--		nextUpdates[i] = ruleSet.lastUpdated.Add(ruleSet.updateInterval)
++	for i, ruleSet := range u.ruleSets {
 +		schedule[i].next = ruleSet.lastUpdated.Round(0).Add(ruleSet.updateInterval)
- 	}
- 	timer := time.NewTimer(0)
- 	defer timer.Stop()
- 	for {
++	}
++	timer := time.NewTimer(0)
++	defer timer.Stop()
++	for {
 +		// an update asked for now takes every rule-set, due or not
 +		var reply chan RuleSetUpdateSummary
- 		select {
- 		case <-u.ctx.Done():
- 			return
- 		case <-timer.C:
++		select {
++		case <-u.ctx.Done():
++			return
++		case <-timer.C:
 +		case reply = <-u.requests:
 +		case <-u.networkReset:
 +			// what failed on the network that is gone is tried on the new one now, the
@@ -2583,25 +3013,17 @@ index 66148c620..05ec7ab97 100644
 +					schedule[i] = ruleSetSchedule{}
 +				}
 +			}
- 		}
--		now := time.Now()
--		var updated bool
--		for i, ruleSet := range u.ruleSets {
--			if now.Before(nextUpdates[i]) {
++		}
 +		now := u.times.now()
 +		var loaded bool
 +		summary := RuleSetUpdateSummary{Total: len(u.ruleSets)}
 +		var due []int
 +		for i := range u.ruleSets {
 +			if reply == nil && now.Before(schedule[i].next) {
- 				continue
- 			}
--			ruleSet.updateOnce()
--			nextUpdates[i] = now.Add(ruleSet.updateInterval)
--			updated = true
++				continue
++			}
 +			due = append(due, i)
- 		}
--		if updated {
++		}
 +		results := u.updateAll(due)
 +		if u.ctx.Err() != nil {
 +			// closed during the update: nothing recovered is told of a closed box
@@ -2632,9 +3054,8 @@ index 66148c620..05ec7ab97 100644
 +		// the old list is garbage once a new one is loaded; a failed or not-modified
 +		// update leaves nothing to collect
 +		if loaded {
- 			runtime.GC()
- 		}
--		timer.Reset(waitUntilNext(nextUpdates))
++			runtime.GC()
++		}
 +		timer.Reset(min(waitUntilNext(schedule, u.times.now()), u.times.longestSleep))
 +	}
 +}
@@ -2699,27 +3120,23 @@ index 66148c620..05ec7ab97 100644
 +func boolOrder(value bool) int {
 +	if value {
 +		return 1
- 	}
++	}
 +	return 0
- }
- 
--func waitUntilNext(nextUpdates []time.Time) time.Duration {
--	next := nextUpdates[0]
--	for _, nextUpdate := range nextUpdates[1:] {
--		if nextUpdate.Before(next) {
--			next = nextUpdate
++}
++
 +func waitUntilNext(schedule []ruleSetSchedule, now time.Time) time.Duration {
 +	next := schedule[0].next
 +	for _, set := range schedule[1:] {
 +		if set.next.Before(next) {
 +			next = set.next
- 		}
- 	}
--	wait := time.Until(next)
++		}
++	}
 +	wait := next.Sub(now)
- 	if wait < 0 {
- 		return 0
- 	}
++	if wait < 0 {
++		return 0
++	}
++	return wait
++}
 diff --git a/route/rule/rule_set_updater_test.go b/route/rule/rule_set_updater_test.go
 new file mode 100644
 index 000000000..0772e140f
