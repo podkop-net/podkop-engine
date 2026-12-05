@@ -1,0 +1,454 @@
+From fc7731713695bdc3bffd965ab22491f12305b582 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 5 Dec 2026 09:19:55 +0300
+Subject: [PATCH 78/80] tproxy: the sockets UDP is written back through are
+ kept
+
+A UDP session of a tproxy inbound is one per socket of the device, and what
+comes for the device is written back from a transparent socket bound to the
+address it came from. The writer kept one such socket, for the destination
+the session began with; for a packet from any other far end it made a socket,
+set its options, bound it, wrote and closed it. A device that talks to many
+far ends from one socket (the uTP and the DHT of a BitTorrent client, WebRTC,
+a game) paid that for every packet but those of its first far end.
+
+The inbound keeps those sockets: at most 512 in all (the connections a
+BitTorrent client holds by default: qBittorrent 500, Transmission 200), the
+one written through longest ago closed first, those of a session closed with
+it, one whose write failed not kept. Nothing comes in through them: they are
+not connected, and the TPROXY rule delivers to the listener.
+
+On an OpenWrt VM (x86-64, 2 CPUs), numbered packets from one socket of a
+client to UDP echoes through a Shadowsocks server, 2000 a second: the CPU of
+the process for a packet echoed was 198-220 us with one far end and 241-255 us
+with eight; with the sockets kept, 191-202 us and 194-205 us. No packet lost
+in either.
+
+Pdk-Feature: tproxy-writeback
+Pdk-Zone: core
+Pdk-Layer: 09
+---
+ protocol/redirect/tproxy.go                |  31 +++-
+ protocol/redirect/tproxy_writeback.go      | 175 +++++++++++++++++++++
+ protocol/redirect/tproxy_writeback_test.go | 152 ++++++++++++++++++
+ 3 files changed, 350 insertions(+), 8 deletions(-)
+ create mode 100644 protocol/redirect/tproxy_writeback.go
+ create mode 100644 protocol/redirect/tproxy_writeback_test.go
+
+diff --git a/protocol/redirect/tproxy.go b/protocol/redirect/tproxy.go
+index 2ff44a9d7..f0d568b41 100644
+--- a/protocol/redirect/tproxy.go
++++ b/protocol/redirect/tproxy.go
+@@ -34,14 +34,18 @@ type TProxy struct {
+ 	logger   log.ContextLogger
+ 	listener *listener.Listener
+ 	udpNat   *tun.UDPNat
++	// the sockets UDP is written back through from other far ends than a session's first
++	// (podkop-engine, tproxy_writeback.go)
++	writeBack *writeBackCache
+ }
+ 
+ func NewTProxy(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TProxyInboundOptions) (adapter.Inbound, error) {
+ 	tproxy := &TProxy{
+-		Adapter: inbound.NewAdapter(C.TypeTProxy, tag),
+-		ctx:     ctx,
+-		router:  router,
+-		logger:  logger,
++		Adapter:   inbound.NewAdapter(C.TypeTProxy, tag),
++		ctx:       ctx,
++		router:    router,
++		logger:    logger,
++		writeBack: newWriteBackCache(writeBackMost),
+ 	}
+ 	var udpTimeout time.Duration
+ 	if options.UDPTimeout != 0 {
+@@ -128,6 +132,7 @@ func (t *TProxy) preparePacketConnection(source M.Socksaddr, destination M.Socks
+ 		listener:    t.listener,
+ 		source:      source.AddrPort(),
+ 		destination: destination,
++		writeBack:   t.writeBack,
+ 	}
+ 	return true, ctx, writer, func(it error) {
+ 		writer.close()
+@@ -142,17 +147,20 @@ type tproxyPacketWriter struct {
+ 	access      sync.Mutex
+ 	conn        *net.UDPConn
+ 	closed      bool
++	writeBack   *writeBackCache
+ }
+ 
+ func (w *tproxyPacketWriter) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+ 	defer buffer.Release()
+ 	if destination != w.destination {
+-		conn, err := w.listenPacket(destination)
++		// the socket of this far end is kept (podkop-engine, tproxy_writeback.go)
++		socket, err := w.writeBack.take(w, destination)
+ 		if err != nil {
+ 			return err
+ 		}
+-		defer conn.Close()
+-		return common.Error(conn.WriteToUDPAddrPort(buffer.Bytes(), w.source))
++		_, err = socket.conn.WriteToUDPAddrPort(buffer.Bytes(), w.source)
++		w.writeBack.release(socket, err != nil)
++		return err
+ 	}
+ 	conn, err := w.cachedConn()
+ 	if err != nil {
+@@ -190,7 +198,14 @@ func (w *tproxyPacketWriter) listenPacket(destination M.Socksaddr) (*net.UDPConn
+ 
+ func (w *tproxyPacketWriter) close() {
+ 	w.access.Lock()
+-	defer w.access.Unlock()
+ 	w.closed = true
+ 	common.Close(common.PtrOrNil(w.conn))
++	w.access.Unlock()
++	w.writeBack.drop(w)
++}
++
++func (w *tproxyPacketWriter) isClosed() bool {
++	w.access.Lock()
++	defer w.access.Unlock()
++	return w.closed
+ }
+diff --git a/protocol/redirect/tproxy_writeback.go b/protocol/redirect/tproxy_writeback.go
+new file mode 100644
+index 000000000..b071e2b2c
+--- /dev/null
++++ b/protocol/redirect/tproxy_writeback.go
+@@ -0,0 +1,175 @@
++package redirect
++
++import (
++	"container/list"
++	"net"
++	"net/netip"
++	"sync"
++
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++// The sockets a tproxy inbound writes UDP back through (podkop-engine).
++//
++// A UDP session of a tproxy inbound is one per socket of the device (the mapping is
++// endpoint-independent unless the options say otherwise), and what comes for the device is
++// written back from a transparent socket bound to the address it came from. The writer of a
++// session kept one such socket, for the destination the session began with. For a packet
++// from any other far end it made a socket, set two options, bound it, wrote and closed it:
++// five system calls more for each packet. A device that talks to many far ends from one
++// socket (the uTP and the DHT of a BitTorrent client, WebRTC, a game) pays that for every
++// packet but those of its first far end. On an OpenWrt VM, a packet echoed through a
++// Shadowsocks server from one of eight far ends cost 241-255 µs of the process's CPU, from a
++// single far end 198-220 µs (lab/runs/2026-12-05-r31-wider, s6h); with the sockets kept,
++// 194-205 µs from either.
++//
++// The inbound keeps those sockets: at most writeBackMost of them in all, the one written
++// through longest ago closed first, and those of a session closed with the session. A
++// socket whose write fails is not kept. Nothing comes in through these sockets: they are
++// not connected, and the TPROXY rule delivers to the listener of the inbound.
++
++// writeBackMost is how many of those sockets an inbound keeps: the connections BitTorrent
++// clients hold in all by default (qBittorrent 500, Transmission 200), so every peer of a
++// client can have one. Each is a file descriptor.
++const writeBackMost = 512
++
++type writeBackKey struct {
++	writer *tproxyPacketWriter
++	farEnd netip.AddrPort
++}
++
++type writeBackSocket struct {
++	key     writeBackKey
++	conn    *net.UDPConn
++	element *list.Element // nil once out of the cache
++	writes  int           // in flight
++}
++
++type writeBackCache struct {
++	access  sync.Mutex
++	sockets map[writeBackKey]*writeBackSocket
++	order   list.List // the front was written through last
++	most    int
++	// listen makes the socket of a far end (tproxyPacketWriter.listenPacket)
++	listen func(writer *tproxyPacketWriter, farEnd M.Socksaddr) (*net.UDPConn, error)
++}
++
++func newWriteBackCache(most int) *writeBackCache {
++	return &writeBackCache{
++		sockets: make(map[writeBackKey]*writeBackSocket),
++		most:    most,
++		listen: func(writer *tproxyPacketWriter, farEnd M.Socksaddr) (*net.UDPConn, error) {
++			return writer.listenPacket(farEnd)
++		},
++	}
++}
++
++// take gives the socket of the writer for a far end, a new one when none is kept; release
++// follows the write.
++func (c *writeBackCache) take(writer *tproxyPacketWriter, farEnd M.Socksaddr) (*writeBackSocket, error) {
++	key := writeBackKey{writer, farEnd.AddrPort()}
++	c.access.Lock()
++	if socket := c.sockets[key]; socket != nil {
++		c.order.MoveToFront(socket.element)
++		socket.writes++
++		c.access.Unlock()
++		return socket, nil
++	}
++	c.access.Unlock()
++	// the system calls are made outside the lock
++	conn, err := c.listen(writer, farEnd)
++	if err != nil {
++		return nil, err
++	}
++	socket := &writeBackSocket{key: key, conn: conn, writes: 1}
++	// a far end without an address is not kept
++	if !key.farEnd.IsValid() {
++		return socket, nil
++	}
++	var closing []*net.UDPConn
++	c.access.Lock()
++	// neither is anything for a session that has ended. Asked under the lock: the session
++	// is marked closed before its sockets are dropped, so one put in here before the drop is
++	// dropped, and after it the mark is seen
++	if writer.isClosed() {
++		c.access.Unlock()
++		return socket, nil
++	}
++	if kept := c.sockets[key]; kept != nil {
++		// another packet of the far end made its socket meanwhile
++		c.order.MoveToFront(kept.element)
++		kept.writes++
++		c.access.Unlock()
++		conn.Close()
++		return kept, nil
++	}
++	socket.element = c.order.PushFront(socket)
++	c.sockets[key] = socket
++	for c.order.Len() > c.most {
++		if conn := c.forget(c.order.Back().Value.(*writeBackSocket)); conn != nil {
++			closing = append(closing, conn)
++		}
++	}
++	c.access.Unlock()
++	for _, conn := range closing {
++		conn.Close()
++	}
++	return socket, nil
++}
++
++// forget takes a socket out of the cache and returns its connection when nothing writes
++// through it: the caller closes it, outside the lock. A socket in use is closed by the
++// release of its last write.
++func (c *writeBackCache) forget(socket *writeBackSocket) *net.UDPConn {
++	if socket.element == nil {
++		return nil
++	}
++	c.order.Remove(socket.element)
++	socket.element = nil
++	delete(c.sockets, socket.key)
++	if socket.writes > 0 {
++		return nil
++	}
++	return socket.conn
++}
++
++// release ends a write through a socket; failed says the write failed, and the socket is
++// not kept.
++func (c *writeBackCache) release(socket *writeBackSocket, failed bool) {
++	c.access.Lock()
++	socket.writes--
++	if failed {
++		c.forget(socket)
++	}
++	closeNow := socket.element == nil && socket.writes == 0
++	c.access.Unlock()
++	if closeNow {
++		socket.conn.Close()
++	}
++}
++
++// drop closes the sockets of a session that has ended.
++func (c *writeBackCache) drop(writer *tproxyPacketWriter) {
++	var closing []*net.UDPConn
++	c.access.Lock()
++	for element := c.order.Front(); element != nil; {
++		next := element.Next()
++		if socket := element.Value.(*writeBackSocket); socket.key.writer == writer {
++			if conn := c.forget(socket); conn != nil {
++				closing = append(closing, conn)
++			}
++		}
++		element = next
++	}
++	c.access.Unlock()
++	for _, conn := range closing {
++		conn.Close()
++	}
++}
++
++// kept is how many sockets the cache holds.
++func (c *writeBackCache) kept() int {
++	c.access.Lock()
++	defer c.access.Unlock()
++	return c.order.Len()
++}
+diff --git a/protocol/redirect/tproxy_writeback_test.go b/protocol/redirect/tproxy_writeback_test.go
+new file mode 100644
+index 000000000..0c3acefbc
+--- /dev/null
++++ b/protocol/redirect/tproxy_writeback_test.go
+@@ -0,0 +1,152 @@
++package redirect
++
++import (
++	"errors"
++	"net"
++	"net/netip"
++	"sync/atomic"
++	"testing"
++
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++)
++
++// newTestWriteBack is a cache whose sockets are plain UDP sockets of the loopback: what is
++// tested is which sockets are kept, not the transparent bind.
++func newTestWriteBack(t *testing.T, most int) (*writeBackCache, *atomic.Int32) {
++	cache := newWriteBackCache(most)
++	var made atomic.Int32
++	cache.listen = func(writer *tproxyPacketWriter, farEnd M.Socksaddr) (*net.UDPConn, error) {
++		made.Add(1)
++		return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	}
++	t.Cleanup(func() {
++		for cache.order.Len() > 0 {
++			if conn := cache.forget(cache.order.Back().Value.(*writeBackSocket)); conn != nil {
++				conn.Close()
++			}
++		}
++	})
++	return cache, &made
++}
++
++func farEnd(last byte) M.Socksaddr {
++	return M.SocksaddrFromNetIP(netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, last}), 6881))
++}
++
++func isOpen(conn *net.UDPConn) bool {
++	_, err := conn.WriteToUDPAddrPort([]byte{0}, netip.MustParseAddrPort("127.0.0.1:9"))
++	return !errors.Is(err, net.ErrClosed)
++}
++
++// A second packet of a far end goes through the socket of the first, a session has its own
++// sockets, and the close of a session closes its sockets and no other's.
++func TestWriteBackSocketsAreKept(t *testing.T) {
++	cache, made := newTestWriteBack(t, 8)
++	one, other := &tproxyPacketWriter{writeBack: cache}, &tproxyPacketWriter{writeBack: cache}
++
++	first, err := cache.take(one, farEnd(1))
++	require.NoError(t, err)
++	cache.release(first, false)
++	again, err := cache.take(one, farEnd(1))
++	require.NoError(t, err)
++	cache.release(again, false)
++	require.Same(t, first, again)
++	require.Equal(t, int32(1), made.Load(), "one socket for two packets of a far end")
++
++	second, err := cache.take(one, farEnd(2))
++	require.NoError(t, err)
++	cache.release(second, false)
++	theirs, err := cache.take(other, farEnd(1))
++	require.NoError(t, err)
++	cache.release(theirs, false)
++	require.NotSame(t, first, theirs, "the far end of another session is another socket")
++	require.Equal(t, 3, cache.kept())
++
++	one.close()
++	require.Equal(t, 1, cache.kept())
++	require.False(t, isOpen(first.conn))
++	require.False(t, isOpen(second.conn))
++	require.True(t, isOpen(theirs.conn))
++
++	// a packet that comes after the session ended is written and its socket not kept
++	late, err := cache.take(one, farEnd(3))
++	require.NoError(t, err)
++	require.True(t, isOpen(late.conn))
++	cache.release(late, false)
++	require.False(t, isOpen(late.conn))
++	require.Equal(t, 1, cache.kept())
++}
++
++// Past the most, the socket written through longest ago is closed; one in use then is closed
++// when its write ends; a socket whose write failed is not kept.
++func TestWriteBackSocketsAreBounded(t *testing.T) {
++	cache, made := newTestWriteBack(t, 3)
++	writer := &tproxyPacketWriter{writeBack: cache}
++	sockets := make([]*writeBackSocket, 5)
++	take := func(last byte) *writeBackSocket {
++		socket, err := cache.take(writer, farEnd(last))
++		require.NoError(t, err)
++		return socket
++	}
++	for i := 1; i <= 3; i++ {
++		sockets[i] = take(byte(i))
++		cache.release(sockets[i], false)
++	}
++	// the first is written through again: the second is the oldest now
++	cache.release(take(1), false)
++	sockets[4] = take(4)
++	cache.release(sockets[4], false)
++	require.Equal(t, 3, cache.kept())
++	require.True(t, isOpen(sockets[1].conn))
++	require.False(t, isOpen(sockets[2].conn), "the one written through longest ago")
++	require.True(t, isOpen(sockets[3].conn))
++
++	// the third is in use while two more far ends push it out
++	busy := take(3)
++	cache.release(take(1), false)
++	cache.release(take(4), false)
++	cache.release(take(5), false)
++	require.Equal(t, 3, cache.kept())
++	require.True(t, isOpen(busy.conn), "a socket in use is not closed under the write")
++	cache.release(busy, false)
++	require.False(t, isOpen(busy.conn))
++
++	// a failed write: the next packet of the far end makes a new socket
++	before := made.Load()
++	failed := take(5)
++	cache.release(failed, true)
++	require.False(t, isOpen(failed.conn))
++	require.Equal(t, 2, cache.kept())
++	cache.release(take(5), false)
++	require.Equal(t, before+1, made.Load())
++}
++
++// Many writers at once: nothing is left open or counted wrong (run with -race).
++func TestWriteBackSocketsConcurrently(t *testing.T) {
++	cache, _ := newTestWriteBack(t, 4)
++	writers := []*tproxyPacketWriter{{writeBack: cache}, {writeBack: cache}}
++	done := make(chan struct{})
++	for g := 0; g < 8; g++ {
++		go func(g int) {
++			defer func() { done <- struct{}{} }()
++			for i := 0; i < 400; i++ {
++				socket, err := cache.take(writers[g%2], farEnd(byte(1+(g+i)%7)))
++				if err != nil {
++					t.Error(err)
++					return
++				}
++				_, err = socket.conn.WriteToUDPAddrPort([]byte{0}, netip.MustParseAddrPort("127.0.0.1:9"))
++				cache.release(socket, err != nil)
++			}
++		}(g)
++	}
++	for g := 0; g < 8; g++ {
++		<-done
++	}
++	require.LessOrEqual(t, cache.kept(), 4)
++	writers[0].close()
++	writers[1].close()
++	require.Zero(t, cache.kept())
++}
+-- 
+2.53.0
+

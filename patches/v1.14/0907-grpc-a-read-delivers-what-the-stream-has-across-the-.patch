@@ -1,0 +1,448 @@
+From 48d348cb6c924b7aa8109970e0db3658b39e8187 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 5 Dec 2026 09:40:15 +0300
+Subject: [PATCH 79/80] grpc: a read delivers what the stream has, across the
+ messages
+
+The client of the gRPC transport read a stream through a buffer of 4 KiB and
+delivered one message a read, in two steps: what the buffer had taken of the
+message with its header, then the rest. An Xray server sends messages of
+8 KiB, so a download reached the device in pieces of 4 KiB, a write for each.
+
+A read now delivers what the stream has, across the messages, as much as the
+buffer of the caller takes. What is read ahead of it sits in a buffer of the
+pool, given back as soon as it is empty: 32 KiB while a download runs, the
+few bytes of a header while the connection waits for data (the buffer of
+before stayed with every connection, 4 KiB). A message as long as the buffer
+of the caller is read straight into it.
+
+On an OpenWrt VM (x86-64), a download of 256 MB through one Xray server,
+VLESS over TLS, three rounds: the CPU of the process for a GB was 8.9-10.3 s
+through gRPC at 138-155 MB/s (XHTTP on the same HTTP/2 client: 6.0-6.8 s,
+no transport: 1.6-2.3 s); now 3.0-3.2 s at 421-458 MB/s.
+
+Pdk-Feature: grpc-read
+Pdk-Zone: protocols
+Pdk-Layer: 09
+---
+ transport/v2raygrpclite/conn.go           | 182 +++++++++++++++++-----
+ transport/v2raygrpclite/conn_read_test.go | 157 +++++++++++++++++++
+ 2 files changed, 301 insertions(+), 38 deletions(-)
+ create mode 100644 transport/v2raygrpclite/conn_read_test.go
+
+diff --git a/transport/v2raygrpclite/conn.go b/transport/v2raygrpclite/conn.go
+index 2fd3d4a1e..33b5bc36e 100644
+--- a/transport/v2raygrpclite/conn.go
++++ b/transport/v2raygrpclite/conn.go
+@@ -1,7 +1,6 @@
+ package v2raygrpclite
+ 
+ import (
+-	std_bufio "bufio"
+ 	"context"
+ 	"encoding/binary"
+ 	"io"
+@@ -15,6 +14,7 @@ import (
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/baderror"
+ 	"github.com/sagernet/sing/common/buf"
++	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/common/varbin"
+@@ -25,8 +25,11 @@ import (
+ var _ net.Conn = (*GunConn)(nil)
+ 
+ type GunConn struct {
+-	rawReader     io.Reader
+-	reader        *std_bufio.Reader
++	rawReader io.Reader
++	// what was read of the stream and is not delivered yet, and the error the stream ended
++	// with (podkop-engine, see read)
++	buffered      *buf.Buffer
++	readErr       error
+ 	writer        io.Writer
+ 	flusher       http.Flusher
+ 	create        chan struct{}
+@@ -41,7 +44,6 @@ type GunConn struct {
+ func newGunConn(reader io.Reader, writer io.Writer, flusher http.Flusher) *GunConn {
+ 	return &GunConn{
+ 		rawReader: reader,
+-		reader:    std_bufio.NewReader(reader),
+ 		writer:    writer,
+ 		flusher:   flusher,
+ 	}
+@@ -63,7 +65,6 @@ func (c *GunConn) setup(reader io.Reader, err error) {
+ 	} else {
+ 		if reader != nil {
+ 			c.rawReader = reader
+-			c.reader = std_bufio.NewReader(reader)
+ 		}
+ 		c.err = err
+ 		if err != nil && c.cancel != nil {
+@@ -84,52 +85,153 @@ func (c *GunConn) Read(b []byte) (n int, err error) {
+ 	return n, baderror.WrapH2(err)
+ }
+ 
+-func (c *GunConn) read(b []byte) (n int, err error) {
+-	if c.create != nil {
+-		<-c.create
+-		if c.err != nil {
+-			return 0, c.err
+-		}
+-	}
++// The messages of a stream are read through a buffer of this side (podkop-engine).
++//
++// A read used to deliver one message, in two steps: what a 4 KiB buffer had taken of it
++// with its header, then the rest. An Xray server sends messages of 8 KiB, so a download
++// went to the device in pieces of 4 KiB, a write for each: 8.9-10.3 s of CPU a GB on an
++// OpenWrt VM, where XHTTP on the same HTTP/2 client took 6.0-6.8 s (lab/runs/
++// 2026-12-05-r31-wider, m4).
++//
++// Now a read delivers what the stream has, across the messages, as much as its buffer takes:
++// 3.0-3.2 s a GB there. What is read ahead is kept in a buffer of the pool that is given
++// back as soon as it is empty: 32 KiB while a download runs, and the few bytes of a header
++// while the connection waits (waitData), where the buffer of before stayed, 4 KiB, with
++// every connection.
++const (
++	// gunHeaderMost is the longest header of a message: the 5 bytes of gRPC, the tag of the
++	// field and its length
++	gunHeaderMost = 5 + 1 + binary.MaxVarintLen64
++	gunReadBuffer = buf.BufferSize
++)
+ 
+-	if c.readRemaining > 0 {
+-		if uint64(len(b)) > c.readRemaining {
+-			b = b[:c.readRemaining]
+-		}
+-		n, err = c.reader.Read(b)
+-		c.readRemaining -= uint64(n)
+-		return
++// gunHeader reads the header a message begins with: the length of its data and of the header
++// itself; whole is false while the header is not all there.
++func gunHeader(b []byte) (dataLen uint64, headerLen int, whole bool, err error) {
++	if len(b) < 7 {
++		return 0, 0, false, nil
+ 	}
+-
+-	_, err = c.reader.Discard(6)
+-	if err != nil {
+-		return
++	dataLen, n := binary.Uvarint(b[6:])
++	switch {
++	case n > 0:
++		return dataLen, 6 + n, true, nil
++	case n < 0 || len(b) >= gunHeaderMost:
++		return 0, 0, false, E.New("gun: malformed message header")
++	default:
++		return 0, 0, false, nil
+ 	}
++}
+ 
+-	dataLen, err := binary.ReadUvarint(c.reader)
++// fill reads the stream once into the buffer of what was read ahead, a new one of size when
++// there is none. It returns an error only when nothing came with it; an error that came with
++// bytes is kept for the read after them.
++func (c *GunConn) fill(size int) error {
++	if c.readErr != nil {
++		return c.readErr
++	}
++	switch {
++	case c.buffered == nil:
++		c.buffered = buf.NewSize(size)
++	case c.buffered.FreeLen() == 0:
++		// the start of a header at the very end of the buffer: it moves to a new one
++		rest := buf.NewSize(max(size, c.buffered.Len()+gunHeaderMost))
++		common.Must1(rest.Write(c.buffered.Bytes()))
++		c.buffered.Release()
++		c.buffered = rest
++	}
++	n, err := c.buffered.ReadOnceFrom(c.rawReader)
+ 	if err != nil {
+-		return
++		c.readErr = err
+ 	}
++	if n == 0 {
++		c.release()
++		return err
++	}
++	return nil
++}
+ 
+-	c.readRemaining = dataLen
+-	if uint64(len(b)) > dataLen {
+-		b = b[:dataLen]
++// release gives the buffer back when all of it was delivered.
++func (c *GunConn) release() {
++	if c.buffered != nil && c.buffered.IsEmpty() {
++		c.buffered.Release()
++		c.buffered = nil
+ 	}
++}
+ 
+-	n, err = c.reader.Read(b)
+-	c.readRemaining -= uint64(n)
+-	return
++func (c *GunConn) read(b []byte) (n int, err error) {
++	if c.create != nil {
++		<-c.create
++		if c.err != nil {
++			return 0, c.err
++		}
++	}
++	for n < len(b) {
++		if c.readRemaining == 0 {
++			// the header of the next message
++			var header []byte
++			if c.buffered != nil {
++				header = c.buffered.Bytes()
++			}
++			dataLen, headerLen, whole, headerErr := gunHeader(header)
++			if headerErr != nil {
++				return n, headerErr
++			}
++			if !whole {
++				// what is in hand is delivered before a message that has not come yet
++				if n > 0 {
++					return n, nil
++				}
++				err = c.fill(gunHeaderMost)
++				if err != nil {
++					return 0, err
++				}
++				continue
++			}
++			c.buffered.Advance(headerLen)
++			c.release()
++			c.readRemaining = dataLen
++			continue
++		}
++		if c.buffered != nil {
++			taken := copy(b[n:], c.buffered.To(int(min(uint64(c.buffered.Len()), c.readRemaining))))
++			c.buffered.Advance(taken)
++			c.release()
++			n += taken
++			c.readRemaining -= uint64(taken)
++			continue
++		}
++		// Inside a message, nothing read ahead: its next bytes are on their way, the server
++		// wrote the message whole. One that fills the buffer of the caller goes straight
++		// into it; a shorter one is read with what follows it.
++		if room := b[n:]; c.readRemaining >= uint64(len(room)) {
++			if c.readErr != nil {
++				return n, c.readErr
++			}
++			var read int
++			read, err = c.rawReader.Read(room)
++			if err != nil {
++				c.readErr = err
++			}
++			n += read
++			c.readRemaining -= uint64(read)
++			return n, err
++		}
++		err = c.fill(gunReadBuffer)
++		if err != nil {
++			return n, err
++		}
++	}
++	return n, nil
+ }
+ 
+-// CreateReadWaiter lets the copy loop wait for the next bytes in the frame reader's own
+-// buffer before it takes a buffer (podkop-engine, see common/readwait).
++// CreateReadWaiter lets the copy loop wait for the next bytes of the stream before it takes
++// a buffer (podkop-engine, see common/readwait).
+ func (c *GunConn) CreateReadWaiter() (N.ReadWaiter, bool) {
+ 	return readwait.NewPeekWaiter(c, c.waitData), true
+ }
+ 
+-// waitData waits at the start of a message only: Peek fills the reader's 4 KiB buffer,
+-// and a read then gets no more than that, while inside a message a read with the copy
+-// loop's buffer goes past the empty reader buffer to the body directly.
++// waitData waits for the header of the next message, in a buffer of its size: inside a
++// message, or with a header read ahead, the read has something to go on with.
+ func (c *GunConn) waitData() error {
+ 	if c.create != nil {
+ 		<-c.create
+@@ -140,8 +242,12 @@ func (c *GunConn) waitData() error {
+ 	if c.readRemaining > 0 {
+ 		return nil
+ 	}
+-	_, err := c.reader.Peek(1)
+-	return err
++	if c.buffered != nil {
++		if _, _, whole, _ := gunHeader(c.buffered.Bytes()); whole {
++			return nil
++		}
++	}
++	return c.fill(gunHeaderMost)
+ }
+ 
+ func (c *GunConn) Write(b []byte) (n int, err error) {
+diff --git a/transport/v2raygrpclite/conn_read_test.go b/transport/v2raygrpclite/conn_read_test.go
+new file mode 100644
+index 000000000..52b8d6f66
+--- /dev/null
++++ b/transport/v2raygrpclite/conn_read_test.go
+@@ -0,0 +1,157 @@
++package v2raygrpclite
++
++import (
++	"bytes"
++	"encoding/binary"
++	"io"
++	"math/rand"
++	"testing"
++
++	"github.com/sagernet/sing/common/varbin"
++
++	"github.com/stretchr/testify/require"
++)
++
++// gunMessage frames data the way a server does.
++func gunMessage(data []byte) []byte {
++	varLen := varbin.UvarintLen(uint64(len(data)))
++	message := make([]byte, 6+varLen, 6+varLen+len(data))
++	binary.BigEndian.PutUint32(message[1:5], uint32(1+varLen+len(data)))
++	message[5] = 0x0A
++	binary.PutUvarint(message[6:], uint64(len(data)))
++	return append(message, data...)
++}
++
++// pieceReader gives a stream in pieces of the sizes drawn, and records how much room each
++// read offered.
++type pieceReader struct {
++	data   []byte
++	random *rand.Rand
++	most   int
++	rooms  []int
++}
++
++func (r *pieceReader) Read(p []byte) (int, error) {
++	r.rooms = append(r.rooms, len(p))
++	if len(r.data) == 0 {
++		return 0, io.EOF
++	}
++	n := min(len(p), len(r.data))
++	if r.most > 0 {
++		n = min(n, 1+r.random.Intn(r.most))
++	}
++	copy(p, r.data[:n])
++	r.data = r.data[n:]
++	return n, nil
++}
++
++// Whatever the sizes of the messages, of the pieces the stream comes in and of the buffer of
++// the reader, the data of the messages comes out whole and in order, with and without the
++// wait for data before a read.
++func TestGunReadAcrossMessages(t *testing.T) {
++	random := rand.New(rand.NewSource(1))
++	var stream, data []byte
++	for i := 0; i < 60; i++ {
++		size := random.Intn(12000)
++		switch i % 10 {
++		case 3:
++			size = 0
++		case 5:
++			size = random.Intn(20)
++		case 7:
++			size = 70000
++		}
++		message := make([]byte, size)
++		random.Read(message)
++		data = append(data, message...)
++		stream = append(stream, gunMessage(message)...)
++	}
++	for _, most := range []int{1, 3, 17, 1000, 5000, 0} {
++		for _, room := range []int{1, 7, 100, 4096, 32768, 65536} {
++			for _, wait := range []bool{false, true} {
++				conn := newGunConn(&pieceReader{data: stream, random: rand.New(rand.NewSource(int64(most + room))), most: most}, nil, nil)
++				var got []byte
++				buffer := make([]byte, room)
++				for {
++					if wait {
++						// its error is the read's to tell
++						_ = conn.waitData()
++					}
++					n, err := conn.read(buffer)
++					got = append(got, buffer[:n]...)
++					if err != nil {
++						require.ErrorIs(t, err, io.EOF)
++						break
++					}
++					require.NotZero(t, n, "a read without data and without an error")
++				}
++				require.True(t, bytes.Equal(data, got), "pieces of %d, a buffer of %d, wait %v: %d bytes of %d", most, room, wait, len(got), len(data))
++				require.Nil(t, conn.buffered, "the buffer is given back at the end")
++			}
++		}
++	}
++}
++
++// A read delivers what the stream has across the messages: a buffer of 32 KiB is filled from
++// messages of 8 KiB, where a read used to bring 4 KiB. While the connection waits it holds
++// room for a header only.
++func TestGunReadDeliversWhatTheStreamHas(t *testing.T) {
++	var stream []byte
++	for i := 0; i < 16; i++ {
++		stream = append(stream, gunMessage(make([]byte, 8192))...)
++	}
++	reader := &pieceReader{data: stream}
++	conn := newGunConn(reader, nil, nil)
++	require.NoError(t, conn.waitData())
++	require.Equal(t, []int{gunHeaderMost}, reader.rooms, "the wait reads into a buffer of a header")
++	buffer := make([]byte, 32768)
++	n, err := conn.read(buffer)
++	require.NoError(t, err)
++	require.Equal(t, len(buffer), n)
++	// one read of the stream brought the data of four messages but 16 bytes, which the last
++	// read put into what was left of the buffer
++	require.Equal(t, []int{gunHeaderMost, gunReadBuffer, 16}, reader.rooms)
++
++	// a message longer than the buffer of the reader goes straight into it
++	big := &pieceReader{data: gunMessage(make([]byte, 200000))}
++	conn = newGunConn(big, nil, nil)
++	total := 0
++	for {
++		n, err = conn.read(buffer)
++		total += n
++		if err != nil {
++			break
++		}
++	}
++	require.Equal(t, 200000, total)
++	require.Contains(t, big.rooms, len(buffer), "read into the buffer of the caller")
++}
++
++// A stream that ends inside a header or inside a message ends the read with its error after
++// what came; a header that is no header is an error.
++func TestGunReadEnds(t *testing.T) {
++	whole := gunMessage([]byte("first"))
++	for _, cut := range []int{1, 5, 6} {
++		conn := newGunConn(&pieceReader{data: append(append([]byte{}, whole...), gunMessage([]byte("second"))[:cut]...)}, nil, nil)
++		buffer := make([]byte, 64)
++		n, err := conn.read(buffer)
++		require.NoError(t, err)
++		require.Equal(t, "first", string(buffer[:n]))
++		_, err = conn.read(buffer)
++		require.ErrorIs(t, err, io.EOF, "a header cut after %d bytes", cut)
++	}
++	// inside the data of a message
++	conn := newGunConn(&pieceReader{data: gunMessage(make([]byte, 100))[:50]}, nil, nil)
++	buffer := make([]byte, 64)
++	n, err := conn.read(buffer)
++	if err == nil {
++		require.Equal(t, 50-7, n)
++		_, err = conn.read(buffer)
++	}
++	require.ErrorIs(t, err, io.EOF)
++
++	malformed := append([]byte{0, 0, 0, 0, 0, 0x0A}, bytes.Repeat([]byte{0xFF}, 12)...)
++	conn = newGunConn(&pieceReader{data: malformed}, nil, nil)
++	_, err = conn.read(buffer)
++	require.ErrorContains(t, err, "malformed")
++}
+-- 
+2.53.0
+

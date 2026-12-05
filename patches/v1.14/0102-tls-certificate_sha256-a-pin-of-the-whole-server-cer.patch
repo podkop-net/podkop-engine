@@ -1,7 +1,7 @@
 From a5f1eff661679b646eddfeb866132019a11204f1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:00:56 +0300
-Subject: [PATCH 04/77] tls: certificate_sha256, a pin of the whole server
+Subject: [PATCH 04/80] tls: certificate_sha256, a pin of the whole server
  certificate
 
 Upstream e7ad8a875 (sing-box 1.15.0-alpha.13), carried back as it is: certificate_sha256 for

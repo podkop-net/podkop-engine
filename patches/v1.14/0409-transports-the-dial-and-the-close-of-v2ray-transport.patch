@@ -1,7 +1,7 @@
 From 28798874f41264339d2b979e7cca4bed8d4615c7 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 45/77] transports: the dial and the close of v2ray transports
+Subject: [PATCH 45/80] transports: the dial and the close of v2ray transports
 
 A failed HTTP/2 dial frees the handshake write with its error; QUIC streams and gRPC lite wait for
 data without a buffer; the end of the dial context reaches the upgrade of websocket and httpupgrade;

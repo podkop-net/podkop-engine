@@ -1,7 +1,7 @@
 From 38e29aa1d1ec2f641b2f0c6af0881df817af5d7f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 19/77] probesock, hooks in upstream files: the TCP of a probe
+Subject: [PATCH 19/80] probesock, hooks in upstream files: the TCP of a probe
  connection, for the loss of a member
 
 The lines of upstream files that "probesock: the TCP of a probe connection, for the loss of a

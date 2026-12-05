@@ -1,7 +1,7 @@
 From c02d3813dfd09cdf4d2bcc6a010486a475227152 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:16:35 +0300
-Subject: [PATCH 69/77] finalmask: Xray's fragment mask on the TCP connections
+Subject: [PATCH 69/80] finalmask: Xray's fragment mask on the TCP connections
  of an outbound; fm and pcs in links
 
 The dialer option finalmask {"tcp": [{"type": "fragment", ...}]} puts Xray's fragment mask
