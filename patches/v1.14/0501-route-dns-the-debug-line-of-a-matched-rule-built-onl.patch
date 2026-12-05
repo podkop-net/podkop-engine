@@ -1,4 +1,4 @@
-From e5a06d653d8036fa919bb632149aabdccfe6cd06 Mon Sep 17 00:00:00 2001
+From 7d135a55cc5318acbcbf10a1df3b773e0aab8e92 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 08:45:15 +0300
 Subject: [PATCH 61/81] route, dns: the debug line of a matched rule built only

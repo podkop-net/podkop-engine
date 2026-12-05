@@ -1,4 +1,4 @@
-From 014a7a102f9fd04e0004269f4c9c0c4e76deaa27 Mon Sep 17 00:00:00 2001
+From 224b0ca998ac1bb91d256149817ba94ce37a1cc4 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:12 +0300
 Subject: [PATCH 67/81] go.mod: quic-go and sing-quic of the podkop-engine
@@ -19,20 +19,24 @@ an OpenWrt VM with 2 CPUs, 9030 of 18896 came after one sent later through
 Hysteria2 and 9210 of 18848 through TUIC (Shadowsocks: none); with pdk.4,
 none through either.
 
+Since r31 quic-go v0.61.0-sing-box-mod.16-pdk.2: a client connection is no longer
+blocked by streams nobody reads. Its credit follows the data as it arrives, and while
+more is unread than the connection's window, the streams unread longest (for 10 s at
+least) are cut. With the windows of the Chrome profile the third paused download had
+stopped a Hysteria2 server for every device, on the servers of apernet, XTLS and
+SagerNet alike; with pdk.2 none blocked, and at 10 paused downloads the engine held
+90-93 MiB. A stream whose reading is cancelled lets go of its buffered data at once.
+
 Pdk-Feature: quic-stats
 Pdk-Zone: build
 Pdk-Layer: 06
-
-# Conflicts:
-#	go.mod
-#	go.sum
 ---
  go.mod | 5 ++++-
  go.sum | 7 ++-----
  2 files changed, 6 insertions(+), 6 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index 213c1ae96..dd05a54a5 100644
+index e0f6aaef3..b86b7cb97 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -202,5 +202,8 @@ require (
@@ -41,18 +45,18 @@ index 213c1ae96..dd05a54a5 100644
  // Chrome's QUIC ClientHello in the order of the CPU: ChaCha20 first without AES hardware, as Chrome
 -// does
 +// does; the count of the peer's packets of a connection (ConnectionStats)
- replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1
+ replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.2
 +
 +// the statistics of the current QUIC connection of a hysteria2 or tuic client
 +replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.4
 diff --git a/go.sum b/go.sum
-index d0c64d3c5..036ff835a 100644
+index 28a2a1bf7..500a7c62b 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -234,6 +234,8 @@ github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1Hbe
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
- github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1 h1:9b4Myx0MglpMpof30ndbD5pNfdf50YwRNa0XxSH+l3c=
- github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.1/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
+ github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.2 h1:zrnnqC4lrWvF9y1M3igtQuZAuDvEuRt5Rq+W7ZSM/Rs=
+ github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.2/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
 +github.com/podkop-net/sing-quic v0.7.2-pdk.4 h1:+um90AOsRjrcwVLHxy+YfeD5sFojvvp/x5L2VpYCKyo=
 +github.com/podkop-net/sing-quic v0.7.2-pdk.4/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=

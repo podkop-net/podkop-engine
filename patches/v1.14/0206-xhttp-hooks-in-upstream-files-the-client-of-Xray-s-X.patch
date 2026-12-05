@@ -1,4 +1,4 @@
-From e19a9489c1f7d5720b16ef738e09c54943f2ba42 Mon Sep 17 00:00:00 2001
+From 0e72b2d85e26b0d6ed36ddc84d83c86c3d1204c7 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
 Subject: [PATCH 10/81] xhttp, hooks in upstream files: the client of Xray's

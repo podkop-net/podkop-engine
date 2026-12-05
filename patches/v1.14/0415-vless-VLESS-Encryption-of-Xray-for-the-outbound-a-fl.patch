@@ -1,4 +1,4 @@
-From 871938f15e6aa4698aff0474fc1e32ffed09c9c9 Mon Sep 17 00:00:00 2001
+From 4286672796208ebdc939d182dbe070957fe122b4 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 51/81] vless: VLESS Encryption of Xray for the outbound; a

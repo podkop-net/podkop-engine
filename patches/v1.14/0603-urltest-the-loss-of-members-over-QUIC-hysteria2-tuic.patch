@@ -1,4 +1,4 @@
-From b6a3fec66c557d7477f7339cc9f64dddcad67918 Mon Sep 17 00:00:00 2001
+From a975d1303afcf7dff0bd32b977e822ac20b3194c Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 12:55:34 +0300
 Subject: [PATCH 68/81] urltest: the loss of members over QUIC (hysteria2,

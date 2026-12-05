@@ -1,4 +1,4 @@
-From b8d32891af0006832b15b470dcd3d4b5c1dd3432 Mon Sep 17 00:00:00 2001
+From 8175d707d4d3a3e025ee1e0e8d73632b4e11239f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 14:38:32 +0300
 Subject: [PATCH 59/81] http client: outbounds, the ways a downloader takes in

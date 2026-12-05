@@ -1,4 +1,4 @@
-From 76032902e174157bae9887c056dac8187d153f61 Mon Sep 17 00:00:00 2001
+From fb0d6637f7c78d7eebea631ea931c8a5e7736058 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:30:18 +0300
 Subject: [PATCH 73/81] dns: a failed exchange is answered SERVFAIL, a server
