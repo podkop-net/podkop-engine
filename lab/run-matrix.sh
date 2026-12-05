@@ -14,6 +14,9 @@
 #                  пусто = без маски. В строках результата клиент — <имя>+fm-<маска>
 #   UTLS_FALLBACK=1 клиент sing-box с SING_BOX_UTLS_FALLBACK=1 (перебор отпечатков, патч 0414);
 #                  в строках результата клиент — <имя>+fb
+#   CIPHER_ORDER   utls.cipher_order of the sing-box client (since r31): chacha20_first sends the
+#                  hello of chrome and edge as on a CPU without AES hardware, whatever the CPU of
+#                  the stand; in the result lines the client is <name>+<order>
 #   SHOW=true      realitySettings.show (xray печатает, почему отверг клиента)
 #   VERBOSE=1      печатать хвосты логов на каждом FAIL
 set -u
@@ -77,7 +80,7 @@ singbox_config() {
     "uuid": "$UUID", "flow": "xtls-rprx-vision",
     "tls": {
       "enabled": true, "server_name": "$SNI",
-      "utls": {"enabled": true, "fingerprint": "$1"},
+      "utls": {"enabled": true, "fingerprint": "$1"${CIPHER_ORDER:+, \"cipher_order\": \"$CIPHER_ORDER\"}},
       "reality": {"enabled": true, "public_key": "$PUB", "short_id": "$SID"${KEY_SHARE:+, \"key_share\": \"$KEY_SHARE\"}}
     }$(finalmask_json)
   }]
@@ -136,7 +139,7 @@ for xv in $XRAY_VERSIONS; do
         [ -n "$srv" ] && detail="$detail | xray: $srv"
       fi
       label=$sb
-      case $sb in xrayc-*) ;; *) [ -n "${FINALMASK:-}" ] && label="$sb+fm-$FINALMASK"; [ "${UTLS_FALLBACK:-}" = 1 ] && label="$label+fb";; esac
+      case $sb in xrayc-*) ;; *) [ -n "${FINALMASK:-}" ] && label="$sb+fm-$FINALMASK"; [ "${UTLS_FALLBACK:-}" = 1 ] && label="$label+fb"; [ -n "${CIPHER_ORDER:-}" ] && label="$label+$CIPHER_ORDER";; esac
       printf '%-10s %-28s %-11s %-6s %s\n' "$xv" "$label" "$fp" "$res" "$detail"
       if [ "$res" = FAIL ] && [ "${VERBOSE:-0}" = 1 ]; then
         echo "  --- xray.log (REALITY):"; grep -i reality $WORK/xray.log | tail -3 | sed 's/^/  /'

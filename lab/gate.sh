@@ -6,6 +6,12 @@
 # Второй проход (с r28): клиенты sing-box-podkop-engine-* с finalmask s1 (ClientHello записями,
 # двумя TCP-кусками, как лечит podkop «нет TLS»): ожидание то же — сервер REALITY разрезанный
 # hello принимает.
+# The third pass (since r31): the clients of r31 and later with utls.cipher_order chacha20_first,
+# the fingerprint chrome as on a CPU without AES hardware (ChaCha20-Poly1305 first). The targets of
+# the stand go by the order of the client and take ChaCha20-Poly1305, which the REALITY servers of
+# Xray-core 25.4.30 and older refuse: FAIL is expected there with either target, PASS from 25.5.16
+# on. That is why the engine sends this hello to a REALITY server only when it is asked for
+# (cipher_order chacha20_first), and by the CPU (auto) to TLS servers only.
 set -u
 LAB=$(cd "$(dirname "$0")" && pwd)
 BIN=$(cd "${1:-$LAB/bin}" && pwd)
@@ -17,12 +23,19 @@ newest_xray=$(cd "$BIN" && ls xray-* | sed 's/^xray-//' | sort -V | tail -1)
 docker build -q -t pe-lab -f "$LAB/Dockerfile" "$LAB" >/dev/null
 docker build -q -t pe-lab-bookworm -f "$LAB/Dockerfile.bookworm" "$LAB" >/dev/null
 
+# the clients that know utls.cipher_order: r31 and later
+ordered=$(for c in $clients; do r=${c##*-r}; case $r in ''|*[!0-9]*) continue;; esac; [ "$r" -ge 31 ] && printf '%s ' "$c"; done)
+
 bad=0; rows=0
-for pass in plain s1; do
+for pass in plain s1 chacha; do
+[ $pass = chacha ] && [ -z "$ordered" ] && continue
 for img in pe-lab pe-lab-bookworm; do
   if [ $pass = plain ]; then
     echo "##### dest: $img"
     docker run --rm -v "$BIN:/lab/bin:ro" -e SINGBOX_BINS="$clients xrayc-$newest_xray" -e FINGERPRINTS="$FPS" "$img" > /tmp/gate-$img.txt
+  elif [ $pass = chacha ]; then
+    echo "##### dest: $img, cipher order chacha20_first"
+    docker run --rm -v "$BIN:/lab/bin:ro" -e SINGBOX_BINS="$ordered" -e FINGERPRINTS="chrome" -e CIPHER_ORDER=chacha20_first "$img" > /tmp/gate-$img.txt
   else
     echo "##### dest: $img, finalmask $pass"
     docker run --rm -v "$BIN:/lab/bin:ro" -e SINGBOX_BINS="$clients" -e FINGERPRINTS="$FPS" -e FINALMASK=$pass "$img" > /tmp/gate-$img.txt
@@ -31,7 +44,7 @@ for img in pe-lab pe-lab-bookworm; do
   while read -r xv client fp res _; do
     case $res in PASS|FAIL) ;; *) continue;; esac
     rows=$((rows+1)); expect=PASS
-    if [ "$img" = pe-lab ]; then
+    if [ "$img" = pe-lab ] || [ $pass = chacha ]; then
       case $xv in 24.*|25.[0-4].*) expect=FAIL;; esac
     fi
     if [ "$res" != "$expect" ]; then
