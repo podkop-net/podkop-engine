@@ -91,6 +91,19 @@ runs short, the collector works before the OOM killer does. The start logs
 `memory limit <N>, following the available memory`. `memory_limit`, `GOMEMLIMIT` or
 `experimental.debug.memory_limit` replaces it. Since r9.
 
+### Memory guard
+
+Since r31, when the memory the system can still give (`MemAvailable`, or the rest of a cgroup limit)
+falls below half of the kernel's reserve (`vm.min_free_kbytes`: 8 MB on OpenWrt from 128 MB on), or
+the memory of TCP or UDP sockets reaches the kernel's mark of pressure (`tcp_mem`, `udp_mem`), sing-box
+closes the relayed connections that have carried nothing for longest: an eighth of them a second,
+until the memory is back above the floor by half of it. A connection that carries data stays. The
+log says `memory short: …` when it begins and `memory back: … connections closed …` when it ends.
+Before, nothing limited the connections, and on a router with 128 MB some 1600 open at once made the
+kernel kill sing-box, with the DNS of the LAN. With the guard an x86 VM with 128 MB held up to 3000
+connection attempts without it, and a download running beside them was never cut. Linux only; no
+option.
+
 ### Failsafe and liveness probe
 
 The service `/etc/init.d/podkop-engine` watches procd's events for sing-box. When sing-box crashes in a loop and procd
@@ -129,15 +142,16 @@ outbound with a V2Ray transport: vless and trojan, and vmess in `podkop-engine-f
 | `sc_min_posts_interval_ms` | `30` | |
 | `xmux` | when it sets nothing: `max_connections` 3, `h_max_request_times` 600-900, `h_max_reusable_secs` 1800-3000 | `max_connections` and `max_concurrency` exclude each other; also `c_max_reuse_times`, `h_keep_alive_period` |
 | `download` | — | another server for the download: `server`, `server_port` (required), `tls`, `detour` and the fields above except `mode`; not with `stream-one` |
-| `stream_receive_window` | a 128th of the system's memory, 1 MiB to 4 MiB | since r31: how much of a download is taken in before it is read, see below; 64 KiB to 16 MiB |
 
 A download nobody reads (a paused download, a tab in the background, a phone on weak Wi-Fi) holds
 as much memory as the receive window of its stream for as long as it stays open: 4.3 MB each with
-the 4 MiB window of the HTTP/2 library, 20 of them 85 MB (an OpenWrt VM). Since r31 the window
-follows the memory of the system: 1 MiB on a router with 128 MB, the library's 4 MiB from 512 MB
-on. The window is also what one download gets a round trip on a long path: with 100 ms added to the
+the 4 MiB window of the HTTP/2 library, 20 of them 85 MB (an OpenWrt VM). Since r31 the window of a
+connection is taken when the connection opens, from the memory the system can still give then: a
+32nd of it, at least 1 MiB, at most the library's 4 MiB (1 MiB on an x86 VM with 128 MB, 1.7 MiB on
+an MT7621 with 128 MB, 4 MiB from some 128 MB available on). There is no option: when the memory
+runs short, the [memory guard](#memory-guard) closes downloads nobody reads, which carry nothing.
+The window is also what one download gets a round trip on a long path: with 100 ms added to the
 round trip, 36 MB/s with 4 MiB, 19 MB/s with 2 MiB, 9.8 MB/s with 1 MiB, 5.0 MB/s with 512 KiB.
-`stream_receive_window` sets it (in a link: `sb.transport.stream_receive_window`).
 
 Other Xray fields keep their names (`x_padding_*`, `session_*`, `seq_*`, `uplink_data_*`,
 `uplink_chunk_size`, `no_grpc_header`); server-side fields are accepted and not used. VLESS `flow`

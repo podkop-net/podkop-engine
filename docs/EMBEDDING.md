@@ -78,6 +78,11 @@ How the program reaches them, which decides how a change shows up:
   `cache-file: open cache file <path>: running without it, nothing is kept over a restart: <cause>`
   at the error level, and `StartError` tells the cause. A program that took the failed start for
   the sign of a bad cache path asks `StartError` after the start.
+- **By behaviour**, since r31: on Linux a box closes relayed connections that have carried nothing
+  for longest when the memory the system can still give falls below half of `vm.min_free_kbytes`
+  or socket memory reaches the kernel's mark of pressure (0909, `route/conn_guard.go`); a program
+  that holds idle connections through the box on purpose sees them closed then. The window of an
+  XHTTP stream follows the memory available when its connection opens (0908).
 - **By behaviour**, since r31: FakeIP addresses do not begin at the first address of the range
   when nothing was saved (a cache in memory, a new cache file): a program, or its tests, must take
   any address of the range for a FakeIP address (podkop-exp's tests looked for `198.18.` in a range

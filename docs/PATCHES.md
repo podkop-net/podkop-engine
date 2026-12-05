@@ -1,7 +1,7 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.7` plus the 80 patches of `patches/v1.14`: the branch
+nothing else. The 1.14 line is `v1.14.7` plus the 81 patches of `patches/v1.14`: the branch
 `podkop-engine-1.14` of podkop-net/sing-box at `657af5736d98414305d157fae88527e4b8c4b1ac`
 (`SB_1_14_FORK_COMMIT` in `versions.env`, release r31), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
@@ -29,7 +29,7 @@ layer × 100 + place in the layer.
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
-| 09 | 0901–0908 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP; same form as 05 |
+| 09 | 0901–0909 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP, the memory guard; same form as 05 |
 
 Every patch ends with three trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its
 hooks in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`,
@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.7 — 80 patches
+## 1.14.7 — 81 patches
 
 ### Layer 00: build
 
@@ -674,6 +674,12 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - quic-go `pdk.2` adds `ConnectionStats` (the peer's 1-RTT packets that came, the numbers that did
   not); sing-quic of podkop-net `v0.7.2-pdk.1` is upstream 7e0a5869a5f4 plus
   `Client.ConnectionStats` for the hysteria2 and tuic clients.
+- r31: sing-quic `v0.7.2-pdk.4` (upstream ffca1ff8aeb0): the hysteria2 and tuic clients also handle
+  the datagrams they receive in the loop that receives them, as the servers do. A goroutine for
+  each datagram let them pass one another on a system with two processors or more: of the echoes
+  of 2000 numbered packets a second through an OpenWrt VM with 2 CPUs, 9030 of 18896 came after
+  one sent later through Hysteria2 and 9210 of 18848 through TUIC (Shadowsocks: none); with pdk.4,
+  none through either.
 
 #### 0603 urltest: the loss of members over QUIC (hysteria2, tuic)
 `urltest-quic-loss` · since r27 · [patch](../patches/v1.14/0603-urltest-the-loss-of-members-over-QUIC-hysteria2-tuic.patch)
@@ -844,21 +850,39 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   GB at 138–155 MB/s before, 3.0–3.2 s at 421–458 MB/s now (XHTTP there 6.0–6.8 s, no transport
   1.6–2.3 s).
 
-#### 0908 xhttp: the receive window of a stream by the memory of the system
-`xhttp-window` · since r31 · [patch](../patches/v1.14/0908-xhttp-the-receive-window-of-a-stream-by-the-memory-o.patch)
+#### 0908 xhttp: the receive window of a stream by the memory the system can still give
+`xhttp-window` · since r31 · [patch](../patches/v1.14/0908-xhttp-the-receive-window-of-a-stream-by-the-memory-t.patch)
 - A download is a stream, and the server may send a window of it before this side has read it; a
   device that stops reading (a paused download, a phone on weak Wi-Fi) leaves that much in memory
   while the stream is open. The HTTP/2 client's window is 4 MiB a stream with 1 GiB a connection:
   20 paused downloads took the process from 34 to 119 MB on an OpenWrt VM (through Shadowsocks:
   1.4 MB for the 20).
-- The window is a 128th of the memory of the system, at least 1 MiB (a router with 128 MB), at
-  most the library's 4 MiB (from 512 MB on); `stream_receive_window` of the transport sets it
-  (64 KiB to 16 MiB; `sb.transport.stream_receive_window` in a link). HTTP/3 takes it as the most
-  the window of a stream grows to. With 1.75 MiB (the VM, 256 MB) the 20 paused downloads take
-  33 to 71 MB.
+- The window of a connection is taken when the connection is opened, by the memory the system can
+  still give then (sing's `memory.Available`): a 32nd of it, at least 1 MiB, at most the library's
+  4 MiB. An MT7621 with 128 MB gets 1.7 MiB, an x86 VM with 128 MB 1 MiB. HTTP/3 takes it as the
+  most the window of a stream grows to; with the Chrome profile the windows announced stay
+  Chrome's. No option: what a download left unread holds when memory runs short is 0909's to take.
 - The cost is speed on a long path, a window a round trip: with 50, 100 and 200 ms added to the
   round trip a download ran at 70, 36, 18 MB/s with 4 MiB, 37, 19, 9.7 MB/s with 2 MiB, 19, 9.8,
   5.0 MB/s with 1 MiB, 9.7, 5.0, 2.5 MB/s with 512 KiB.
+
+#### 0909 route: the connections idle longest closed when the system runs short of memory
+`memory-guard` · since r31 · [patch](../patches/v1.14/0909-route-the-connections-idle-longest-closed-when-the-s.patch)
+- Nothing limited the connections relayed. On an OpenWrt VM with 128 MB (17.4 MB available idle),
+  930 held connections left 5.8 MB available; at 1352 the figure swung between 0 and 2.6 MB and
+  the system was thrashing; at some 1600 the kernel killed the process, and the DNS of the LAN with
+  it (r30 and r31 alike, `with_low_memory` too). TCP socket memory stayed below the kernel's mark.
+- A guard of the connection manager (`route/conn_guard.go`) reads, once a second, the memory the
+  system can still give and the memory of TCP and UDP sockets against `tcp_mem` and `udp_mem`.
+  Below the floor, half of `vm.min_free_kbytes` (8 MB on OpenWrt from 128 MB on), or past a mark,
+  it closes the relayed connections that carried nothing for longest, an eighth of them a second,
+  until the memory is back above the floor by half of it again. Each relayed connection writes the
+  second of its last bytes on its inbound end (a load, and a store once a second at most).
+- The same VM with the guard: up to 3000 connection attempts, no kill, 6.8 MB available at the
+  least, no stall of the system (a sampler meant to run every second missed none, 37 times
+  without the guard); a download running beside them completed 136 transfers of 136. 20 downloads
+  nobody reads through an XHTTP server: the guard closed them as the memory fell below the floor,
+  new requests passed.
 
 ## 1.12.25 — 2 patches
 
@@ -943,4 +967,5 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `urltest-udp` | 0905 | a verdict of the UDP of each member; `udp_test` |
 | `tproxy-writeback` | 0906 | the tproxy inbound keeps the sockets it writes UDP back through |
 | `grpc-read` | 0907 | the gRPC client delivers a stream across its messages |
-| `xhttp-window` | 0908 | the receive window of an XHTTP stream by the memory of the system; `stream_receive_window` |
+| `xhttp-window` | 0908 | the receive window of an XHTTP stream by the memory available |
+| `memory-guard` | 0909 | the connections idle longest closed when memory runs short |
