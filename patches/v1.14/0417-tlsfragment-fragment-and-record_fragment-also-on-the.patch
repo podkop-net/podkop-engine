@@ -1,7 +1,7 @@
-From 41ca21837dc94d855b424569b6b152993070f85a Mon Sep 17 00:00:00 2001
+From 61c75d05207944782b303a7300e30e2ff94e4e3d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 53/80] tlsfragment: fragment and record_fragment, also on the
+Subject: [PATCH 53/81] tlsfragment: fragment and record_fragment, also on the
  ClientHello of REALITY
 
 The fragmenting of a ClientHello does not hold the socket while it waits for an acknowledgment and

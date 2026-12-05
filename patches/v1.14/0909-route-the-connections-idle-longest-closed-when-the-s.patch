@@ -1,0 +1,633 @@
+From 6060ba68d83ab9a6b06c6b67e96bf1dbd83d58c5 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 5 Dec 2026 12:52:33 +0300
+Subject: [PATCH 81/81] route: the connections idle longest closed when the
+ system runs short of memory
+
+Nothing limited the connections the box relays, and each costs memory: of
+the process and of the kernel (two sockets with their buffers, an entry of
+the connection tracking). On an OpenWrt VM (x86-64, 128 MB, 17.4 MB
+available with the engine idle), connections held open through one server
+took what the system could still give to 5.8 MB at 930 of them; at 1352 it
+swung between 0 and 2.6 MB and the system was thrashing, and at some 1600
+the kernel killed the process: every connection gone, and the DNS of the LAN
+with it until it was started again. r30 and r31 alike, and with the smaller
+buffers of with_low_memory too: the process itself had grown by 4 MB.
+
+A guard of the connection manager reads, once a second, the memory the
+system can still give (sing's memory.Available) and the memory of the TCP
+and UDP sockets against the kernel's own mark of pressure (tcp_mem, udp_mem).
+Below the floor, half of the kernel's reserve (vm.min_free_kbytes: 8 MB on
+OpenWrt from 128 MB on), or past a mark, it closes the relayed connections
+that carried nothing for longest, an eighth of them a second, until the
+memory is back above the floor by half of it again. A connection that
+carries data stays; a download nobody reads, or a socket an application left
+open, goes first. Each relayed connection writes the second of its last
+bytes, on its inbound end.
+
+The same VM with the guard: connections up to 3000 opened, the process was
+never killed, the least memory available was 6.8 MB, the system never
+stalled (a sampler meant to run every second missed no second, 37 times
+without the guard), and a download running beside the held connections all
+the while completed 136 transfers of 136.
+
+Pdk-Feature: memory-guard
+Pdk-Zone: core
+Pdk-Layer: 09
+---
+ route/conn.go                  |  25 +++-
+ route/conn_guard.go            | 219 +++++++++++++++++++++++++++++++++
+ route/conn_guard_linux.go      | 115 +++++++++++++++++
+ route/conn_guard_linux_test.go |  29 +++++
+ route/conn_guard_other.go      |   8 ++
+ route/conn_guard_test.go       | 118 ++++++++++++++++++
+ 6 files changed, 508 insertions(+), 6 deletions(-)
+ create mode 100644 route/conn_guard.go
+ create mode 100644 route/conn_guard_linux.go
+ create mode 100644 route/conn_guard_linux_test.go
+ create mode 100644 route/conn_guard_other.go
+ create mode 100644 route/conn_guard_test.go
+
+diff --git a/route/conn.go b/route/conn.go
+index 751b4f7fb..1db0bc4b0 100644
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -38,23 +38,34 @@ type ConnectionManager struct {
+ 	urlTestHistory *urltest.HistoryStorage
+ 	access         sync.Mutex
+ 	connections    list.List[io.Closer]
++	// the connections relayed, closed when the system runs short of memory (podkop-engine,
++	// conn_guard.go)
++	guard *connGuard
+ }
+ 
+ func NewConnectionManager(ctx context.Context, logger logger.ContextLogger) *ConnectionManager {
+ 	return &ConnectionManager{
+ 		logger:         logger,
+ 		urlTestHistory: service.PtrFromContext[urltest.HistoryStorage](ctx),
++		guard:          newConnGuard(logger),
+ 	}
+ }
+ 
+ func (m *ConnectionManager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+-	if stage != adapter.StartStateInitialize {
+-		return nil
++	switch stage {
++	case adapter.StartStateInitialize:
++		scope.Add(func() error {
++			m.CloseAll()
++			return nil
++		})
++	case adapter.StartStateStart:
++		if stop := startGuard(m.guard); stop != nil {
++			scope.Add(func() error {
++				stop()
++				return nil
++			})
++		}
+ 	}
+-	scope.Add(func() error {
+-		m.CloseAll()
+-		return nil
+-	})
+ 	return nil
+ }
+ 
+@@ -153,6 +164,7 @@ func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, co
+ 		}
+ 		remoteConn = spoofConn
+ 	}
++	conn, onClose = m.guard.track(conn, remoteConn, onClose)
+ 	var done atomic.Bool
+ 	if closed, _ := m.kickWriteHandshake(ctx, remoteConn, conn, false, true, &done, onClose); closed {
+ 		return
+@@ -265,6 +277,7 @@ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dial
+ 	} else if metadata.RouteOriginalDestination.IsValid() && metadata.RouteOriginalDestination != metadata.Destination {
+ 		remotePacketConn = bufio.NewDestinationNATPacketConn(bufio.NewPacketConn(remotePacketConn), metadata.Destination, metadata.RouteOriginalDestination)
+ 	}
++	conn, onClose = m.guard.trackPacket(conn, remotePacketConn, onClose)
+ 	var udpTimeout time.Duration
+ 	if metadata.UDPTimeout > 0 {
+ 		udpTimeout = metadata.UDPTimeout
+diff --git a/route/conn_guard.go b/route/conn_guard.go
+new file mode 100644
+index 000000000..ce5dc10bf
+--- /dev/null
++++ b/route/conn_guard.go
+@@ -0,0 +1,219 @@
++package route
++
++import (
++	"context"
++	"io"
++	"net"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing/common"
++	"github.com/sagernet/sing/common/bufio"
++	"github.com/sagernet/sing/common/logger"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// The connections closed when the system runs short of memory (podkop-engine).
++//
++// Nothing limited the connections the box relays, and each costs memory: of the process (its
++// buffers and goroutines) and of the kernel (two sockets with their buffers, an entry of the
++// connection tracking). On an OpenWrt VM with 128 MB, connections held open through one
++// server took the memory the system could still give from 17.8 MB to 7.8 MB at 937 of them,
++// and at some 1500 the kernel killed the process, r30 and r31 alike, with the smaller
++// buffers of with_low_memory too: every connection gone, and the DNS of the LAN, which the
++// engine answers, until it was started again (lab/runs/2026-12-05-r31-wider, s6e). The
++// process had grown by 4 MB of it; what ran out was the kernel's.
++//
++// The guard reads, once a second, the memory the system can still give (sing's
++// memory.Available: MemAvailable, or a cgroup's limit) and the memory of the TCP and UDP
++// sockets against the kernel's own mark of pressure (net.ipv4.tcp_mem, udp_mem). Below the
++// floor (guardFloor: half of the kernel's reserve, 8 MB on OpenWrt from 128 MB on), or past
++// a mark, it closes the connections relayed that have carried
++// nothing for longest: an eighth of them a second, so that a quarter is gone in two seconds
++// and half in five, until the memory is back above the floor by half of it again and the
++// sockets below seven eighths of the mark. What carries data stays: a download that the
++// device reads, a call; what waits goes first: a download nobody reads (whose window of
++// HTTP/2 or QUIC holds memory as long as it stays open), a socket an application left open.
++// An eighth of what is left each second rather than all of the idle ones at once: the
++// memory comes back as they close, and the guard stops when it is enough.
++
++// guardClock is the second of the last tick of the guard (Unix time): the connections
++// relayed write it when they carry bytes, which costs a load and, once a second at most, a
++// store. Before the guard runs it stays at the start of the process.
++var guardClock atomic.Int64
++
++func init() {
++	guardClock.Store(time.Now().Unix())
++}
++
++const (
++	// guardShare is the part of the connections a tick of the guard closes, at least one
++	guardShare = 8
++	// guardTick is how often the guard reads the memory
++	guardTick = time.Second
++)
++
++// guardReading is what the guard reads of the system at a tick.
++type guardReading struct {
++	// available is the memory the system can still give; 0 when it cannot be read
++	available uint64
++	// socketPages and socketPressure: the pages of TCP and UDP sockets, and the kernel's mark
++	// of pressure for them (the second of tcp_mem and of udp_mem, summed); 0 when unknown
++	socketPages, socketPressure uint64
++}
++
++// short tells a reading below the floor or past the mark; ended, one back above the floor
++// by half of it and below seven eighths of the mark.
++func (r guardReading) short(floor uint64) bool {
++	return (r.available != 0 && r.available < floor) || (r.socketPressure != 0 && r.socketPages >= r.socketPressure)
++}
++
++func (r guardReading) ended(floor uint64) bool {
++	return (r.available == 0 || r.available >= floor+floor/2) && (r.socketPressure == 0 || r.socketPages < r.socketPressure-r.socketPressure/8)
++}
++
++// guardedConn is a connection the guard may close: both of its ends, and the second its
++// bytes last went either way.
++type guardedConn struct {
++	inbound, outbound io.Closer
++	last              atomic.Int64
++	started           int64
++}
++
++func (c *guardedConn) touch(int64) {
++	if now := guardClock.Load(); c.last.Load() != now {
++		c.last.Store(now)
++	}
++}
++
++type connGuard struct {
++	logger logger.ContextLogger
++	access sync.Mutex
++	conns  map[*guardedConn]struct{}
++	// read reads the system (readGuard of the platform); floor is the memory the guard keeps
++	// free, from the memory of the system (guardFloor)
++	read  func() guardReading
++	floor uint64
++	// an episode of shortage: when it began, what it closed
++	shedding   bool
++	since      time.Time
++	closed     int
++	idleLeast  int64
++	firstShort guardReading
++}
++
++func newConnGuard(logger logger.ContextLogger) *connGuard {
++	return &connGuard{
++		logger: logger,
++		conns:  make(map[*guardedConn]struct{}),
++	}
++}
++
++// track puts a relayed connection under the guard: its inbound end counts the bytes either
++// way (what the device sends and what it is given), and the guard lets it go when it ends.
++func (g *connGuard) track(conn net.Conn, remote io.Closer, onClose N.CloseHandlerFunc) (net.Conn, N.CloseHandlerFunc) {
++	record := g.add(conn, remote)
++	counter := []N.CountFunc{record.touch}
++	return bufio.NewCounterConn(conn, counter, counter), N.AppendClose(onClose, func(error) { g.remove(record) })
++}
++
++// trackPacket is track for a packet connection.
++func (g *connGuard) trackPacket(conn N.PacketConn, remote io.Closer, onClose N.CloseHandlerFunc) (N.PacketConn, N.CloseHandlerFunc) {
++	record := g.add(conn, remote)
++	counter := []N.CountFunc{record.touch}
++	return bufio.NewCounterPacketConn(conn, counter, counter), N.AppendClose(onClose, func(error) { g.remove(record) })
++}
++
++func (g *connGuard) add(inbound, outbound io.Closer) *guardedConn {
++	now := guardClock.Load()
++	record := &guardedConn{inbound: inbound, outbound: outbound, started: now}
++	record.last.Store(now)
++	g.access.Lock()
++	g.conns[record] = struct{}{}
++	g.access.Unlock()
++	return record
++}
++
++func (g *connGuard) remove(record *guardedConn) {
++	g.access.Lock()
++	delete(g.conns, record)
++	g.access.Unlock()
++}
++
++// count is how many connections the guard holds.
++func (g *connGuard) count() int {
++	g.access.Lock()
++	defer g.access.Unlock()
++	return len(g.conns)
++}
++
++// run reads the system every tick until ctx ends; on a platform the guard cannot read it
++// is not started (startGuard).
++func (g *connGuard) run(ctx context.Context) {
++	ticker := time.NewTicker(guardTick)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case now := <-ticker.C:
++			guardClock.Store(now.Unix())
++			g.check(now, g.read())
++		}
++	}
++}
++
++// check takes a reading: it begins or ends an episode of shortage, and in one closes an
++// eighth of the connections idle longest.
++func (g *connGuard) check(now time.Time, reading guardReading) {
++	if !g.shedding {
++		if !reading.short(g.floor) {
++			return
++		}
++		g.shedding, g.since, g.closed, g.idleLeast, g.firstShort = true, now, 0, -1, reading
++		g.logger.Warn("memory short: ", reading.available>>10, " KiB the system can still give (floor ", g.floor>>10, " KiB), ",
++			reading.socketPages, " pages of sockets (pressure at ", reading.socketPressure, "): closing the connections idle longest, of ", g.count())
++	} else if reading.ended(g.floor) {
++		g.shedding = false
++		g.logger.Warn("memory back: ", reading.available>>10, " KiB the system can still give, ", reading.socketPages,
++			" pages of sockets, after ", now.Sub(g.since).Round(time.Second), ": ", g.closed, " connections closed, idle ",
++			max(g.idleLeast, 0), " s and longer; ", g.count(), " left")
++		return
++	}
++	victims, idle := g.idlest(now.Unix())
++	for _, victim := range victims {
++		common.Close(victim.inbound, victim.outbound)
++	}
++	g.closed += len(victims)
++	if len(victims) > 0 && (g.idleLeast < 0 || idle < g.idleLeast) {
++		g.idleLeast = idle
++	}
++}
++
++// idlest takes an eighth of the connections, at least one, those that carried bytes longest
++// ago (of two as idle the older first), out of the guard; idle is how long the last of them
++// had been idle, in seconds.
++func (g *connGuard) idlest(now int64) ([]*guardedConn, int64) {
++	g.access.Lock()
++	defer g.access.Unlock()
++	if len(g.conns) == 0 {
++		return nil, 0
++	}
++	all := make([]*guardedConn, 0, len(g.conns))
++	for record := range g.conns {
++		all = append(all, record)
++	}
++	slices.SortFunc(all, func(a, b *guardedConn) int {
++		if la, lb := a.last.Load(), b.last.Load(); la != lb {
++			return int(la - lb)
++		}
++		return int(a.started - b.started)
++	})
++	victims := all[:max(len(all)/guardShare, 1)]
++	for _, victim := range victims {
++		delete(g.conns, victim)
++	}
++	return victims, now - victims[len(victims)-1].last.Load()
++}
+diff --git a/route/conn_guard_linux.go b/route/conn_guard_linux.go
+new file mode 100644
+index 000000000..2b39238f0
+--- /dev/null
++++ b/route/conn_guard_linux.go
+@@ -0,0 +1,115 @@
++//go:build linux && !android
++
++package route
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"strconv"
++
++	"github.com/sagernet/sing/common/memory"
++)
++
++// guardFloor is the memory the guard keeps free: half of the kernel's own reserve
++// (vm.min_free_kbytes, in bytes), or, when that cannot be read, a 16th of the memory.
++//
++// The reserve is what the distribution sets for the size of the system: OpenWrt 16 MB from
++// 128 MB on, 8 MB from 64 MB; and MemAvailable, which the guard reads, already leaves out
++// the kernel's high watermark above it. On an x86 VM with 128 MB (reserve 16 MB, 17.4 MB
++// available with the engine idle; lab/runs/2026-12-05-r31-wider, s6e-128-smp2), with 930
++// connections held 5.8 MB were available; with 1352 the figure swung between 0 and 2.6 MB
++// and the system was thrashing (a sampler meant to run every second ran every 3-4 s), then
++// fell silent for 20 s, and the kernel killed the process at some 1600. The memory of the
++// TCP sockets stayed below the kernel's mark of pressure all along (1058 pages of 1606): the
++// memory runs out before the sockets do. A floor of 8 MB acts some 900 connections in.
++func guardFloor(reserve uint64, total uint64) uint64 {
++	if reserve != 0 {
++		return reserve / 2
++	}
++	return total / 16
++}
++
++// startGuard starts the guard; the function it returns stops it.
++func startGuard(g *connGuard) func() {
++	total := firstField("/proc/meminfo", "MemTotal:") * 1024
++	if total == 0 {
++		return nil
++	}
++	g.floor = guardFloor(nthField("/proc/sys/vm/min_free_kbytes", 0)*1024, total)
++	tcpPressure := nthField("/proc/sys/net/ipv4/tcp_mem", 1)
++	udpPressure := nthField("/proc/sys/net/ipv4/udp_mem", 1)
++	g.read = func() guardReading {
++		reading := guardReading{available: memory.Available()}
++		tcp, udp := sockstatPages("/proc/net/sockstat")
++		// the mark the sockets come nearest to
++		if tcpPressure != 0 && (udpPressure == 0 || tcp*udpPressure >= udp*tcpPressure) {
++			reading.socketPages, reading.socketPressure = tcp, tcpPressure
++		} else if udpPressure != 0 {
++			reading.socketPages, reading.socketPressure = udp, udpPressure
++		}
++		return reading
++	}
++	ctx, cancel := context.WithCancel(context.Background())
++	go g.run(ctx)
++	return cancel
++}
++
++// firstField is the number after name in the file (as "MemTotal:  118024 kB"); 0 when it is
++// not there.
++func firstField(path string, name string) uint64 {
++	content, err := os.ReadFile(path)
++	if err != nil {
++		return 0
++	}
++	for _, line := range bytes.Split(content, []byte{'\n'}) {
++		fields := bytes.Fields(line)
++		if len(fields) >= 2 && string(fields[0]) == name {
++			value, _ := strconv.ParseUint(string(fields[1]), 10, 64)
++			return value
++		}
++	}
++	return 0
++}
++
++// nthField is the n-th number of a file of numbers (as tcp_mem: "1167 1557 2334").
++func nthField(path string, n int) uint64 {
++	content, err := os.ReadFile(path)
++	if err != nil {
++		return 0
++	}
++	fields := bytes.Fields(content)
++	if len(fields) <= n {
++		return 0
++	}
++	value, _ := strconv.ParseUint(string(fields[n]), 10, 64)
++	return value
++}
++
++// sockstatPages is the memory of TCP and UDP sockets in pages, from /proc/net/sockstat
++// ("TCP: inuse 5 orphan 0 tw 0 alloc 7 mem 1", "UDP: inuse 3 mem 2").
++func sockstatPages(path string) (tcp uint64, udp uint64) {
++	content, err := os.ReadFile(path)
++	if err != nil {
++		return 0, 0
++	}
++	for _, line := range bytes.Split(content, []byte{'\n'}) {
++		fields := bytes.Fields(line)
++		if len(fields) < 3 {
++			continue
++		}
++		var pages uint64
++		for i := 1; i+1 < len(fields); i++ {
++			if string(fields[i]) == "mem" {
++				pages, _ = strconv.ParseUint(string(fields[i+1]), 10, 64)
++			}
++		}
++		switch string(fields[0]) {
++		case "TCP:":
++			tcp = pages
++		case "UDP:":
++			udp = pages
++		}
++	}
++	return tcp, udp
++}
+diff --git a/route/conn_guard_linux_test.go b/route/conn_guard_linux_test.go
+new file mode 100644
+index 000000000..6103376de
+--- /dev/null
++++ b/route/conn_guard_linux_test.go
+@@ -0,0 +1,29 @@
++//go:build linux && !android
++
++package route
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestGuardReadsTheKernel(t *testing.T) {
++	dir := t.TempDir()
++	sockstat := filepath.Join(dir, "sockstat")
++	require.NoError(t, os.WriteFile(sockstat, []byte("sockets: used 1925\nTCP: inuse 1872 orphan 0 tw 3 alloc 1880 mem 1401\nUDP: inuse 9 mem 4\nUDPLITE: inuse 0\nRAW: inuse 0\nFRAG: inuse 0 memory 0\n"), 0o644))
++	tcp, udp := sockstatPages(sockstat)
++	require.EqualValues(t, 1401, tcp)
++	require.EqualValues(t, 4, udp)
++	tcpMem := filepath.Join(dir, "tcp_mem")
++	require.NoError(t, os.WriteFile(tcpMem, []byte("1167\t1557\t2334\n"), 0o644))
++	require.EqualValues(t, 1557, nthField(tcpMem, 1))
++	meminfo := filepath.Join(dir, "meminfo")
++	require.NoError(t, os.WriteFile(meminfo, []byte("MemTotal:         107756 kB\nMemFree:            3020 kB\nMemAvailable:      14940 kB\n"), 0o644))
++	require.EqualValues(t, 107756, firstField(meminfo, "MemTotal:"))
++	require.EqualValues(t, 8<<20, guardFloor(16384<<10, 107756<<10), "OpenWrt from 128 MB on: half of 16 MB")
++	require.EqualValues(t, 4<<20, guardFloor(8192<<10, 60<<20))
++	require.EqualValues(t, 512<<20/16, guardFloor(0, 512<<20), "no reserve to read")
++}
+diff --git a/route/conn_guard_other.go b/route/conn_guard_other.go
+new file mode 100644
+index 000000000..347d4be65
+--- /dev/null
++++ b/route/conn_guard_other.go
+@@ -0,0 +1,8 @@
++//go:build !linux || android
++
++package route
++
++// startGuard: the guard reads the memory of Linux only.
++func startGuard(*connGuard) func() {
++	return nil
++}
+diff --git a/route/conn_guard_test.go b/route/conn_guard_test.go
+new file mode 100644
+index 000000000..6e58b0b8b
+--- /dev/null
++++ b/route/conn_guard_test.go
+@@ -0,0 +1,118 @@
++package route
++
++import (
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++
++	"github.com/stretchr/testify/require"
++)
++
++type closeCounter struct{ closed atomic.Int32 }
++
++func (c *closeCounter) Close() error {
++	c.closed.Add(1)
++	return nil
++}
++
++func newTestGuard() *connGuard {
++	g := newConnGuard(log.NewNOPFactory().Logger())
++	g.floor = 8 << 20
++	return g
++}
++
++// The guard closes an eighth of the connections at a tick, at least one, those that carried
++// bytes longest ago first; an episode begins below the floor or past the mark of the
++// sockets, and ends back above the floor by half of it and below seven eighths of the mark.
++func TestGuardClosesTheIdlestFirst(t *testing.T) {
++	defer guardClock.Store(guardClock.Load())
++	g := newTestGuard()
++	ends := make([]*closeCounter, 16)
++	records := make([]*guardedConn, 16)
++	for i := range ends {
++		ends[i] = &closeCounter{}
++		guardClock.Store(int64(1000 + i))
++		records[i] = g.add(ends[i], ends[i])
++	}
++	// the first two carried bytes last: they are the busiest now
++	guardClock.Store(2000)
++	records[0].touch(1)
++	records[1].touch(1)
++	now := time.Unix(2001, 0)
++
++	g.check(now, guardReading{available: 9 << 20})
++	require.Equal(t, 16, g.count(), "above the floor nothing happens")
++
++	g.check(now, guardReading{available: 7 << 20})
++	require.Equal(t, 14, g.count(), "an eighth of 16")
++	require.EqualValues(t, 2, ends[2].closed.Load(), "the idlest: both of its ends")
++	require.EqualValues(t, 2, ends[3].closed.Load())
++	require.Zero(t, ends[0].closed.Load())
++
++	// still short, though above the floor: not by half of it again
++	g.check(now, guardReading{available: 10 << 20})
++	require.Equal(t, 13, g.count())
++	require.EqualValues(t, 2, ends[4].closed.Load())
++	g.check(now, guardReading{available: 12 << 20})
++	require.Equal(t, 13, g.count(), "the episode ended")
++	require.False(t, g.shedding)
++
++	// the sockets past the kernel's mark of pressure, the memory plentiful
++	g.check(now, guardReading{available: 64 << 20, socketPages: 1600, socketPressure: 1557})
++	require.Equal(t, 12, g.count())
++	g.check(now, guardReading{available: 64 << 20, socketPages: 1400, socketPressure: 1557})
++	require.Equal(t, 11, g.count(), "below the mark but not by an eighth")
++	g.check(now, guardReading{available: 64 << 20, socketPages: 1300, socketPressure: 1557})
++	require.Equal(t, 11, g.count())
++	require.False(t, g.shedding)
++	require.Zero(t, ends[0].closed.Load(), "the busiest are still there")
++	require.Zero(t, ends[1].closed.Load())
++
++	// with one connection left, it is closed too
++	single := newTestGuard()
++	end := &closeCounter{}
++	single.add(end, end)
++	single.check(now, guardReading{available: 1 << 20})
++	require.Zero(t, single.count())
++	require.EqualValues(t, 2, end.closed.Load())
++	// unknown readings never begin an episode
++	single.add(end, end)
++	single.check(now, guardReading{})
++	require.Equal(t, 1, single.count())
++}
++
++// A tracked connection writes the second of its last bytes either way, and leaves the guard
++// when it ends.
++func TestGuardTracksTheBytes(t *testing.T) {
++	defer guardClock.Store(guardClock.Load())
++	g := newTestGuard()
++	near, far := net.Pipe()
++	defer far.Close()
++	remote := &closeCounter{}
++	guardClock.Store(100)
++	var ended atomic.Bool
++	conn, onClose := g.track(near, remote, func(error) { ended.Store(true) })
++	require.Equal(t, 1, g.count())
++	var record *guardedConn
++	for r := range g.conns {
++		record = r
++	}
++	require.EqualValues(t, 100, record.last.Load())
++	guardClock.Store(105)
++	go far.Write([]byte("up"))
++	buffer := make([]byte, 2)
++	_, err := conn.Read(buffer)
++	require.NoError(t, err)
++	require.EqualValues(t, 105, record.last.Load(), "what the device sends")
++	guardClock.Store(107)
++	go func() { _, _ = far.Read(buffer) }()
++	_, err = conn.Write([]byte("dn"))
++	require.NoError(t, err)
++	require.EqualValues(t, 107, record.last.Load(), "what the device is given")
++	onClose(nil)
++	require.True(t, ended.Load())
++	require.Zero(t, g.count())
++}
+-- 
+2.53.0
+

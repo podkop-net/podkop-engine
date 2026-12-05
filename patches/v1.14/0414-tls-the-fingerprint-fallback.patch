@@ -1,7 +1,7 @@
-From 06bfb9b0347e3b620700cb3dab6887ec96eaf618 Mon Sep 17 00:00:00 2001
+From 8faeff898e8b5c6b20cb3ed99330eae81a3fd917 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 50/80] tls: the fingerprint fallback
+Subject: [PATCH 50/81] tls: the fingerprint fallback
 
 When a ClientHello of the configured uTLS fingerprint gets no acknowledgment, a dial goes on with
 another one: the hello without X25519MLKEM768 first, then firefox; the choice is kept in the cache

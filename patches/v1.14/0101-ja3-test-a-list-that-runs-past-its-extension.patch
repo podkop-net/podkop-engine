@@ -1,7 +1,7 @@
-From 7ce5ff2d77bf0d08eb4b392fbc5b912893f06e2a Mon Sep 17 00:00:00 2001
+From db0b7eeea8fd93f639219529ece80a63fed35dbd Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 03/80] ja3: test a list that runs past its extension
+Subject: [PATCH 03/81] ja3: test a list that runs past its extension
 
 Upstream 07512b109.
 

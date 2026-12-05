@@ -1,0 +1,309 @@
+From fdff183fe0701a384a1e195d952690f557fb69dc Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 5 Dec 2026 09:59:47 +0300
+Subject: [PATCH 80/81] xhttp: the receive window of a stream by the memory the
+ system can still give
+
+A download is a stream of HTTP/2 or HTTP/3, and the server may send as much
+of it as the window of the stream allows before this side has read it. A
+device that reads slower than the server sends, or stops reading (a paused
+download, a tab in the background, a phone on weak Wi-Fi), leaves a full
+window in memory for as long as the stream stays open. The window of
+golang.org/x/net's HTTP/2 client is 4 MiB a stream, with 1 GiB for the
+connection. On an OpenWrt VM with 256 MB, 20 paused downloads through an
+XHTTP server took the process from 34 MB to 119 MB, 4.3 MB each (through a
+Shadowsocks server: 1.4 MB for the 20).
+
+The window of a connection is now taken when the connection is opened, by
+the memory the system can still give then (sing's memory.Available): a 32nd
+of it, at least 1 MiB, at most the library's 4 MiB. An MT7621 with 128 MB
+(54 MB available with the engine running) gets 1.7 MiB, an x86 VM with
+128 MB (18 MB available) 1 MiB, from some 128 MB available on 4 MiB. HTTP/3
+takes it as the most the window of a stream grows to; with the Chrome profile
+the windows announced stay Chrome's. There is no option: what a download left
+unread holds when the memory runs short is the memory guard's to take back.
+
+What it costs: the window is what one download gets a round trip on a long
+path. With 50, 100 and 200 ms added to the round trip a download ran at 70,
+36 and 18 MB/s with 4 MiB, at 37, 19 and 9.7 MB/s with 2 MiB, at 19, 9.8 and
+5.0 MB/s with 1 MiB; without the delay at 165-233 MB/s with any of them. An
+MT7621 relays 2-3 MB/s through TLS.
+
+Pdk-Feature: xhttp-window
+Pdk-Zone: protocols
+Pdk-Layer: 09
+---
+ transport/v2rayxhttp/client.go      |  3 +-
+ transport/v2rayxhttp/http3.go       | 14 ++++-
+ transport/v2rayxhttp/pool.go        | 41 ++++++++++----
+ transport/v2rayxhttp/window.go      | 60 +++++++++++++++++++++
+ transport/v2rayxhttp/window_test.go | 83 +++++++++++++++++++++++++++++
+ 5 files changed, 188 insertions(+), 13 deletions(-)
+ create mode 100644 transport/v2rayxhttp/window.go
+ create mode 100644 transport/v2rayxhttp/window_test.go
+
+diff --git a/transport/v2rayxhttp/client.go b/transport/v2rayxhttp/client.go
+index c7c173ea3..9d8678362 100644
+--- a/transport/v2rayxhttp/client.go
++++ b/transport/v2rayxhttp/client.go
+@@ -223,7 +223,8 @@ func newLeg(ctx context.Context, legDialer N.Dialer, serverAddr M.Socksaddr, con
+ 		}
+ 		tlsDialer := tls.NewDialer(legDialer, tlsConfig)
+ 		newConnection = func() pooledConnection {
+-			return newHTTP2Connection(tlsDialer, serverAddr, keepAlivePeriod)
++			// the window by the memory the system can still give now (window.go)
++			return newHTTP2Connection(tlsDialer, serverAddr, keepAlivePeriod, streamWindow())
+ 		}
+ 		pool := newPool(ctx, config.xmux, newConnection)
+ 		pool.watched = keepAlivePeriod > 0
+diff --git a/transport/v2rayxhttp/http3.go b/transport/v2rayxhttp/http3.go
+index e3b3181bf..bff4b0fca 100644
+--- a/transport/v2rayxhttp/http3.go
++++ b/transport/v2rayxhttp/http3.go
+@@ -172,6 +172,11 @@ func (b *laneBody) Close() error {
+ 	return err
+ }
+ 
++// The most the receive window of a stream grows to is taken at each new connection by the
++// memory the system can still give then (window.go); 0 leaves quic-go's. With the Chrome
++// profile the windows a connection announces are Chrome's whatever is asked (6 MiB a
++// stream, 15 MiB the connection: quic-go's chromeParrot), and this sets only how far they
++// may grow.
+ func newHTTP3Connections(dialer N.Dialer, serverAddr M.Socksaddr, tlsConfig tls.Config, keepAlivePeriod time.Duration) (func() pooledConnection, error) {
+ 	stdConfig, err := tls.STDConfigForQUIC(tlsConfig)
+ 	if err != nil {
+@@ -209,11 +214,18 @@ func newHTTP3Connections(dialer N.Dialer, serverAddr M.Socksaddr, tlsConfig tls.
+ 		ChromeParrot:            chromeParrot,
+ 	}
+ 	return func() pooledConnection {
++		connectionConfig := quicConfig
++		if window := streamWindow(); window > 0 {
++			connectionConfig = quicConfig.Clone()
++			connectionConfig.MaxStreamReceiveWindow = uint64(window)
++			// quic-go starts a stream at 512 KiB; a smaller most is the start as well
++			connectionConfig.InitialStreamReceiveWindow = uint64(min(window, 512*1024))
++		}
+ 		connection := &http3Connection{}
+ 		connection.newTransport = func(lane *http3Lane) *http3.Transport {
+ 			return &http3.Transport{
+ 				TLSClientConfig: stdConfig,
+-				QUICConfig:      quicConfig,
++				QUICConfig:      connectionConfig,
+ 				Dial: func(ctx context.Context, addr string, tlsConfig *tls.STDConfig, quicConfig *quic.Config) (*quic.Conn, error) {
+ 					// The connection is shared: the session whose request started
+ 					// the dial must not take it down, by closing, for the sessions
+diff --git a/transport/v2rayxhttp/pool.go b/transport/v2rayxhttp/pool.go
+index 430c8d078..ec0584152 100644
+--- a/transport/v2rayxhttp/pool.go
++++ b/transport/v2rayxhttp/pool.go
+@@ -500,22 +500,41 @@ type http2Connection struct {
+ 	tracker   connTracker
+ }
+ 
+-func newHTTP2Connection(tlsDialer tls.Dialer, serverAddr M.Socksaddr, keepAlivePeriod time.Duration) *http2Connection {
++// streamWindow is the receive window of a stream (window.go); 0 leaves the library's.
++func newHTTP2Connection(tlsDialer tls.Dialer, serverAddr M.Socksaddr, keepAlivePeriod time.Duration, streamWindow int) *http2Connection {
+ 	connection := &http2Connection{}
+-	connection.transport = &http2.Transport{
+-		DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
+-			conn, err := tlsDialer.DialTLSContext(ctx, serverAddr)
+-			if err != nil {
+-				return nil, err
+-			}
+-			return connection.tracker.track(&frameSizeCapConn{Conn: conn}, nil)
+-		},
+-		ReadIdleTimeout: keepAlivePeriod,
+-		IdleConnTimeout: connectionIdleTimeout,
++	connection.transport = newHTTP2Transport(streamWindow)
++	connection.transport.DialTLSContext = func(ctx context.Context, network, addr string, cfg *tls.STDConfig) (net.Conn, error) {
++		conn, err := tlsDialer.DialTLSContext(ctx, serverAddr)
++		if err != nil {
++			return nil, err
++		}
++		return connection.tracker.track(&frameSizeCapConn{Conn: conn}, nil)
+ 	}
++	connection.transport.ReadIdleTimeout = keepAlivePeriod
++	connection.transport.IdleConnTimeout = connectionIdleTimeout
+ 	return connection
+ }
+ 
++// newHTTP2Transport is an HTTP/2 client with the receive window of a stream set. The
++// library takes the window only from the net/http transport it was configured on
++// (http.HTTP2Config), so one is made for it and let go, as common/httpclient does.
++func newHTTP2Transport(streamWindow int) *http2.Transport {
++	if streamWindow <= 0 {
++		return &http2.Transport{}
++	}
++	transport, err := http2.ConfigureTransports(&http.Transport{
++		HTTP2: &http.HTTP2Config{MaxReceiveBufferPerStream: streamWindow},
++	})
++	if err != nil {
++		// a new net/http transport has no protocol registered yet: it cannot fail
++		return &http2.Transport{}
++	}
++	// the pool it got belongs to that transport; with none it dials by DialTLSContext
++	transport.ConnPool = nil
++	return transport
++}
++
+ func (c *http2Connection) roundTrip(request *http.Request) (*http.Response, error) {
+ 	return c.transport.RoundTrip(request)
+ }
+diff --git a/transport/v2rayxhttp/window.go b/transport/v2rayxhttp/window.go
+new file mode 100644
+index 000000000..9cc0e2a5a
+--- /dev/null
++++ b/transport/v2rayxhttp/window.go
+@@ -0,0 +1,60 @@
++package v2rayxhttp
++
++import (
++	"github.com/sagernet/sing/common/memory"
++)
++
++// The receive window of a download (podkop-engine).
++//
++// A download is a stream of HTTP/2 or HTTP/3, and the server may send as much of it as the
++// window of the stream allows before this side has read it. A device that reads slower than
++// the server sends, or stops reading (a paused download, a tab in the background, a phone
++// on weak Wi-Fi), leaves a full window in memory for as long as the stream stays open. The
++// window of golang.org/x/net's HTTP/2 client is 4 MiB a stream, with 1 GiB for the
++// connection: on an OpenWrt VM 20 paused downloads through an XHTTP server took the process
++// from 34 MB to 119 MB, 4.3 MB each (through a Shadowsocks server: 1.4 MB for the 20;
++// lab/runs/2026-12-05-r31-wider, s6f). On a router with 128 MB a dozen of them is all the
++// memory there is.
++//
++// The window is what limits the speed of one download on a long path, a window a round
++// trip: with 50, 100 and 200 ms added to the round trip a download through the VM ran at
++// 70, 36 and 18 MB/s with 4 MiB, at 37, 19 and 9.7 MB/s with 2 MiB, at 19, 9.8 and 5.0 MB/s
++// with 1 MiB and at 9.7, 5.0 and 2.5 MB/s with 512 KiB (s6k there; without the delay
++// 165-233 MB/s with any of them).
++//
++// So the window of a connection is taken, when the connection is opened, by the memory the
++// system can still give then (sing's memory.Available: MemAvailable, or a cgroup's limit):
++// a 32nd of it, so that 32 downloads left unread at once would take what there was, at
++// least 1 MiB and at most the 4 MiB of the library. The routers measured give: 1.7 MiB on an
++// MT7621 VM with 128 MB (54 MB available with the engine running), 1 MiB on an x86 VM with
++// 128 MB (18 MB available), 4 MiB from some 128 MB available on. 1 MiB is what the
++// hand-over measured on an MT7621 with 128 MB to cost no speed there (256 KiB did), and
++// such a processor relays 2-3 MB/s through TLS, below what 1 MiB gives on any path above.
++// What a download left unread holds beyond that, when the memory runs short, is the memory
++// guard's to take back (route/conn_guard.go): such a connection carries nothing, and the
++// guard closes the connections idle longest first.
++const (
++	windowLeast  = 1024 * 1024
++	windowMost   = 4 * 1024 * 1024
++	windowShare  = 32 // the window is this part of the memory available
++	windowRounds = 64 * 1024
++)
++
++// availableMemory is sing's memory.Available, a variable for the tests.
++var availableMemory = memory.Available
++
++// windowFor is the window for a system that can still give available bytes; 0, the window
++// of the library, when that is not known.
++func windowFor(available uint64) int {
++	if available == 0 {
++		return 0
++	}
++	window := available / windowShare
++	window -= window % windowRounds
++	return int(min(max(window, windowLeast), windowMost))
++}
++
++// streamWindow is the window of a stream of a connection opened now.
++func streamWindow() int {
++	return windowFor(availableMemory())
++}
+diff --git a/transport/v2rayxhttp/window_test.go b/transport/v2rayxhttp/window_test.go
+new file mode 100644
+index 000000000..0e18f1289
+--- /dev/null
++++ b/transport/v2rayxhttp/window_test.go
+@@ -0,0 +1,83 @@
++package v2rayxhttp
++
++import (
++	"context"
++	"crypto/tls"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The window follows the memory the system can still give: 1 MiB at the least, the
++// library's 4 MiB at the most, a 32nd of it between; unknown memory leaves the library's.
++// It is taken when a connection is opened.
++func TestStreamWindowByAvailableMemory(t *testing.T) {
++	const kB = 1024
++	require.Equal(t, 0, windowFor(0))
++	require.Equal(t, 1<<20, windowFor(17768*kB), "an x86 VM with 128 MB: 18 MB available")
++	require.Equal(t, 1728*kB, windowFor(55296*kB), "an MT7621 VM with 128 MB: 54 MB available")
++	require.Equal(t, 4<<20, windowFor(140*1024*kB), "a VM with 256 MB: 140 MB available")
++	require.Zero(t, windowFor(80*1024*kB)%(64*kB))
++
++	defer func(read func() uint64) { availableMemory = read }(availableMemory)
++	available := uint64(256 << 20)
++	availableMemory = func() uint64 { return available }
++	require.Equal(t, 4<<20, streamWindow())
++	available = 40 << 20
++	require.Equal(t, 1280*kB, streamWindow(), "the memory of the moment")
++}
++
++// A download nobody reads stops at the window of its stream: 1 MiB when it is set so, the
++// 4 MiB of the library when it is not.
++func TestHTTP2StreamWindowHoldsADownloadNobodyReads(t *testing.T) {
++	const body = 8 << 20
++	var written atomic.Int64
++	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		chunk := make([]byte, 16<<10)
++		for sent := 0; sent < body; sent += len(chunk) {
++			if _, err := w.Write(chunk); err != nil {
++				return
++			}
++			written.Add(int64(len(chunk)))
++		}
++	}))
++	server.EnableHTTP2 = true
++	server.StartTLS()
++	defer server.Close()
++	// how much the server gets to write of a download whose body is not read
++	taken := func(streamWindow int) int64 {
++		written.Store(0)
++		transport := newHTTP2Transport(streamWindow)
++		transport.DialTLSContext = func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
++			return tls.Dial("tcp", server.Listener.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2"}})
++		}
++		defer transport.CloseIdleConnections()
++		ctx, cancel := context.WithCancel(context.Background())
++		defer cancel()
++		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
++		require.NoError(t, err)
++		response, err := transport.RoundTrip(request)
++		require.NoError(t, err)
++		defer response.Body.Close()
++		// until the server has written nothing more for 300 ms
++		last, since := int64(-1), time.Now()
++		for time.Since(since) < 300*time.Millisecond {
++			if now := written.Load(); now != last {
++				last, since = now, time.Now()
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		return last
++	}
++	// the server's own buffers hold a little more than the window
++	const slack = 256 << 10
++	library := taken(0)
++	require.InDelta(t, 4<<20, library, slack, "the window of the library")
++	small := taken(1 << 20)
++	require.InDelta(t, 1<<20, small, slack)
++}
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
-From fbb8ebc6020aced02c6cb7508f13fd9521f08b47 Mon Sep 17 00:00:00 2001
+From d0a4bfed169bcbb9464ba54ed18015d0c6372dfd Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:30:18 +0300
-Subject: [PATCH 74/80] dns: a rule-set of addresses only in a rule matched
+Subject: [PATCH 74/81] dns: a rule-set of addresses only in a rule matched
  before the response is taken and matches nothing
 
 A DNS rule without match_response is matched before there is a response, so a
