@@ -62,7 +62,7 @@ this form.
 | `urltest.ContextWithTest(ctx) context.Context` | 0410 | r29 | marks its own dials through a group as tests |
 | `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool` | 0903 | r31 | not used yet: tells that the cache file could not be opened and the box runs without it |
 | `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseSilent(outbound string, since time.Time) int`, `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
-| `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | not used yet: how long a download test took, and the speed of the bytes after its first 20 KiB (a throttled server) |
+| `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | not used yet: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
 | `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | not used yet: whether the UDP of a server gets through, as the group found it |
 
 How the program reaches them, which decides how a change shows up:

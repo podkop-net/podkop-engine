@@ -485,12 +485,16 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   then twice as late up to the interval, so after an outage of the line the network monitor does
   not see the group went on refusing for up to an interval. The fallback is not taken away:
   nothing the group sees tells the line from the servers.
-- r31: a download that is throttled. The test tells how long the bytes after its first 20 KiB took
+- r31: a download that is throttled. The test tells how long its 64 KiB took from the request
   (`urltest.DownloadTestTail`; `DownloadResult.Elapsed`, `Tail`, `Rate`, `Slow`). A member whose
-  download came whole with them at 20 KB/s or less (operators throttle to 2–20 KB/s after the first
-  10–20 KB) is held as a frozen one is, for 1, 3, then 7 rounds, but it is passed over only while
-  another outbound is neither frozen nor throttled, and no fallback is taken in its place: it
-  carries connections. The member in use is tested as before: on a suspicion, or taken frozen.
+  download came whole with the bytes after the first 20 KiB at 20 KB/s or less over that time,
+  2.2 s or more (operators throttle to 2–20 KB/s after the first 10–20 KB), is held as a frozen one
+  is, for 1, 3, then 7 rounds, but it is passed over only while another outbound is neither frozen
+  nor throttled, and no fallback is taken in its place: it carries connections. The time is taken
+  from the request and not from the moment the first 20 KiB are in: the bytes come in whole pieces
+  of up to 16 KiB (a Shadowsocks chunk), that moment is seen up to a piece late, and a download
+  throttled to 16 KB/s measured 20 KB/s on the stand and was not held. The member in use is tested
+  as before: on a suspicion, or taken frozen.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)

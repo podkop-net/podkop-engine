@@ -359,10 +359,13 @@ freezes it, and the group leaves it. A member that stays frozen is tested after 
 rounds, and the test runs on its own, not inside the selection.
 
 Since r31 the test also tells a throttled download: operators that do not freeze a connection may
-slow it to 2–20 KB/s after its first 10–20 KB. A member whose download came whole with the bytes
-after the first 20 KiB at 20 KB/s or less is held as a frozen one, with one difference: it carries
-connections, so it is passed over only while another outbound is neither frozen nor throttled, and
-no fallback is taken in its place. The speed is kept with the result of the test
+slow it to 2–20 KB/s after its first 10–20 KB. A member whose 64 KiB came whole and took 2.2 s or
+more from the request (the bytes after the first 20 KiB at 20 KB/s or less) is held as a frozen
+one, with one difference: it carries connections, so it is passed over only while another outbound
+is neither frozen nor throttled, and no fallback is taken in its place. The time is taken from the
+request, because the bytes come in whole pieces of up to 16 KiB and the moment the first 20 KiB
+are in is seen up to a second late; a download that is slow from its first byte is so taken for
+throttled up to 30 KB/s. The time and the speed are kept with the result of the test
 (`urltest.DownloadResult`).
 
 ### Several URLs, median, retry
