@@ -680,6 +680,16 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   of 2000 numbered packets a second through an OpenWrt VM with 2 CPUs, 9030 of 18896 came after
   one sent later through Hysteria2 and 9210 of 18848 through TUIC (Shadowsocks: none); with pdk.4,
   none through either.
+- r31: quic-go `v0.61.0-sing-box-mod.16-pdk.2`: a client connection is no longer blocked by streams
+  nobody reads. The credit of the connection follows the data as it arrives (not as it is read),
+  each stream stays bounded by its own window, and while more is unread than the connection's
+  window, the streams unread longest are cut (STOP_SENDING), only those unread for 10 s at least: a
+  download at 256 KB/s went 5–6 s without a read on the stand, a paused one never reads. With the
+  windows of the Chrome profile the third paused download had stopped a Hysteria2 server for every
+  device, against the servers of apernet (app/v2.14.0), Xray (v26.11.9) and sing-box (v1.14.7);
+  with pdk.2 none blocked, a slow reader among paused downloads was kept, and at 10 paused downloads
+  the engine held 90–93 MiB. Server connections are unchanged. `CancelRead` also lets go of the
+  data already buffered for the stream, which a relay blocked on the device's side held before.
 
 #### 0603 urltest: the loss of members over QUIC (hysteria2, tuic)
 `urltest-quic-loss` · since r27 · [patch](../patches/v1.14/0603-urltest-the-loss-of-members-over-QUIC-hysteria2-tuic.patch)
