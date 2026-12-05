@@ -1,7 +1,7 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.7` plus the 77 patches of `patches/v1.14`: the branch
+nothing else. The 1.14 line is `v1.14.7` plus the 80 patches of `patches/v1.14`: the branch
 `podkop-engine-1.14` of podkop-net/sing-box at `657af5736d98414305d157fae88527e4b8c4b1ac`
 (`SB_1_14_FORK_COMMIT` in `versions.env`, release r31), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
@@ -29,7 +29,7 @@ layer × 100 + place in the layer.
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
-| 09 | 0901–0905 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members; same form as 05 |
+| 09 | 0901–0908 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP; same form as 05 |
 
 Every patch ends with three trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its
 hooks in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`,
@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.7 — 77 patches
+## 1.14.7 — 80 patches
 
 ### Layer 00: build
 
@@ -816,6 +816,50 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - The verdict is in the history of the process (`urltest.UDPResult`, `HistoryStorage.LoadUDPResult`,
   `StoreUDPResult`) and goes when the member fails a URL test.
 
+#### 0906 tproxy: the sockets UDP is written back through are kept
+`tproxy-writeback` · since r31 · [patch](../patches/v1.14/0906-tproxy-the-sockets-UDP-is-written-back-through-are-k.patch)
+- A UDP session of a tproxy inbound is one per socket of the device, and what comes for the device
+  is written back from a transparent socket bound to the address it came from. Upstream keeps one
+  such socket a session, for the destination it began with, and for a packet from any other far end
+  makes a socket, binds it, writes and closes it: every packet but those of the first far end, for
+  a device that talks to many from one socket (uTP and DHT of BitTorrent, WebRTC, a game).
+- The inbound keeps those sockets (`protocol/redirect/tproxy_writeback.go`): at most 512 in all
+  (the connections a BitTorrent client holds by default: qBittorrent 500, Transmission 200), the
+  one written through longest ago closed first, those of a session closed with it, one whose write
+  failed not kept. They are not connected, so nothing comes in through them.
+- An OpenWrt VM, numbered packets from one socket to UDP echoes through a Shadowsocks server, 2000
+  a second: the CPU of the process for a packet echoed was 198–220 µs with one far end and
+  241–255 µs with eight; with the sockets kept 191–202 µs and 194–205 µs.
+
+#### 0907 grpc: a read delivers what the stream has, across the messages
+`grpc-read` · since r31 · [patch](../patches/v1.14/0907-grpc-a-read-delivers-what-the-stream-has-across-the-.patch)
+- The gRPC client (gun-lite, `transport/v2raygrpclite/conn.go`) read a stream through a buffer of
+  4 KiB and delivered one message a read in two steps, so the 8 KiB messages of an Xray server
+  reached the device in pieces of 4 KiB, a write for each.
+- A read delivers what the stream has, across the messages, as much as the buffer of the caller
+  takes. What is read ahead sits in a buffer of the pool, given back when it is empty: 32 KiB while
+  a download runs, a header's worth while the connection waits (4 KiB stayed with every connection
+  before). A message as long as the caller's buffer is read straight into it.
+- An OpenWrt VM, 256 MB through one Xray server (VLESS over TLS): 8.9–10.3 s of the process's CPU a
+  GB at 138–155 MB/s before, 3.0–3.2 s at 421–458 MB/s now (XHTTP there 6.0–6.8 s, no transport
+  1.6–2.3 s).
+
+#### 0908 xhttp: the receive window of a stream by the memory of the system
+`xhttp-window` · since r31 · [patch](../patches/v1.14/0908-xhttp-the-receive-window-of-a-stream-by-the-memory-o.patch)
+- A download is a stream, and the server may send a window of it before this side has read it; a
+  device that stops reading (a paused download, a phone on weak Wi-Fi) leaves that much in memory
+  while the stream is open. The HTTP/2 client's window is 4 MiB a stream with 1 GiB a connection:
+  20 paused downloads took the process from 34 to 119 MB on an OpenWrt VM (through Shadowsocks:
+  1.4 MB for the 20).
+- The window is a 128th of the memory of the system, at least 1 MiB (a router with 128 MB), at
+  most the library's 4 MiB (from 512 MB on); `stream_receive_window` of the transport sets it
+  (64 KiB to 16 MiB; `sb.transport.stream_receive_window` in a link). HTTP/3 takes it as the most
+  the window of a stream grows to. With 1.75 MiB (the VM, 256 MB) the 20 paused downloads take
+  33 to 71 MB.
+- The cost is speed on a long path, a window a round trip: with 50, 100 and 200 ms added to the
+  round trip a download ran at 70, 36, 18 MB/s with 4 MiB, 37, 19, 9.7 MB/s with 2 MiB, 19, 9.8,
+  5.0 MB/s with 1 MiB, 9.7, 5.0, 2.5 MB/s with 512 KiB.
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -897,3 +941,6 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `cachefile-start` | 0903 | the box starts without a cache file that cannot be opened |
 | `utls-cipher-order` | 0904 | chrome and edge: the hello of the browser on this CPU; `utls.cipher_order` |
 | `urltest-udp` | 0905 | a verdict of the UDP of each member; `udp_test` |
+| `tproxy-writeback` | 0906 | the tproxy inbound keeps the sockets it writes UDP back through |
+| `grpc-read` | 0907 | the gRPC client delivers a stream across its messages |
+| `xhttp-window` | 0908 | the receive window of an XHTTP stream by the memory of the system; `stream_receive_window` |

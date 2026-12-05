@@ -129,6 +129,15 @@ outbound with a V2Ray transport: vless and trojan, and vmess in `podkop-engine-f
 | `sc_min_posts_interval_ms` | `30` | |
 | `xmux` | when it sets nothing: `max_connections` 3, `h_max_request_times` 600-900, `h_max_reusable_secs` 1800-3000 | `max_connections` and `max_concurrency` exclude each other; also `c_max_reuse_times`, `h_keep_alive_period` |
 | `download` | — | another server for the download: `server`, `server_port` (required), `tls`, `detour` and the fields above except `mode`; not with `stream-one` |
+| `stream_receive_window` | a 128th of the system's memory, 1 MiB to 4 MiB | since r31: how much of a download is taken in before it is read, see below; 64 KiB to 16 MiB |
+
+A download nobody reads (a paused download, a tab in the background, a phone on weak Wi-Fi) holds
+as much memory as the receive window of its stream for as long as it stays open: 4.3 MB each with
+the 4 MiB window of the HTTP/2 library, 20 of them 85 MB (an OpenWrt VM). Since r31 the window
+follows the memory of the system: 1 MiB on a router with 128 MB, the library's 4 MiB from 512 MB
+on. The window is also what one download gets a round trip on a long path: with 100 ms added to the
+round trip, 36 MB/s with 4 MiB, 19 MB/s with 2 MiB, 9.8 MB/s with 1 MiB, 5.0 MB/s with 512 KiB.
+`stream_receive_window` sets it (in a link: `sb.transport.stream_receive_window`).
 
 Other Xray fields keep their names (`x_padding_*`, `session_*`, `seq_*`, `uplink_data_*`,
 `uplink_chunk_size`, `no_grpc_header`); server-side fields are accepted and not used. VLESS `flow`
