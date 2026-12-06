@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.7 — 81 patches
+## 1.14.7 — 82 patches
 
 ### Layer 00: build
 
@@ -680,16 +680,23 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   of 2000 numbered packets a second through an OpenWrt VM with 2 CPUs, 9030 of 18896 came after
   one sent later through Hysteria2 and 9210 of 18848 through TUIC (Shadowsocks: none); with pdk.4,
   none through either.
-- r31: quic-go `v0.61.0-sing-box-mod.16-pdk.2`: a client connection is no longer blocked by streams
+- r31: quic-go `v0.61.0-sing-box-mod.16-pdk.3`: a client connection is no longer blocked by streams
   nobody reads. The credit of the connection follows the data as it arrives (not as it is read),
   each stream stays bounded by its own window, and while more is unread than the connection's
-  window, the streams unread longest are cut (STOP_SENDING), only those unread for 10 s at least: a
-  download at 256 KB/s went 5–6 s without a read on the stand, a paused one never reads. With the
-  windows of the Chrome profile the third paused download had stopped a Hysteria2 server for every
-  device, against the servers of apernet (app/v2.14.0), Xray (v26.11.9) and sing-box (v1.14.7);
-  with pdk.2 none blocked, a slow reader among paused downloads was kept, and at 10 paused downloads
-  the engine held 90–93 MiB. Server connections are unchanged. `CancelRead` also lets go of the
-  data already buffered for the stream, which a relay blocked on the device's side held before.
+  window, the streams unread longest are cut (STOP_SENDING), only those unread for 30 s at least. A
+  slow device's relay reads its stream once every 1.1-1.3 MB divided by the device's rate (what half
+  of the router's send buffer towards it holds: on a VM with the TCP settings of a Filogic 820, 20 s
+  at 64 KB/s, 9 s at 128 KB/s), so 30 s keeps devices down to about 45 KB/s out of reach; a paused
+  download never reads. With the windows of the Chrome profile the third paused download had
+  stopped a Hysteria2 server for every device, against the servers of apernet (app/v2.14.0), Xray
+  (v26.11.9) and sing-box (v1.14.7). TUIC, whose windows grow to the same 6 and 15 MiB without the
+  profile, stopped from the third to the sixth against the servers of sing-box and Itsusinn/tuic
+  (v2.1.0, on Quinn), and XHTTP over HTTP/3, which spreads its sessions over three QUIC connections
+  with the Chrome profile, lost them one after another from the sixth against Xray. With pdk.3 none
+  blocked up to 30 paused downloads, a slow reader and a player-like one among them were kept, and
+  each server let a cut stream go within a second. Server connections are unchanged. `CancelRead`
+  also lets go of the data already buffered for the stream, which a relay blocked on the device's
+  side held before.
 
 #### 0603 urltest: the loss of members over QUIC (hysteria2, tuic)
 `urltest-quic-loss` · since r27 · [patch](../patches/v1.14/0603-urltest-the-loss-of-members-over-QUIC-hysteria2-tuic.patch)
@@ -748,7 +755,7 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - `embedder_test.go`: a configuration and a box as podkop-experimental makes them, with everything
   of [EMBEDDING.md](EMBEDDING.md).
 
-### Layer 09: answers where there were none, a start without the cache file, the hello of Chrome on this CPU, UDP judged apart (r31)
+### Layer 09: answers where there were none, a cache that moves to RAM, the hello of Chrome on this CPU, UDP judged apart, connections closed when memory runs short, the member in use by its least delay (r31)
 
 #### 0901 dns: a failed exchange is answered SERVFAIL, a server that stopped answering is not waited for
 `dns-failure-answer` · since r31 · [patch](../patches/v1.14/0901-dns-a-failed-exchange-is-answered-SERVFAIL-a-server-.patch)
@@ -773,14 +780,49 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   `dns/router.go`: the set is taken, matches nothing in that rule, and a warning tells it once per
   set.
 
-#### 0903 cachefile: a cache file that cannot be opened does not fail the start; a start with nothing to clean writes nothing
+#### 0903 cachefile: a cache file that cannot be opened does not fail the start, and the cache moves to the temporary directory when its storage cannot take writes; a start with nothing to clean writes nothing
 `cachefile-start` · since r31 · [patch](../patches/v1.14/0903-cachefile-a-cache-file-that-cannot-be-opened-does-no.patch)
-- `experimental/cachefile/start_error.go`: a cache file that cannot be opened (a read-only
-  filesystem; jffs2, where bbolt cannot map the file: "invalid argument") is an error in the log and
-  `CacheFile.StartError()`, and the box starts without it: remote rule-sets are downloaded at every
-  start, FakeIP addresses start over, what a group chose is forgotten. Before, the start failed,
-  and every restart after it. The FakeIP store and the remote rule-sets do without such a file with
-  one line (`adapter.CacheFileUnopened`).
+- `experimental/cachefile/runtime_file.go`: when its storage cannot take writes the cache keeps
+  its database in the temporary directory (`filemanager.TempPath`, `/tmp` on OpenWrt), as
+  systemd-journald keeps its journal in `/run` then (homeproxy and podkop 0.7 keep the cache in
+  RAM always); unlike journald it does not move back and nothing caps its size. The runtime path
+  is `sing-box-cache-<euid>/<8 hex digits of the sha256 of the absolute path>-<base name>` there,
+  in a directory made 0700 and checked to be the user's. At the start a runtime file that is
+  there is opened (the cache moved earlier; the file holds what was saved since, and it is used
+  even when the configured file was written again); else the configured file, and when that
+  cannot be opened (a read-only filesystem; jffs2, where bbolt cannot map the file: "invalid
+  argument"; permissions; not a file held by another program) it is copied to the runtime path
+  whole, with the files of its rule-sets up to the first that cannot be read, and the cache opens
+  there. During the run a write the storage refuses (EROFS, ENOSPC, EIO), to the database or to
+  the file of a rule-set, moves the cache once: the database is copied in a read transaction
+  (`Tx.CopyFile`, which bbolt takes after a failed commit), the rule-sets with it, and the write
+  is made again there, as is a write made in the old database meanwhile. One warning tells it
+  ("the cache moved to <runtime path> (temporary directory): …"); `CacheFile.Moved()`
+  (`adapter.CacheFileMoved`) tells the path and the reason. A box that replaces this one in the
+  same boot finds the file with everything saved. Before (r30, upstream) such storage failed the
+  start, or every save during the run.
+- The cache does not move when the configured file's filesystem is full or failing and the
+  temporary directory is on it (one `st_dev`), as with a cache in `/var/run`, which is `/tmp/run`
+  on OpenWrt: on the VM such a move took 40 kB of the 124 kB a full `/tmp` had left and the save
+  failed again. Such a cache does not move later in that run. A read-only refusal still moves (it
+  is one of a mount).
+- What a move costs: tmpfs pages, which MemAvailable does not count and an OOM kill does not
+  free, up to the size the database has grown to, free pages included (the whole configured file
+  at the start; what bbolt has used of it during the run; with podkop's lists 32 KB at a start and
+  24 KB during the run; a cache that moved during a flood of 3000 FakeIP names grew to 512 KB,
+  some 300 KB of it in memory). Nothing saved after the move survives a restart of the system. Once the cache has moved, two programs configured with the same path are not
+  kept apart (bbolt locks a file, not a path).
+- `experimental/cachefile/start_error.go`: when the runtime path cannot be opened either, the
+  failure is an error in the log and `CacheFile.StartError()`, and the box starts without a file:
+  remote rule-sets are downloaded at every start, FakeIP addresses start over, what a group chose
+  is forgotten (also by a selector replaced during the run), and with `store_dns` or `store_rdrc`
+  the DNS client caches nothing and warns at each save. Before, the start failed, and every
+  restart after it. The FakeIP store and the remote rule-sets do without such a file with one line
+  (`adapter.CacheFileUnopened`).
+- On the x86-64 OpenWrt VM, with a read-only overlay, a full one and a read-only bind mount over
+  the cache's directory, the lists stayed in podkop's firewall and went through their rule; a
+  server chosen by hand survived a swap of the selector; after a refused commit of bbolt the next
+  box read 3052 FakeIP records, 96 without the move.
 - The transaction that deletes unknown buckets is made only when there is one: it was a write to
   the file at every start.
 
@@ -882,17 +924,75 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   930 held connections left 5.8 MB available; at 1352 the figure swung between 0 and 2.6 MB and
   the system was thrashing; at some 1600 the kernel killed the process, and the DNS of the LAN with
   it (r30 and r31 alike, `with_low_memory` too). TCP socket memory stayed below the kernel's mark.
-- A guard of the connection manager (`route/conn_guard.go`) reads, once a second, the memory the
-  system can still give and the memory of TCP and UDP sockets against `tcp_mem` and `udp_mem`.
-  Below the floor, half of `vm.min_free_kbytes` (8 MB on OpenWrt from 128 MB on), or past a mark,
-  it closes the relayed connections that carried nothing for longest, an eighth of them a second,
-  until the memory is back above the floor by half of it again. Each relayed connection writes the
-  second of its last bytes on its inbound end (a load, and a store once a second at most).
-- The same VM with the guard: up to 3000 connection attempts, no kill, 6.8 MB available at the
-  least, no stall of the system (a sampler meant to run every second missed none, 37 times
-  without the guard); a download running beside them completed 136 transfers of 136. 20 downloads
-  nobody reads through an XHTTP server: the guard closed them as the memory fell below the floor,
-  new requests passed.
+- A guard of the connection manager (`route/conn_guard.go`) reads, once a second, MemAvailable,
+  telling a real 0 from a failed read (sing's `memory.Available` returns 0 for both, and in the
+  bursts on the stand MemAvailable sat at 0 kB for 14–176 s, where a guard on sing's figure saw
+  nothing), and the memory of TCP and UDP sockets against `tcp_mem` and `udp_mem`. Below the
+  floor, half of `vm.min_free_kbytes` (8 MB on OpenWrt from 128 MB on), or past a mark, an episode
+  begins; it ends when the memory is back above the floor by half of it again.
+- At the first tick of an episode it closes an eighth of the relayed connections (one while there
+  are fewer than 16), those that carried nothing for longest. It passes over a connection that
+  carried bytes since the previous tick, and one that has given the device nothing yet in its
+  first 10 s (the first byte of 732 fresh requests through proxies came at p99 5.8 s, at most
+  7.0 s). After a closing tick it closes again only while the memory is below half the floor
+  (4 MB), or after it fell 2 MB below the best since: the re-arm of upstream's OOM killer
+  (1.14.5), for partial closes. At a steady state the reading moved 2 MB in a second 7 times in
+  3147 s; paused downloads and floods of new connections moved it that much in 1–7 s. Near 0 the
+  memory thrashes and a reading whose best is under 2 MB cannot fall 2 MB, so below half the floor
+  the guard does not wait: with a mark of 0 it waited there and the memory sat at 0 kB for 8–21 s.
+- A closed TCP connection is reset on the device side (`SO_LINGER` 0 on the socket found with
+  `common.Cast`): a plain close left a paused download's socket as an orphan in FIN_WAIT1 holding
+  0.7–0.86 MB for 4–6 minutes, and those orphans kept episodes open for minutes.
+- Each relayed connection writes the second of its last bytes on its inbound end (a load, and a
+  store once a second at most), and sets a flag once at its first byte to the device.
+- The same VM with the guard: in the runs of 5, 10 and 20 paused downloads and a burst of six, over
+  XHTTP/3 and Hysteria2, the memory did not reach 0 kB (the least reading 548 kB), and in a repeat
+  with the code as released it sat at 0 kB for 6 and 10 s; no process was killed in any of them,
+  where r30 spent 241 and 91 s at 0 kB and was killed three times, and the downloads nobody read
+  were closed. With 1000, 2000 and 3000 held connections opened in steps no kill, 2.7 MB available
+  at the least (2.8 MB in the repeat), and a download beside them completed 108 transfers of 108
+  (109 of 109) (`lab/runs/2026-12-06-guard/g2f`, `lab/runs/2026-12-07-final`).
+- Limits: the guard does not force the Go runtime to give memory back (a forced collection at every
+  closing tick had an unmeasured cost on slow routers), so an episode outlasts the shortage by tens
+  of seconds (after a burst the guard closed three more connections in that tail, two of them test
+  downloads still running); a shortage closing cannot cure, such as a file in a tmpfs, has
+  connections closed for as long as it lasts (107 in 180 s on the stand, against 36 for a guard that
+  waited for a fall only; 8–10 in 10 s while the reading sat under half the floor); a reader that
+  keeps carrying bytes is never closed, however much it holds (XHTTP over HTTP/3 at 256 KB/s and
+  more, about 7 MB), and a slower one can be closed in a gap of 2 s; small idle connections go
+  first, and paused downloads behind them wait for the next fall; a burst of paused XHTTP/3
+  downloads on a fast path fills the memory within a second; the reset drops what a slow device had
+  not read yet; plain HTTP through the http or mixed inbound gets no reset; the guard reads the
+  memory of the whole system and does not act on a container's limit (the room under a cgroup's
+  limit counts the cache of files as used); its clock is wall time; 3000 held connections opened at
+  once 15 s after the start still got the process killed after 8.5 minutes, where the same 3000
+  opened 5 minutes after the start, after steps of 1000 and 2000, did not: the guard closed five
+  times in its first 30 s and then, while the system thrashed, closed nothing that showed for 7
+  minutes, for a reason not found (its log lines were lost).
+
+#### 0910 urltest: the member in use compared by the least of its recent delays
+`urltest-least` · since r31 · [patch](../patches/v1.14/0910-urltest-the-member-in-use-compared-by-the-least-of-i.patch)
+- The URL test of the member a group uses waits in the queue that the group's own traffic fills,
+  and the tests of the other members do not: the member in use looks slower than it is, the group
+  switches, the queue drains, and the group switches back, round after round for as long as a
+  download runs (10 switches in the 20 rounds of a 10-minute download on the stand, at 30 s).
+- A selection compares the member in use by the least of the medians its rounds stored within
+  the last 5 minutes (`urltest.LeastWindow`; `HistoryStorage.LoadURLTestLeast`), or by its last
+  one when that is less; every other member by its last median, as before, with the same
+  tolerance. The windowed minimum of the base delay of a path, as Linux keeps the least RTT of a
+  TCP connection over 300 s, LEDBAT the base delay (RFC 6817) and Tailscale the best DERP latency
+  of 5 minutes. Only the member in use gets it: a candidate that became slower would otherwise be
+  compared by its old delay. A member whose test fails has no window and is left at once.
+- On the stand at podkop's cadence (a round a minute, five URLs, the median of five rounds), a
+  download of 15 minutes through a member whose own egress was shaped switched the group 4 times
+  without the rule (the first after 237 s), and with it not once in one run and twice in another on
+  the final build (the first after 537 s); with a shaper downstream the median alone kept the group
+  still, and the rule switched it twice in one of two cases: past the first 5 minutes the member
+  stays only while its loaded delay is within the tolerance (in those runs 1–3 ms past it). A member whose delay rose by about
+  100 ms was left 415 s after the rise, 175 s without the rule (`lab/runs/2026-12-06-f98min`).
+- Limits: the window holds at test intervals of a minute or less; at 3 minutes it keeps one
+  loaded round of two, at 5 minutes none. A member that really became slower is kept up to the
+  window after its last faster round, plus the lag of the median.
 
 ## 1.12.25 — 2 patches
 
@@ -972,10 +1072,11 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `embedder-test` | 0802 | test of what an embedding program relies on |
 | `dns-failure-answer` | 0901 | SERVFAIL for a failed DNS exchange; a silent server is not waited for |
 | `dns-address-only-set` | 0902 | a rule-set of addresses only in a DNS rule matches nothing |
-| `cachefile-start` | 0903 | the box starts without a cache file that cannot be opened |
+| `cachefile-start` | 0903 | a cache file that cannot be opened or written moves to the temporary directory; without any file the box still starts |
 | `utls-cipher-order` | 0904 | chrome and edge: the hello of the browser on this CPU; `utls.cipher_order` |
 | `urltest-udp` | 0905 | a verdict of the UDP of each member; `udp_test` |
 | `tproxy-writeback` | 0906 | the tproxy inbound keeps the sockets it writes UDP back through |
 | `grpc-read` | 0907 | the gRPC client delivers a stream across its messages |
 | `xhttp-window` | 0908 | the receive window of an XHTTP stream by the memory available |
 | `memory-guard` | 0909 | the connections idle longest closed when memory runs short |
+| `urltest-least` | 0910 | the member in use compared by the least of its recent delays |

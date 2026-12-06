@@ -93,16 +93,22 @@ runs short, the collector works before the OOM killer does. The start logs
 
 ### Memory guard
 
-Since r31, when the memory the system can still give (`MemAvailable`, or the rest of a cgroup limit)
-falls below half of the kernel's reserve (`vm.min_free_kbytes`: 8 MB on OpenWrt from 128 MB on), or
-the memory of TCP or UDP sockets reaches the kernel's mark of pressure (`tcp_mem`, `udp_mem`), sing-box
-closes the relayed connections that have carried nothing for longest: an eighth of them a second,
-until the memory is back above the floor by half of it. A connection that carries data stays. The
-log says `memory short: …` when it begins and `memory back: … connections closed …` when it ends.
-Before, nothing limited the connections, and on a router with 128 MB some 1600 open at once made the
-kernel kill sing-box, with the DNS of the LAN. With the guard an x86 VM with 128 MB held up to 3000
-connection attempts without it, and a download running beside them was never cut. Linux only; no
-option.
+Since r31, when the memory the system can still give (`MemAvailable`) falls below half of the
+kernel's reserve (`vm.min_free_kbytes`: 8 MB on OpenWrt from 128 MB on), or the memory of TCP or UDP
+sockets reaches the kernel's mark of pressure (`tcp_mem`, `udp_mem`), sing-box closes the relayed
+connections that have carried nothing for longest: an eighth of them at once, then more while the
+memory stays below half of that floor or keeps falling, until it is back above the floor by half of
+it. A connection that carried data in the last second stays, and so does a request still waiting for
+its answer (10 s); a closed TCP connection is reset on the device's side, so that the memory of a
+paused download comes back at once. The log says `memory short: …` when it begins and `memory back:
+… connections closed …` when it ends. Before, nothing limited the connections, and on a router with
+128 MB some 1600 open at once made the kernel kill sing-box, with the DNS of the LAN. With the guard
+an x86 VM with 128 MB held 3000 connections opened in steps of 1000 without it, and a download
+running beside them was never cut; with paused downloads and bursts of them the memory ran out for
+10 s at most and sing-box was not killed (r30 ran out for up to 4 minutes and was killed). 3000
+connections opened at once right after a start still got it killed: the guard closed a few times and
+then, while the system thrashed, no more, for a reason not found. Linux only; no option. In a
+container the guard does not see the container's memory limit.
 
 ### Failsafe and liveness probe
 
@@ -403,6 +409,20 @@ round. A member's delay is the median of the last rounds (as many as URLs). A me
 answer the URL of the round is tested again with the URL that answered through it last time: it is
 down when two URLs fail. With `urls`, `url` is not used. Since r24.
 
+Since r31 the member the group uses is compared by the least of its medians of the last 5 minutes,
+or by its last median when that is less; the other members by their last median, with the same
+`tolerance`. A long download through the member fills a queue that its own tests wait in and the
+tests of the others do not, and the group used to switch back and forth for as long as the download
+lasted (on a VM at podkop's cadence 4 times in 15 minutes, the first after 4 minutes). With the
+window it held still for the first 5 minutes of a download; after that the member stays only while
+its loaded delay is within the `tolerance` of the others' (on the VM: with the queue of the member's
+own egress 0 and 2 switches in two runs, the first 9 minutes in; with a queue downstream of the
+server, which the median alone sat out, 2 switches in one of two runs, the first 7 minutes in). This
+holds at an `interval` of a minute or less: at 3 minutes the window keeps one loaded round of two,
+at 5 minutes none. The price: a member in use that really became slower is left up to 5 minutes
+later (on the VM 415 s after its delay rose instead of 175 s); one that stops answering is left at
+once.
+
 All groups share one tester (since r24): a test another group waits for is not repeated, and tests
 through the same first server start 2 s apart. At most 4 URL tests run at once in the process (since
 r20; the wait is not part of the timeout), and one loss probe.
@@ -577,7 +597,8 @@ Two options of an HTTP client, used by the remote rule-sets that name it:
 ### Where lists are stored
 
 A remote list is kept in a file beside the cache file, `<path of cache.db>.rule-sets/<tag>-<hash>`,
-not inside it (since r18); lists of an earlier release are moved at start, and going back makes it
+not inside it (since r18); when the cache has moved to the temporary directory because its storage
+refused a write (since r31), the lists are beside the file there, `/tmp/sing-box-cache-<euid>/`; lists of an earlier release are moved at start, and going back makes it
 download them again. A 304 answer writes only the time of the check (since r16). A list over 50 MiB is
 refused; lists of 1 MiB and more update one at a time.
 

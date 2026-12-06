@@ -28,7 +28,8 @@ Who uses it:
   turns share links of every protocol into outbounds.
 - **Starts without lists.** A remote rule-set that does not download no longer stops sing-box: it
   starts with an empty list and keeps trying. A list that does not come directly can come
-  through other outbounds (`http_clients`).
+  through other outbounds (`http_clients`). A cache file on a flash that is read-only or full
+  moves to `/tmp` instead of stopping sing-box.
 - **Big lists in little memory.** Domains are kept in a compact trie and CIDRs as ranges. Lists
   live in files beside the cache file, not inside it.
 - **DNS that keeps answering.** A socket per query, queries sent again, the provider's DNS as the
@@ -42,7 +43,8 @@ Who uses it:
 - **FakeIP** answers from memory and saves in the background. A connection to a FakeIP address
   without a record goes by the sniffed domain.
 - **Memory:** the Go memory limit follows the memory the system can still give. Idle TLS, QUIC
-  and gRPC connections wait for data without holding a buffer.
+  and gRPC connections wait for data without holding a buffer. When the system runs short of
+  memory, the relayed connections idle longest are closed.
 - **Sniffers:** BitTorrent is recognized by uTP and the DHT, and a WireGuard tunnel is no longer
   taken for BitTorrent. A crafted packet cannot crash sing-box: a sniffer that fails ends only its
   connection.
@@ -82,7 +84,7 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 - Tags are `v<sing-box version>-r<revision>`, for example `v1.14.7-r31`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.7, 81 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.7, 82 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
 - `sing-box version` prints `1.14.7-pdk-r31` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch
@@ -102,7 +104,7 @@ X25519MLKEM768 (most large sites do). Updating Xray on the server cures it.
 | | |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | install, switch packages, upgrade, remove; the failsafe service; NaiveProxy architectures |
-| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r30 |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r31 |
 | [docs/FEATURES.md](docs/FEATURES.md) | the options and tools this build adds, with examples |
 | [docs/PATCHES.md](docs/PATCHES.md) | every patch to sing-box and what it changes |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | measurements against vanilla sing-box |

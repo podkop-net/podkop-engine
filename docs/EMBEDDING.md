@@ -60,7 +60,8 @@ this form.
 | `adapter.DetectOutcomeKey(fingerprint, serverName string, destination M.Socksaddr) string` | 0421 | r29 | the key of the record of a server |
 | `rule.RemoteStart{Empty bool}` | 0402 | r29 | the empty start of remote rule sets for a box, without the environment |
 | `urltest.ContextWithTest(ctx) context.Context` | 0410 | r29 | marks its own dials through a group as tests |
-| `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool` | 0903 | r31 | not used yet: tells that the cache file could not be opened and the box runs without it |
+| `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool`; `(*cachefile.CacheFile).Moved() (path string, reason error)` (`adapter.CacheFileMoved`) | 0903 | r31 | not used yet: that the cache file could not be opened where it is kept, at its path or in the temporary directory, and the box runs without it; where the cache moved and why ("" and nil at the configured path) |
+| `urltest.LeastWindow`, `(*urltest.HistoryStorage).LoadURLTestLeast(tag string, now time.Time) (least uint16, loaded bool)` | 0910 | r31 | not used yet: the least delay of a member within the window, by which the group compares the member it uses |
 | `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseSilent(outbound string, since time.Time) int`, `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
 | `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | not used yet: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
 | `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | not used yet: whether the UDP of a server gets through, as the group found it |
@@ -74,14 +75,28 @@ How the program reaches them, which decides how a change shows up:
   still builds and the feature is quietly gone; podkop-exp's `fork.go` turns it back into a build
   error.
 - **By behaviour** of the box, since r31: a cache file that cannot be opened no longer fails
-  `Start` with `initialize cache-file: …` (0903): the box starts, logs
-  `cache-file: open cache file <path>: running without it, nothing is kept over a restart: <cause>`
-  at the error level, and `StartError` tells the cause. A program that took the failed start for
-  the sign of a bad cache path asks `StartError` after the start.
+  `Start` with `initialize cache-file: …` (0903). The cache moves to a file in the temporary
+  directory (`filemanager.TempPath`: `os.TempDir()`, `/tmp` on OpenWrt) with what can be read of
+  the configured file, and logs `cache-file: the cache moved to <runtime path> (temporary
+  directory): <path> cannot be opened: <cause>` at the warning level; a write the storage refuses
+  during the run (read-only, full, an I/O error) moves it the same way (`… <path> refused a
+  write: <cause>`), unless the storage is full or failing and the temporary directory is on it
+  (`cache-file: the cache stays at <path>: …`). Every later box with the same path opens that file
+  while the temporary directory keeps it, and does not write the configured file meanwhile;
+  `Moved` tells the path in use and the reason. Only when the temporary directory cannot hold it
+  either does the box run without a file: it logs `cache-file: open cache file <path>: running
+  without it, nothing is kept over a restart: <cause>` at the error level, and `StartError` tells
+  the cause. A program that took the failed start for the sign of a bad cache path asks
+  `StartError` and `Moved` after the start; one that copies or backs up the configured file finds
+  it no longer written once the cache moved. A program closes a box before it starts the next on
+  the same path: before a move bbolt's lock leaves the second box without a file after ten
+  seconds of tries, and after a move the lock does not keep them apart (the one that moves later
+  renames its copy over the file the other holds, whose saves are then lost).
 - **By behaviour**, since r31: on Linux a box closes relayed connections that have carried nothing
   for longest when the memory the system can still give falls below half of `vm.min_free_kbytes`
   or socket memory reaches the kernel's mark of pressure (0909, `route/conn_guard.go`); a program
-  that holds idle connections through the box on purpose sees them closed then. The window of an
+  that holds idle connections through the box on purpose sees them closed then. The guard reads
+  MemAvailable of the system: in a container it does not see the container's memory limit. The window of an
   XHTTP stream follows the memory available when its connection opens (0908).
 - **By behaviour**, since r31: FakeIP addresses do not begin at the first address of the range
   when nothing was saved (a cache in memory, a new cache file): a program, or its tests, must take
@@ -89,7 +104,9 @@ How the program reaches them, which decides how a change shows up:
   of `198.18.0.0/15`). On a CPU without AES hardware the Client Hello of the fingerprints `chrome`
   and `edge` offers ChaCha20-Poly1305 first to TLS servers, not to REALITY ones (0904;
   `tls.utls.cipher_order` `aes_first` is the hello of before). A group on a fallback tests its outbounds while connections come to it, and takes one
-  back within seconds of its first answer, not at the next round.
+  back within seconds of its first answer, not at the next round. A group compares the member it
+  uses by the least of the medians its rounds stored in the last 5 minutes (0910), so the delay a
+  program reads of that member (the Clash API, the history) is not always the one compared.
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
