@@ -1,7 +1,7 @@
-From 20965f22262be8c31ba75c9c8ed7650b2e8a51f0 Mon Sep 17 00:00:00 2001
+From 4f6097393e8319602054d42445d08cbf3231813a Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 3 Dec 2026 23:21:29 +0300
-Subject: [PATCH 60/81] socks, http: a proxy that accepts and answers nothing
+Subject: [PATCH 60/82] socks, http: a proxy that accepts and answers nothing
  ends the dial after the TCP timeout
 
 Up to sing-box 1.14.6 the SOCKS and HTTP clients of sing gave the handshake with the proxy

@@ -1,7 +1,7 @@
-From 6c19a011b6244e84af6d8aaa71dba36ac9619d27 Mon Sep 17 00:00:00 2001
+From 3aaac724994357e1dce749dfb7ff2d2355251d88 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 55/81] cidrset: the CIDR lists of rule-sets as ranges
+Subject: [PATCH 55/82] cidrset: the CIDR lists of rule-sets as ranges
 
 The CIDR lists of rule-sets kept as sorted ranges of their own.
 

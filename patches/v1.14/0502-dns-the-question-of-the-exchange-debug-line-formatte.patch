@@ -1,7 +1,7 @@
-From 7d6f76155163db399118b07548aa66ed9261800c Mon Sep 17 00:00:00 2001
+From 21379788bc1b63f7742f1418c1c5f2605a7c81a5 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 21:14:28 +0300
-Subject: [PATCH 62/81] dns: the question of the exchange debug line formatted
+Subject: [PATCH 62/82] dns: the question of the exchange debug line formatted
  only when it is logged
 
 The router logged every query as "exchange <question>" with the question formatted before the

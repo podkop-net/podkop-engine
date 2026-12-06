@@ -1,0 +1,574 @@
+From d4ac1f0ae1a0e148c3b7171525b25e5e61ea8ad3 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sun, 6 Dec 2026 12:29:25 +0300
+Subject: [PATCH 82/82] urltest: the member in use compared by the least of its
+ recent delays
+
+The URL test of the member a group uses waits in the queue that the
+group's own traffic fills, a large download through that member, and
+the tests of the other members do not. The member in use then looks
+slower than it is; the group switches, the queue drains, the member is
+the fastest again, and the group switches back, round after round for
+as long as the download runs. On a stand with two Shadowsocks members,
+45 ms and 209 ms idle, a tolerance of 50 ms and a round every 30 s, the
+first measured 251 to 273 ms under one download through it, and the
+group switched 10 times in the 20 rounds of a 10-minute download (8
+times with four connections through a shaper downstream of the server;
+lab/runs/2026-12-05-f98-fix). New connections alternated between the
+two exits.
+
+A selection now compares the member in use by the least of the delays
+its rounds stored within the last 5 minutes, or by the delay stored
+last when that is less; every other member is compared by the delay
+stored last, as before, and the tolerance is the same. This is the
+windowed minimum of the base delay of a path: Linux keeps the least
+RTT of a TCP connection over 5 minutes (net.ipv4.tcp_min_rtt_wlen,
+300 s) so that a queue does not move it, LEDBAT keeps the base delay of
+a path as the least of its recent delays (RFC 6817, 2.4.2), and
+Tailscale chooses its home DERP region by the best latency of the last
+5 minutes. Only the member in use gets the least: a candidate whose
+delay rose would otherwise be compared by its old delay, and the group
+could switch to a member that has become slower.
+
+- The delays in the window are the medians the rounds store
+  (StoreURLTestSample), not the delays measured: with several URLs a
+  round tests one of them, and the least of the measured delays would
+  be the delay to the nearest operator. A median enters the window once
+  it is of as many rounds as there are URLs; the first medians after a
+  start, a failure or a pause of the rounds are the delays to some of
+  them only. HistoryStorage keeps the medians of a tag with the time of
+  their test (LoadURLTestLeast), for LeastWindow.
+- A member whose test fails has no result and, now, no window
+  (StoreURLTestFailure): it is passed over and left at once, as before,
+  and when it answers again its window starts over. Only a member with
+  the result of a test that passed is compared at all.
+- The choice for TCP and the one for UDP read the delay of the member
+  in use in one place (selectAmong), in every mode; in the mode loss
+  the least is weighed by the member's loss as the delay was. The
+  members of a balance are chosen by the delays measured, as before:
+  a device keeps its member while it has connections, in the balance or
+  not, so a download is not moved when its member leaves the balance,
+  and new devices going to the less loaded members is what a balance
+  is for. What the Clash API and the daemon show of a member is the
+  delay measured, as before.
+- The rest of the dead members, the download test, its frozen and
+  throttled members and the verdict of UDP are as they were.
+
+The price is the time a member in use that really became slower is
+kept: up to the window after its last faster round, whether or not the
+group's traffic loads it. Replayed over the delays the stand recorded,
+in three independent replays (lab/runs/2026-12-06-f98min/replay), the
+rule made no switch under load on any recorded trace (the server's own
+egress shaped, a shaper downstream with 2 MB and 512 KB, the mode loss,
+a shaper that drops, a queue shared by both members), and it left a
+member whose delay rose by 150 ms 7 to 9 rounds of 30 s after the rise
+(210 to 268 s), where the group without it left after 29 s (measured);
+on the shorter of the two traces of that case it had not left by the
+end, 8 rounds after the rise. With several URLs the median adds its
+own lag: with five, it turns after three rounds, so a member that
+became slower is left up to about three rounds later still (reasoned,
+not measured). The rule made the same switches on every trace as the
+same minimum applied to every member; with a 2-minute window it made
+as many or fewer (1 against 3 in the 20 rounds of one trace, in one of
+the replays).
+
+On the stand at podkop's cadence (lab/runs/2026-12-06-f98min/RESULTS.md: a
+round a minute, five URLs, so a delay is the median of five rounds, and the
+download check of 64 KiB), a download of 15 minutes through a member whose
+own egress was shaped switched the group 4 times without the rule and not
+once with it. With the shaper downstream of the server (2 MB and 512 KB) the
+median alone kept the group still at this cadence, and the rule switched it
+twice in one of the two cases: past the first 5 minutes of a download the
+member in use stays only while its loaded delay is within the tolerance of
+the next member, and in that session it sat 1 ms past it. A member whose
+delay rose by about 100 ms was left 415 s after the rise, against 175 s
+without the rule. The window holds at test intervals of a minute or less: at
+3 minutes it keeps one loaded round of two, and at 5 minutes, which podkop
+also offers, none, so the group then switches as without the rule.
+
+A run of the first case on the final build of r31 (lab/runs/2026-12-07-final,
+s7b own) switched twice: the first 537 s into the download (the control
+without the rule left after 237 s), back 3 minutes later. The other member measured
+208-210 ms there against 219 ms in the run before, and the loaded member's
+262 ms sat 3 ms past the tolerance once its window held loaded rounds only.
+
+Pdk-Feature: urltest-least
+Pdk-Zone: groups
+Pdk-Layer: 09
+---
+ common/urltest/history_detail.go              |  53 ++++++-
+ common/urltest/history_test.go                |  42 ++++++
+ common/urltest/history_update_test.go         |   2 +-
+ protocol/group/urltestgroup/urltest.go        |  41 +++++-
+ .../group/urltestgroup/urltest_least_test.go  | 138 ++++++++++++++++++
+ .../group/urltestgroup/urltest_probe_test.go  |  18 +--
+ .../group/urltestgroup/urltest_use_test.go    |   6 +-
+ 7 files changed, 281 insertions(+), 19 deletions(-)
+ create mode 100644 protocol/group/urltestgroup/urltest_least_test.go
+
+diff --git a/common/urltest/history_detail.go b/common/urltest/history_detail.go
+index 653999bd1..96311d84d 100644
+--- a/common/urltest/history_detail.go
++++ b/common/urltest/history_detail.go
+@@ -8,7 +8,8 @@ import (
+ // historyDetail is what a HistoryStorage keeps of a tag beyond its last delay, under the lock of
+ // the storage: when its last URL test failed, while it has passed none since, and what its last
+ // download test found (for a block detector); the delays the URL tests of the last rounds
+-// measured (its delay is their median, over keeps[tag] rounds); whether its last URL test with a
++// measured (its delay is their median, over keeps[tag] rounds), and those medians over the last
++// LeastWindow, with when they were measured; whether its last URL test with a
+ // URL answered, per URL (a server may not reach one operator for good, as its hoster blocks it,
+ // and a URL that answered through it last time is the one to try once more after the URL of a
+ // round did not); its loss probes; what its last UDP test found.
+@@ -18,10 +19,17 @@ type historyDetail struct {
+ 	udp       map[string]UDPResult
+ 	samples   map[string][]Sample
+ 	keeps     map[string]int
++	medians   map[string][]storedDelay
+ 	links     map[string]map[string]bool
+ 	losses    map[string]*lossState
+ }
+ 
++// storedDelay is a median StoreURLTestSample kept, and the time of the test it was stored at.
++type storedDelay struct {
++	at    time.Time
++	delay uint16
++}
++
+ func newHistoryDetail() historyDetail {
+ 	return historyDetail{
+ 		failures:  make(map[string]time.Time),
+@@ -29,6 +37,7 @@ func newHistoryDetail() historyDetail {
+ 		udp:       make(map[string]UDPResult),
+ 		samples:   make(map[string][]Sample),
+ 		keeps:     make(map[string]int),
++		medians:   make(map[string][]storedDelay),
+ 		links:     make(map[string]map[string]bool),
+ 		losses:    make(map[string]*lossState),
+ 	}
+@@ -42,6 +51,7 @@ func (d *historyDetail) forget(tag string) {
+ 	delete(d.udp, tag)
+ 	delete(d.samples, tag)
+ 	delete(d.keeps, tag)
++	delete(d.medians, tag)
+ 	delete(d.links, tag)
+ 	delete(d.losses, tag)
+ }
+@@ -120,6 +130,7 @@ func (s *HistoryStorage) StoreURLTestFailure(tag string, at time.Time) {
+ 	// what was found of its UDP
+ 	delete(s.detail.samples, tag)
+ 	delete(s.detail.keeps, tag)
++	delete(s.detail.medians, tag)
+ 	delete(s.detail.udp, tag)
+ 	s.detail.failures[tag] = at
+ 	s.notifyUpdated()
+@@ -134,8 +145,10 @@ func (s *HistoryStorage) StoreURLTestFailure(tag string, at time.Time) {
+ // another), and one stray test does not move it. A round whose URL did not answer through
+ // the member has no sample: it is left out, not counted as slow. A later sample of the same
+ // round replaces the earlier one. The median of an even number is the mean of the two
+-// middle ones.
+-func (s *HistoryStorage) StoreURLTestSample(tag string, round int64, keep int, delay uint16) uint16 {
++// middle ones. The median is kept with at, the time of the test, for LoadURLTestLeast, once it
++// is of keep rounds: before, at a start, after a failure or a pause of the rounds, it is the
++// delay to some of the URLs only.
++func (s *HistoryStorage) StoreURLTestSample(tag string, round int64, keep int, delay uint16, at time.Time) uint16 {
+ 	if keep < 1 {
+ 		keep = 1
+ 	}
+@@ -151,7 +164,39 @@ func (s *HistoryStorage) StoreURLTestSample(tag string, round int64, keep int, d
+ 	kept = append(kept, Sample{Round: round, Delay: delay})
+ 	s.detail.samples[tag] = kept
+ 	s.detail.keeps[tag] = keep
+-	return median(kept)
++	result := median(kept)
++	medians := slices.DeleteFunc(s.detail.medians[tag], func(stored storedDelay) bool {
++		return at.Sub(stored.at) >= LeastWindow
++	})
++	if len(kept) >= keep {
++		medians = append(medians, storedDelay{at: at, delay: result})
++	}
++	s.detail.medians[tag] = medians
++	return result
++}
++
++// LeastWindow is how long a median StoreURLTestSample kept counts for LoadURLTestLeast
++// (podkop-engine): 5 minutes, as long as Linux keeps the least RTT of a TCP connection
++// (net.ipv4.tcp_min_rtt_wlen, 300 s) and Tailscale the best latency of a DERP region. It holds
++// at test intervals of a minute or less: at 3 minutes it keeps one loaded round of two, at 5
++// minutes none.
++const LeastWindow = 5 * time.Minute
++
++// LoadURLTestLeast returns the least of the medians StoreURLTestSample kept of a tag within
++// LeastWindow before now, and whether there is one (podkop-engine). A failed URL test of the tag
++// (StoreURLTestFailure) takes them away with its result.
++func (s *HistoryStorage) LoadURLTestLeast(tag string, now time.Time) (least uint16, loaded bool) {
++	if s == nil {
++		return
++	}
++	s.access.RLock()
++	defer s.access.RUnlock()
++	for _, stored := range s.detail.medians[tag] {
++		if now.Sub(stored.at) < LeastWindow && (!loaded || stored.delay < least) {
++			least, loaded = stored.delay, true
++		}
++	}
++	return
+ }
+ 
+ // URLTestSmoothed tells whether the delay of a tag is the median of several rounds
+diff --git a/common/urltest/history_test.go b/common/urltest/history_test.go
+index 368fe11e4..15cfa922e 100644
+--- a/common/urltest/history_test.go
++++ b/common/urltest/history_test.go
+@@ -61,3 +61,45 @@ func TestHistoryStorageDownload(t *testing.T) {
+ 	_, loaded = none.LoadDownloadResult("s")
+ 	require.False(t, loaded)
+ }
++
++// The least of the medians of a tag counts within LeastWindow, once the median is of as many rounds
++// as it is kept over; a failure, or forgetting the tag, takes the medians away.
++func TestHistoryStorageLeast(t *testing.T) {
++	storage := NewHistoryStorage()
++	now := time.Unix(1000, 0)
++	_, loaded := storage.LoadURLTestLeast("s", now)
++	require.False(t, loaded)
++
++	storage.StoreURLTestSample("s", 1, 1, 40, now.Add(-LeastWindow))
++	storage.StoreURLTestSample("s", 2, 1, 260, now.Add(-time.Minute))
++	least, loaded := storage.LoadURLTestLeast("s", now.Add(-time.Second))
++	require.True(t, loaded)
++	require.Equal(t, uint16(40), least)
++	least, _ = storage.LoadURLTestLeast("s", now)
++	require.Equal(t, uint16(260), least, "a median as old as the window")
++	storage.StoreURLTestSample("s", 3, 1, 250, now)
++	least, _ = storage.LoadURLTestLeast("s", now.Add(-time.Second))
++	require.Equal(t, uint16(250), least, "a median the window has passed is dropped")
++
++	storage.StoreURLTestFailure("s", now)
++	_, loaded = storage.LoadURLTestLeast("s", now)
++	require.False(t, loaded, "the medians of before a failure")
++
++	// over three rounds: the first two medians are of one and two rounds, the delays to some
++	// of the URLs only
++	storage.StoreURLTestSample("s", 4, 3, 40, now)
++	storage.StoreURLTestSample("s", 5, 3, 250, now)
++	_, loaded = storage.LoadURLTestLeast("s", now)
++	require.False(t, loaded)
++	require.Equal(t, uint16(250), storage.StoreURLTestSample("s", 6, 3, 260, now))
++	least, _ = storage.LoadURLTestLeast("s", now)
++	require.Equal(t, uint16(250), least)
++
++	storage.DeleteURLTestHistory("s")
++	_, loaded = storage.LoadURLTestLeast("s", now)
++	require.False(t, loaded, "the medians of what the tag was before")
++
++	var none *HistoryStorage
++	_, loaded = none.LoadURLTestLeast("s", now)
++	require.False(t, loaded)
++}
+diff --git a/common/urltest/history_update_test.go b/common/urltest/history_update_test.go
+index a441bf7a1..6ebcd2a54 100644
+--- a/common/urltest/history_update_test.go
++++ b/common/urltest/history_update_test.go
+@@ -17,7 +17,7 @@ func TestHistoryStorageUpdate(t *testing.T) {
+ 	at := time.Unix(100, 0)
+ 	storage.StoreURLTestFailure("passed", at)
+ 	storage.StoreURLTestHistory("deleted", &adapter.URLTestHistory{Time: at, Delay: 10})
+-	storage.StoreURLTestSample("deleted", 1, 3, 10)
++	storage.StoreURLTestSample("deleted", 1, 3, 10, at)
+ 	storage.StoreURLTestLinkResult("deleted", "https://example.com/", true)
+ 	storage.StoreURLTestFailure("failed", at)
+ 	storage.UpdateURLTestHistory(map[string]*adapter.URLTestHistory{"passed": {Time: at, Delay: 20}}, []string{"deleted"})
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index 503693ae8..e56e3a129 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -576,8 +576,9 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ }
+ 
+ // selectAmong is Select without the members that skip says to pass over. The fastest of the
+-// outbounds is chosen, by the tolerance; only when none of them is a candidate, the first
+-// fallback that is, in the order of the list.
++// outbounds is chosen, by the tolerance, the member in use by the least of its recent delays
++// (inUseHistory); only when none of them is a candidate, the first fallback that is, in the
++// order of the list.
+ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history *adapter.URLTestHistory) bool) (adapter.Outbound, bool) {
+ 	var minDelay uint16
+ 	var minOutbound adapter.Outbound
+@@ -595,7 +596,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+ 		tag := group.RealTag(selected, network)
+ 		if history := g.history.LoadURLTestHistory(tag); history != nil && (skip == nil || !skip(tag, history)) {
+ 			minOutbound = selected
+-			minDelay = view.delay(tag, history)
++			minDelay = view.delay(tag, g.inUseHistory(tag, history))
+ 		}
+ 	}
+ 	for _, detour := range g.outbounds {
+@@ -654,6 +655,38 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+ 	return minOutbound, true
+ }
+ 
++// inUseHistory is the result of the member in use as a selection compares it (podkop-engine):
++// its delay is the least its rounds stored within urltest.LeastWindow, or the one stored last
++// when that is less.
++//
++// The URL test of the member in use waits in the queue that the group's traffic through it
++// fills, a download, and the tests of the other members do not. On a stand where it measured
++// 45 ms idle and the next member 209 ms, it measured 251 to 273 ms under one download; the group
++// switched, the queue drained, the member was the fastest again, and the group switched back:
++// 10 switches in the 20 rounds of a download of 10 minutes. The least delay over a window is
++// the delay of its path without that queue, as TCP keeps the least RTT of a connection (Linux,
++// over 5 minutes) and LEDBAT the base delay of a path (RFC 6817); a member that really became
++// slower is left once its faster rounds are older than the window. The other members are
++// compared by the delay they measure now: the least of a candidate that became slower would be
++// its old delay, and the group would switch to it. A member whose test failed has no result and
++// no window (urltest.HistoryStorage.StoreURLTestFailure): it is left at once, as before.
++//
++// On a VM stand at podkop's cadence (a round a minute, the median of five URLs), a download of
++// 15 minutes through a member with a full queue switched the group 4 times without the window
++// and not once with it; past the first 5 minutes of a download the member stays only while its
++// loaded delay is within the tolerance of the next one, and in one case of three the group
++// switched twice. A member that really became slower by 100 ms was left 415 s after its delay
++// rose, against 175 s without the window (lab/runs/2026-12-06-f98min/RESULTS.md). The window
++// holds at intervals of a minute or less: at 3 minutes it holds one loaded round of two, at 5
++// minutes none (lab/runs/2026-12-06-f98min/REVIEW-f98min.md, F1).
++func (g *URLTestGroup) inUseHistory(tag string, history *adapter.URLTestHistory) *adapter.URLTestHistory {
++	least, loaded := g.history.LoadURLTestLeast(tag, time.Now())
++	if !loaded || least >= history.Delay {
++		return history
++	}
++	return &adapter.URLTestHistory{Time: history.Time, Delay: least}
++}
++
+ func (g *URLTestGroup) isFallback(detour adapter.Outbound) bool {
+ 	return len(g.fallbacks) > 0 && common.Contains(g.fallbacks, detour)
+ }
+@@ -931,7 +964,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 					}
+ 					delay := testResult.delay
+ 					if plan.keep > 0 {
+-						delay = b.history.StoreURLTestSample(tag, plan.round, plan.keep, delay)
++						delay = b.history.StoreURLTestSample(tag, plan.round, plan.keep, delay, time.Now())
+ 						b.logger.Debug("outbound ", tag, " available: ", testResult.delay, "ms, the median of the last ", plan.keep, " rounds ", delay, "ms")
+ 					} else {
+ 						b.logger.Debug("outbound ", tag, " available: ", delay, "ms")
+diff --git a/protocol/group/urltestgroup/urltest_least_test.go b/protocol/group/urltestgroup/urltest_least_test.go
+new file mode 100644
+index 000000000..2f06ce1e1
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_least_test.go
+@@ -0,0 +1,138 @@
++package urltestgroup
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++
++	"github.com/stretchr/testify/require"
++)
++
++// storeRound writes what a round of one URL found of a member, at the time at, as the round
++// does: the median of the round, and the result.
++func storeRound(group *URLTestGroup, tag string, round int64, delay uint16, at time.Time) {
++	median := group.history.StoreURLTestSample(tag, round, 1, delay, at)
++	group.memberUp(tag, &adapter.URLTestHistory{Time: at, Delay: median})
++}
++
++// forgetRounds forgets what the history keeps of the members, the delays of their rounds with it:
++// the member in use is compared by the least of those (inUseHistory), and after this by the result
++// a test sets.
++func forgetRounds(group *URLTestGroup, tags ...string) {
++	for _, tag := range tags {
++		group.history.DeleteURLTestHistory(tag)
++	}
++}
++
++func requireChoice(t *testing.T, group *URLTestGroup, tag string) {
++	t.Helper()
++	tcp, udp := selectedTags(group)
++	require.Equal(t, tag, tcp, "TCP")
++	require.Equal(t, tag, udp, "UDP")
++}
++
++// The member in use whose test its own download delays stays, for TCP and UDP and in the modes
++// fastest and loss: it is compared by the least of its delays within the window. What the history
++// shows of it is the delay measured. The delays are those of the F98 stand: 45 and 209 ms idle,
++// 251 to 273 ms under a download through the first member.
++func TestInUseComparedByItsLeast(t *testing.T) {
++	for _, mode := range []string{modeFastest, modeLoss} {
++		t.Run(mode, func(t *testing.T) {
++			a, b := newTestMember(C.TypeSOCKS, "a", dialWorking), newTestMember(C.TypeSOCKS, "b", dialWorking)
++			_, group := newModeGroup(t, mode, members(a, b), nil, nil)
++			now, step := time.Now(), urltest.LeastWindow/5
++			storeRound(group, "a", 1, 45, now.Add(-3*step))
++			storeRound(group, "b", 1, 209, now.Add(-3*step))
++			settle(t, group)
++			requireChoice(t, group, "a")
++			for i, delay := range []uint16{262, 273, 251} {
++				at := now.Add(time.Duration(i-2) * step)
++				storeRound(group, "a", int64(i+2), delay, at)
++				storeRound(group, "b", int64(i+2), 209, at)
++				settle(t, group)
++				requireChoice(t, group, "a")
++			}
++			require.Equal(t, uint16(251), group.history.LoadURLTestHistory("a").Delay, "the delay measured")
++		})
++	}
++}
++
++// A member in use that really became slower (150 ms more on the way to it, the cost case of the
++// F98 stand) is left once its faster rounds are older than the window, and kept while one is in it.
++func TestInUseLeftAfterTheWindow(t *testing.T) {
++	for name, age := range map[string]time.Duration{"within": urltest.LeastWindow * 4 / 5, "past": urltest.LeastWindow + time.Second} {
++		t.Run(name, func(t *testing.T) {
++			a, b := newTestMember(C.TypeSOCKS, "a", dialWorking), newTestMember(C.TypeSOCKS, "b", dialWorking)
++			_, group := newModeGroup(t, modeFastest, members(a, b), nil, nil)
++			now := time.Now()
++			storeRound(group, "a", 1, 45, now.Add(-age))
++			storeRound(group, "b", 1, 209, now.Add(-age))
++			settle(t, group)
++			requireChoice(t, group, "a")
++			storeRound(group, "a", 2, 307, now.Add(-urltest.LeastWindow/5))
++			storeRound(group, "b", 2, 209, now.Add(-urltest.LeastWindow/5))
++			storeRound(group, "a", 3, 322, now)
++			storeRound(group, "b", 3, 209, now)
++			settle(t, group)
++			if name == "within" {
++				requireChoice(t, group, "a")
++			} else {
++				requireChoice(t, group, "b")
++			}
++		})
++	}
++}
++
++// A candidate is compared by the delay it measures now: one whose delay rose is not taken for the
++// faster delay it had within the window, and one whose delay fell is taken at once.
++func TestCandidateComparedByItsDelayNow(t *testing.T) {
++	a, b := newTestMember(C.TypeSOCKS, "a", dialWorking), newTestMember(C.TypeSOCKS, "b", dialWorking)
++	_, group := newModeGroup(t, modeFastest, members(a, b), nil, nil)
++	now, step := time.Now(), urltest.LeastWindow/5
++	storeRound(group, "a", 1, 200, now.Add(-3*step))
++	settle(t, group)
++	requireChoice(t, group, "a")
++	storeRound(group, "a", 2, 200, now.Add(-2*step))
++	storeRound(group, "b", 2, 20, now.Add(-2*step))
++	storeRound(group, "a", 3, 200, now.Add(-step))
++	storeRound(group, "b", 3, 300, now.Add(-step))
++	settle(t, group)
++	requireChoice(t, group, "a")
++	storeRound(group, "a", 4, 200, now)
++	storeRound(group, "b", 4, 100, now)
++	settle(t, group)
++	requireChoice(t, group, "b")
++}
++
++// A member in use that fails is left at once, whatever its least delay; when it answers again its
++// window starts over, and the group comes back to it once it is faster by the tolerance.
++func TestInUseFailureLeftAtOnce(t *testing.T) {
++	a, b := newTestMember(C.TypeSOCKS, "a", dialWorking), newTestMember(C.TypeSOCKS, "b", dialWorking)
++	_, group := newModeGroup(t, modeFastest, members(a, b), nil, nil)
++	now, step := time.Now(), urltest.LeastWindow/5
++	storeRound(group, "a", 1, 45, now.Add(-3*step))
++	storeRound(group, "b", 1, 209, now.Add(-3*step))
++	storeRound(group, "a", 2, 262, now.Add(-2*step))
++	storeRound(group, "b", 2, 209, now.Add(-2*step))
++	settle(t, group)
++	requireChoice(t, group, "a")
++	group.memberDown("a", now.Add(-2*step))
++	settle(t, group)
++	requireChoice(t, group, "b")
++	_, loaded := group.history.LoadURLTestLeast("a", time.Now())
++	require.False(t, loaded, "the window of a member that failed")
++
++	storeRound(group, "a", 3, 262, now.Add(-step))
++	storeRound(group, "b", 3, 209, now.Add(-step))
++	settle(t, group)
++	requireChoice(t, group, "b")
++	least, _ := group.history.LoadURLTestLeast("a", time.Now())
++	require.Equal(t, uint16(262), least)
++	storeRound(group, "a", 4, 45, now)
++	storeRound(group, "b", 4, 209, now)
++	settle(t, group)
++	requireChoice(t, group, "a")
++}
+diff --git a/protocol/group/urltestgroup/urltest_probe_test.go b/protocol/group/urltestgroup/urltest_probe_test.go
+index 7990399a9..45beb9305 100644
+--- a/protocol/group/urltestgroup/urltest_probe_test.go
++++ b/protocol/group/urltestgroup/urltest_probe_test.go
+@@ -297,19 +297,19 @@ func indexOf(links []string, link string) int {
+ 
+ func TestURLTestSampleMedian(t *testing.T) {
+ 	history := urltest.NewHistoryStorage()
+-	require.Equal(t, uint16(50), history.StoreURLTestSample("a", 10, 5, 50))
+-	require.Equal(t, uint16(55), history.StoreURLTestSample("a", 11, 5, 60))
+-	require.Equal(t, uint16(55), history.StoreURLTestSample("a", 12, 5, 55))
++	require.Equal(t, uint16(50), history.StoreURLTestSample("a", 10, 5, 50, time.Now()))
++	require.Equal(t, uint16(55), history.StoreURLTestSample("a", 11, 5, 60, time.Now()))
++	require.Equal(t, uint16(55), history.StoreURLTestSample("a", 12, 5, 55, time.Now()))
+ 	// round 13 did not answer: no sample; one stray test moves the median a little only
+-	require.Equal(t, uint16(58), history.StoreURLTestSample("a", 14, 5, 2000))
++	require.Equal(t, uint16(58), history.StoreURLTestSample("a", 14, 5, 2000, time.Now()))
+ 	// a later test of the same round replaces its sample
+-	require.Equal(t, uint16(54), history.StoreURLTestSample("a", 14, 5, 52))
++	require.Equal(t, uint16(54), history.StoreURLTestSample("a", 14, 5, 52, time.Now()))
+ 	// round 10 is out of the last five rounds
+-	require.Equal(t, uint16(58), history.StoreURLTestSample("a", 15, 5, 70))
++	require.Equal(t, uint16(58), history.StoreURLTestSample("a", 15, 5, 70, time.Now()))
+ 	require.Len(t, history.LoadURLTestSamples("a"), 4)
+ 	history.StoreURLTestFailure("a", time.Now())
+ 	require.Empty(t, history.LoadURLTestSamples("a"))
+-	require.Equal(t, uint16(80), history.StoreURLTestSample("a", 16, 5, 80))
++	require.Equal(t, uint16(80), history.StoreURLTestSample("a", 16, 5, 80, time.Now()))
+ }
+ 
+ // A member that does not answer the URL of the round is tested with the next one: available
+@@ -366,7 +366,7 @@ func TestClientTestKeepsTheMedian(t *testing.T) {
+ 	link, _ := testURL(t, 0)
+ 	member := newTestMember(C.TypeVLESS, "a", dialWorking)
+ 	history := urltest.NewHistoryStorage()
+-	history.StoreURLTestSample("a", 5, 3, 40)
++	history.StoreURLTestSample("a", 5, 3, 40, time.Now())
+ 	history.StoreURLTestHistory("a", &adapter.URLTestHistory{Time: time.Now(), Delay: 40})
+ 	slow, _ := testURL(t, 150*time.Millisecond)
+ 	result := URLTestOutbounds(context.Background(), nil, history, log.NewNOPFactory().Logger(), []adapter.Outbound{member}, slow, time.Minute, true, true)
+@@ -377,7 +377,7 @@ func TestClientTestKeepsTheMedian(t *testing.T) {
+ 	require.False(t, failed)
+ 
+ 	single := urltest.NewHistoryStorage()
+-	single.StoreURLTestSample("a", 5, 1, 40)
++	single.StoreURLTestSample("a", 5, 1, 40, time.Now())
+ 	URLTestOutbounds(context.Background(), nil, single, log.NewNOPFactory().Logger(), []adapter.Outbound{member}, slow, time.Minute, true, true)
+ 	require.GreaterOrEqual(t, single.LoadURLTestHistory("a").Delay, uint16(150))
+ 	_ = link
+diff --git a/protocol/group/urltestgroup/urltest_use_test.go b/protocol/group/urltestgroup/urltest_use_test.go
+index 750c68320..762c26455 100644
+--- a/protocol/group/urltestgroup/urltest_use_test.go
++++ b/protocol/group/urltestgroup/urltest_use_test.go
+@@ -169,7 +169,9 @@ func TestFallbackGroupProbedInUse(t *testing.T) {
+ 			require.NotNil(t, reserve.history.LoadURLTestHistory("c"))
+ 			require.False(t, reserve.inUse())
+ 			s.loss.requireNoProbe(t, "the servers of an idle fallback were probed")
+-			// its choice goes by the URL tests, at once
++			// its choice goes by the URL tests, at once, once the delays of the rounds are
++			// forgotten: the member in use is compared by the least of them
++			forgetRounds(reserve, "b", "c")
+ 			for _, fast := range []string{"c", "b"} {
+ 				setResult(reserve, "b", 500)
+ 				setResult(reserve, "c", 500)
+@@ -219,6 +221,8 @@ func TestFallbackGroupSwitchProbe(t *testing.T) {
+ 	reserve := s.reserve.group
+ 	reserve.loss.interval = defaultLossInterval // one probe before a switch is enough for it
+ 	s.round(t)
++	// the member in use is compared by the least delay of its rounds
++	forgetRounds(reserve, "b", "c")
+ 	setResult(reserve, "b", 10)
+ 	setResult(reserve, "c", 500)
+ 	settle(t, reserve)
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
-From af0fdf5011279502fea9d204f787688e16bd6e23 Mon Sep 17 00:00:00 2001
+From 1a513c21e0f417e664044b4b310559d7f56d7b8c Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 31/81] cachefile: the content of a remote rule-set in a file
+Subject: [PATCH 31/82] cachefile: the content of a remote rule-set in a file
  of its own
 
 The cache file keeps the content of each remote rule-set in a file of its own; lists of an earlier
@@ -12,22 +12,30 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   834727551 cachefile: lists of an earlier version moved into files, the file compacted
   4db012f5d cachefile: the compaction takes the database the move of the lists left
 
+Since r31:
+- A start whose move of the lists of an earlier version resets a damaged
+  database goes on. When the reset could not replace the database, the
+  compaction and the pruning of the files take nil for "no database" (both
+  dereferenced it, and the start panicked); when it did, the move goes past
+  the bucket the new database does not have (each list left reset the
+  database once more, the one the move had just written into among them).
+
 Pdk-Feature: cachefile-files
 Pdk-Zone: core
 Pdk-Layer: 03
 ---
- experimental/cachefile/rule_set_file.go      | 294 +++++++++++++++++++
- experimental/cachefile/rule_set_file_test.go | 153 ++++++++++
- 2 files changed, 447 insertions(+)
+ experimental/cachefile/rule_set_file.go      | 310 +++++++++++++++++++
+ experimental/cachefile/rule_set_file_test.go | 273 ++++++++++++++++
+ 2 files changed, 583 insertions(+)
  create mode 100644 experimental/cachefile/rule_set_file.go
  create mode 100644 experimental/cachefile/rule_set_file_test.go
 
 diff --git a/experimental/cachefile/rule_set_file.go b/experimental/cachefile/rule_set_file.go
 new file mode 100644
-index 000000000..05d1f8f50
+index 000000000..4d8a9c5d6
 --- /dev/null
 +++ b/experimental/cachefile/rule_set_file.go
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,310 @@
 +package cachefile
 +
 +import (
@@ -212,7 +220,9 @@ index 000000000..05d1f8f50
 +
 +// moveRuleSetsToFiles moves the rule sets an earlier version kept in the database into
 +// their files, one at a time; one that cannot be written stays where it is and is read
-+// from there.
++// from there. A damaged page found on the way resets the database (resetDB): the rule sets
++// not moved yet are not read from the database it replaced, and the start goes on with the
++// one the reset left, a new one or none.
 +func (c *CacheFile) moveRuleSetsToFiles() {
 +	var tags []string
 +	_ = c.view(func(t *bbolt.Tx) error {
@@ -228,7 +238,12 @@ index 000000000..05d1f8f50
 +	for _, tag := range tags {
 +		var saved adapter.SavedBinary
 +		err := c.view(func(t *bbolt.Tx) error {
-+			return saved.UnmarshalBinary(c.bucket(t, bucketRuleSet).Get([]byte(tag)))
++			// the bucket is gone when a reset replaced the database on the way
++			bucket := c.bucket(t, bucketRuleSet)
++			if bucket == nil {
++				return os.ErrNotExist
++			}
++			return saved.UnmarshalBinary(bucket.Get([]byte(tag)))
 +		})
 +		if err != nil {
 +			continue
@@ -247,8 +262,12 @@ index 000000000..05d1f8f50
 +const compactFrom = 8 << 20
 +
 +// compactSparse writes the database anew into a file of the size of what it holds when
-+// more than half of a big file is free pages, and returns the database to use.
++// more than half of a big file is free pages, and returns the database to use. db is nil
++// when a reset in the move could not replace a damaged database: there is none to compact.
 +func (c *CacheFile) compactSparse(db *bbolt.DB) (*bbolt.DB, error) {
++	if db == nil {
++		return nil, nil
++	}
 +	info, err := os.Stat(c.path)
 +	if err != nil || info.Size() < compactFrom {
 +		return db, nil
@@ -291,8 +310,13 @@ index 000000000..05d1f8f50
 +}
 +
 +// pruneRuleSetFiles removes the files of the directory that no record names (of any cache
-+// ID), and files whose write was cut.
++// ID), and files whose write was cut. db is nil when the start has no database
++// (compactSparse): nothing tells then which files are named, and they stay until a start
++// that has one.
 +func (c *CacheFile) pruneRuleSetFiles(db *bbolt.DB) {
++	if db == nil {
++		return
++	}
 +	entries, err := os.ReadDir(c.ruleSetDirectory())
 +	if err != nil {
 +		return
@@ -324,10 +348,10 @@ index 000000000..05d1f8f50
 +}
 diff --git a/experimental/cachefile/rule_set_file_test.go b/experimental/cachefile/rule_set_file_test.go
 new file mode 100644
-index 000000000..4d9431ff1
+index 000000000..8792a84d9
 --- /dev/null
 +++ b/experimental/cachefile/rule_set_file_test.go
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,273 @@
 +package cachefile
 +
 +import (
@@ -342,6 +366,8 @@ index 000000000..4d9431ff1
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/option"
 +	"github.com/sagernet/sing/common/logger"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/filemanager"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -480,6 +506,124 @@ index 000000000..4d9431ff1
 +		require.Nil(t, cacheFile.bucket(tx, bucketRuleSet).Get([]byte("big")))
 +		return nil
 +	}))
++}
++
++// resetInMove is a file manager that resets the database when the move of the lists of an
++// earlier version first makes the directory of their files, as a damaged page found on the
++// way would. refuse makes the reset fail: the cache file cannot be removed. removed counts
++// the removals of the cache file, one for each reset.
++type resetInMove struct {
++	filemanager.Manager
++	cacheFile *CacheFile
++	refuse    bool
++	reset     bool
++	removed   int
++}
++
++func (m *resetInMove) MkdirAll(path string, perm os.FileMode) error {
++	if !m.reset {
++		m.reset = true
++		m.cacheFile.resetDB(m.cacheFile.database(), "test")
++	}
++	return m.Manager.MkdirAll(path, perm)
++}
++
++func (m *resetInMove) Remove(path string) error {
++	if path == m.cacheFile.path {
++		m.removed++
++		if m.refuse {
++			return os.ErrPermission
++		}
++	}
++	return m.Manager.Remove(path)
++}
++
++// startResetInMove starts a cache file of an earlier version whose lists are reset in the
++// move (resetInMove), and returns it with its file manager.
++func startResetInMove(t *testing.T, path string, refuse bool) (*testCacheFile, *resetInMove) {
++	t.Helper()
++	base := service.FromContext[filemanager.Manager](filemanager.WithDefault(context.Background(), "", "", os.Getuid(), os.Getgid()))
++	manager := &resetInMove{Manager: base, refuse: refuse}
++	cacheFile := New(service.ContextWith[filemanager.Manager](context.Background(), manager), logger.NOP(), option.CacheFileOptions{Enabled: true, Path: path})
++	manager.cacheFile = cacheFile
++	scope := adapter.NewScope(context.Background(), logger.NOP())
++	require.NotPanics(t, func() {
++		require.NoError(t, cacheFile.Start(adapter.StartStateInitialize, scope))
++	})
++	require.True(t, manager.reset)
++	return &testCacheFile{cacheFile, scope}, manager
++}
++
++// writeEarlierVersion writes a cache file as an earlier version left it: the lists in the
++// bucket rule_set, each written rounds times, so that the pages of the earlier rounds stay
++// in the file.
++func writeEarlierVersion(t *testing.T, path string, lists map[string][]byte, rounds int) {
++	t.Helper()
++	db, err := bbolt.Open(path, 0o666, nil)
++	require.NoError(t, err)
++	for range rounds {
++		for tag, content := range lists {
++			value, err := (&adapter.SavedBinary{Content: content, LastUpdated: time.Unix(100, 0)}).MarshalBinary()
++			require.NoError(t, err)
++			require.NoError(t, db.Update(func(tx *bbolt.Tx) error {
++				bucket, err := tx.CreateBucketIfNotExists(bucketRuleSet)
++				if err != nil {
++					return err
++				}
++				return bucket.Put([]byte(tag), value)
++			}))
++		}
++	}
++	require.NoError(t, db.Close())
++}
++
++// A reset in the move of the lists of an earlier version that cannot replace the database
++// (here: the file cannot be removed) leaves the start without one: it goes on, and the cache
++// runs as after any reset that failed. The compaction (a big file) and the removal of the
++// files no record names (the directory the move made) took the database left for theirs,
++// and the start panicked.
++func TestRuleSetFileMoveWithAFailedReset(t *testing.T) {
++	for name, list := range map[string][]byte{
++		"directory":  []byte("203.0.113.0/24\n"),
++		"compaction": bytes.Repeat([]byte("203.0.113.0/24\n"), 300000),
++	} {
++		t.Run(name, func(t *testing.T) {
++			path := filepath.Join(t.TempDir(), "cache.db")
++			writeEarlierVersion(t, path, map[string][]byte{"list": list}, 3)
++			if name == "compaction" {
++				info, err := os.Stat(path)
++				require.NoError(t, err)
++				require.GreaterOrEqual(t, info.Size(), int64(compactFrom))
++			}
++			cacheFile, manager := startResetInMove(t, path, true)
++			defer cacheFile.Close()
++			require.Equal(t, 1, manager.removed)
++			require.Nil(t, cacheFile.database(), "the reset could not replace the database")
++			require.Empty(t, cacheFile.LoadSelected("proxy"))
++		})
++	}
++}
++
++// A reset in the move that replaces the database with an empty one leaves the lists the
++// earlier version kept to the damaged database: the move goes past them. The list it moved
++// after the reset is kept, and the new database is not reset again for each list left, as
++// it was when the move read them from a bucket the new database does not have.
++func TestRuleSetFileMoveWithAReset(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "cache.db")
++	writeEarlierVersion(t, path, map[string][]byte{
++		"list-0": []byte("zero.lab.example\n"),
++		"list-1": []byte("one.lab.example\n"),
++		"list-2": []byte("two.lab.example\n"),
++	}, 1)
++	cacheFile, manager := startResetInMove(t, path, false)
++	defer cacheFile.Close()
++	require.Equal(t, 1, manager.removed, "one reset")
++	require.NotNil(t, cacheFile.database())
++	saved := cacheFile.LoadRuleSet("list-0")
++	require.NotNil(t, saved, "the list moved after the reset is kept")
++	require.Equal(t, "zero.lab.example\n", string(saved.Content))
++	require.Nil(t, cacheFile.LoadRuleSet("list-1"))
++	require.Nil(t, cacheFile.LoadRuleSet("list-2"))
 +}
 -- 
 2.53.0

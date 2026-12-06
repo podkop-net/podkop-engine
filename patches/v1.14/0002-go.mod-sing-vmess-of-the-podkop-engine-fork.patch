@@ -1,7 +1,7 @@
-From 4a0315fe23dc1abf80d5f0330ac16a2c6a55f127 Mon Sep 17 00:00:00 2001
+From e97caab66ee1d9a9daf84bdc9eb1b0bd5261234e Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 02/81] go.mod: sing-vmess of the podkop-engine fork
+Subject: [PATCH 02/82] go.mod: sing-vmess of the podkop-engine fork
 
 sing-vmess from the podkop-engine fork (v0.2.9-pdk.2): upstream's fix of the close after a direct
 write under Vision.

@@ -1,7 +1,7 @@
-From f218b35419c48ab58c173700834ef43b45ed8d3e Mon Sep 17 00:00:00 2001
+From 85e0013eeba91063d5e700f698853212d8027bef Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 09:59:47 +0300
-Subject: [PATCH 80/81] xhttp: the receive window of a stream by the memory the
+Subject: [PATCH 80/82] xhttp: the receive window of a stream by the memory the
  system can still give
 
 A download is a stream of HTTP/2 or HTTP/3, and the server may send as much

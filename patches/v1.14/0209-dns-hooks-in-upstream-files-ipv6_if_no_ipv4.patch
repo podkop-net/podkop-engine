@@ -1,7 +1,7 @@
-From 4f1ffe5c9cb2e4e3c96c5c65a1d98d949bfc5e5f Mon Sep 17 00:00:00 2001
+From 0c0bb27c5566c45fe1cfece2d114e876e478ee41 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 13/81] dns, hooks in upstream files: ipv6_if_no_ipv4
+Subject: [PATCH 13/82] dns, hooks in upstream files: ipv6_if_no_ipv4
 
 The lines of upstream files that "dns: ipv6_if_no_ipv4" needs; the feature itself is its patch of
 layer 03, in files of its own.

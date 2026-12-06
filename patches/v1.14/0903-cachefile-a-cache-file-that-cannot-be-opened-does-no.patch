@@ -1,8 +1,9 @@
-From d32146b1135caa39099b05d64c9b53e3ec8b17fe Mon Sep 17 00:00:00 2001
+From 9bf24f4af106f15a0ad09495eac9be9617a06e3e Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:35:54 +0300
-Subject: [PATCH 75/81] cachefile: a cache file that cannot be opened does not
- fail the start; a start with nothing to clean writes nothing
+Subject: [PATCH 75/82] cachefile: a cache file that cannot be opened does not
+ fail the start, and the cache moves to the temporary directory when its
+ storage cannot take writes; a start with nothing to clean writes nothing
 
 The cache file holds what makes a start quicker and steadier (the content of
 remote rule-sets, the FakeIP table, the choices of groups); nothing in it is
@@ -11,44 +12,165 @@ needed to run. sing-box refused to start when it could not open the file:
 "initialize cache-file: invalid argument" on jffs2, which cannot map a file the
 way bbolt opens it. Every restart failed the same way, so a router had no proxy
 until its storage was repaired; on jffs2 a new installation never started
-(lab/runs/2026-12-03-vm-confirm, F31 and F104).
+(lab/runs/2026-12-03-vm-confirm, F31 and F104). Storage that stops taking
+writes while the box runs (a full overlay, a filesystem turned read-only)
+failed every save from then on, so a program that reads the lists back through
+LoadRuleSet read the list saved before: on the x86-64 OpenWrt VM podkop's
+firewall kept the ranges of the list saved before and the new subnet went
+direct, with a full overlay and with a read-only bind mount over the cache's
+directory (lab/runs/2026-12-06-guard/s4d2, control runs cm1).
 
-The failure is now logged as an error and kept (CacheFile.StartError), and the
-box starts. The cache works without the file as it already does after a damaged
-database could not be replaced: nothing is read, every save fails with
-"database not open". Remote rule-sets are then downloaded at every start, FakeIP
-addresses start over, what a group chose is forgotten; a program that embeds
-sing-box reads StartError to tell its user.
+The cache now does what systemd-journald does with its journal when the
+persistent directory cannot be written, and what homeproxy and podkop 0.7 do
+always: it keeps its database in the temporary directory of the platform
+(filemanager.TempPath: os.TempDir, /tmp on OpenWrt, which is RAM), at a
+runtime path named by a hash of the absolute configured path and its base
+name, in a directory of the user that only the user can open
+(sing-box-cache-<euid>, checked as tmux checks the directory of its sockets:
+a temporary directory all users can write may hold one of the same name made
+by another user).
+
+- At the start a runtime file that is there is opened: the cache moved there
+  earlier, and the file holds what was saved after the configured one stopped
+  taking writes (it is used even when the configured file was written again
+  or removed since). Else the configured file opens as before; when that fails
+  (a read-only filesystem at the first try, jffs2's "invalid argument" after
+  upstream's ten tries, permissions), the configured file is copied to the
+  runtime path whole and the files of its rule-sets up to the first that
+  cannot be read (an old file on a read-only overlay keeps its lists and its
+  FakeIP table), and the cache opens there. A file locked by another program (bbolt's timeout) does
+  not move: the storage refused nothing, and two programs would keep two
+  caches.
+- During the run a write to the database or to the file of a rule-set that
+  the storage refuses (EROFS, ENOSPC, EIO; bbolt words the errors of
+  growing its file with the text of the cause only, so the text is matched
+  too) moves the cache once: the database is copied in a read transaction
+  (Tx.CopyFile), the directory of the rule-sets with it, the copy is opened,
+  and the write is made again there. bbolt takes the read transaction after a
+  failed commit: the rollback reloads the free pages and leaves the pages of
+  the last commit as they were, and only a write transaction refuses a
+  database whose rollback failed. A write made in the old database while the
+  cache moved is made again in the new one, and a read that found the old one
+  closed reads the new one. The FakeIP store keeps its generation, since
+  nothing saved is lost (it would otherwise write its whole table again and
+  log a reset). A cache that closes does not move any more: a database opened
+  after the close would keep its lock, and the next box could not open the
+  file. Nor does a cache at its runtime path, from before its start.
+- The cache does not move when the configured file's filesystem is full or
+  failing (ENOSPC, EIO) and the temporary directory is on it (one st_dev), as
+  with a cache kept in RAM already (/var/run is /tmp/run on OpenWrt): on the
+  VM such a move took 40 kB of the 124 kB a full /tmp had left, the save
+  failed again where the cache had moved, and the database then took RAM
+  twice. One warning says so ("the cache stays at ..."), and the cache does
+  not move later in that run. A read-only refusal still moves: it is one of a
+  mount, which may be a read-only view of a filesystem the temporary directory
+  can write.
+- One warning tells where the cache moved and why ("the cache moved to
+  <runtime path> (temporary directory): <path> cannot be opened: <cause>", or
+  "... <path> refused a write: <cause>"), and a box that finds the file tells
+  it too. A move that fails is one error ("the cache cannot move to ...") and
+  is not tried again; the writes then fail as before.
+- CacheFile.Moved (adapter.CacheFileMoved) tells a program that embeds
+  sing-box the path in use and the reason, "" and nil at the configured path.
+
+A box that replaces this one (a restart, a reload of the configuration) finds
+the runtime file with all that was saved: the lists, the choices of groups,
+the FakeIP table, the DNS store. Unlike journald, which moves its journal back
+on request (journalctl --flush), the cache does not move back, and nothing
+caps its size: tmpfs keeps it in pages that MemAvailable does not count as
+available and that an OOM kill does not free. It takes up to the size the
+database has grown to, free pages included: the whole configured file for a
+copy at the start, what bbolt has used of it for a copy during the run (on the
+VM with podkop's lists 32 KB at a start, 24 KB during the run; a cache that
+moved during a flood of 3000 FakeIP names then grew to 512 KB, some 300 KB of
+it in memory). Nothing saved after the move survives a restart of the system
+where the temporary directory is RAM: the next start begins from the
+configured file as it was when it stopped taking writes. A reset of a damaged
+database is not a move, and loses what was saved as before. Once the cache has
+moved, two programs configured with the same path are not kept apart (bbolt
+locks a file, not a path); a program that runs one box at a time never meets
+this.
+
+When the runtime path cannot be opened either, the failure is logged as an
+error and kept (CacheFile.StartError), and the box starts. The cache works
+without a file as it already does after a damaged database could not be
+replaced: nothing is read, every save fails with "database not open". Remote
+rule-sets are then downloaded at every start, FakeIP addresses start over,
+what a group chose is forgotten, also by a selector that replaces another
+while the box runs; with store_dns or store_rdrc the DNS client, which keeps
+those answers only in the file, caches none and warns at each save. A program
+that embeds sing-box reads StartError to tell its user. The FakeIP store and
+the remote rule-sets do without such a file with one line each
+(adapter.CacheFileUnopened).
 
 A start also wrote to the file every time: the transaction that deletes unknown
 buckets was made whether or not there was one, and a write transaction of bbolt
 writes its pages. The buckets are looked at in a read transaction first.
 
+Tests (oracle, golang:1.26.8, as root, -race, three times): a start on a
+read-only path with an old file and with none (a file manager refuses the
+writes, as a read-only filesystem does); a box that replaces one finds the
+file and keeps it when the configured file opens again; a read-only directory
+of the rule-sets with a database that still takes writes (the bind mount of
+s4d2); a full filesystem for the file of a rule-set (/dev/full, ENOSPC of the
+kernel); a commit of bbolt that fails on a full tmpfs (/dev/shm of the
+container, 64 MiB, filled), with the choices, the FakeIP records and the lists
+carried; writes from ten goroutines while the cache moves, none lost, also
+after a reopen; no move without a usable temporary directory (no file at the
+start, one error during the run), for a file another cache holds, after the
+close, or into a directory of another user or open to others; two boxes in
+route/rule, the second reading its list from the moved file with the list's
+server gone; a box without any file as before; no move into the filesystem
+that refused when the temporary directory is on it, at the start and during
+the run (ENOSPC), and which refusals keep the cache where it is; no second
+move when a write is refused during a start at the runtime path.
+
+On the x86-64 OpenWrt VM (lab/runs/2026-12-06-guard/s4d4/REPORT.md), with a
+read-only overlay, a full overlay and a read-only bind mount, the lists stayed
+in podkop's firewall and went through their rule (direct before); a server
+chosen by hand survived a swap of the selector; after a refused commit of
+bbolt the next box read 3052 FakeIP records, against 96 without the move.
+
 Pdk-Feature: cachefile-start
 Pdk-Zone: core
 Pdk-Layer: 09
 ---
- adapter/experimental.go                    | 13 ++++
- dns/transport/fakeip/table_store.go        | 10 ++-
- experimental/cachefile/cache.go            | 47 +++++++------
- experimental/cachefile/start_error.go      | 67 +++++++++++++++++++
- experimental/cachefile/start_error_test.go | 77 ++++++++++++++++++++++
- route/rule/rule_set_no_cache_file_test.go  | 72 ++++++++++++++++++++
- route/rule/rule_set_remote.go              |  5 ++
- 7 files changed, 269 insertions(+), 22 deletions(-)
+ adapter/experimental.go                       |  23 +
+ dns/transport/fakeip/table_store.go           |  10 +-
+ experimental/cachefile/cache.go               |  93 ++-
+ experimental/cachefile/fakeip_table.go        |  11 +-
+ experimental/cachefile/rule_set_file.go       |   3 +
+ experimental/cachefile/runtime_file.go        | 343 +++++++++++
+ .../cachefile/runtime_file_linux_test.go      | 209 +++++++
+ experimental/cachefile/runtime_file_other.go  |  16 +
+ experimental/cachefile/runtime_file_test.go   | 553 ++++++++++++++++++
+ experimental/cachefile/runtime_file_unix.go   |  37 ++
+ experimental/cachefile/start_error.go         |  76 +++
+ experimental/cachefile/start_error_test.go    |  77 +++
+ route/rule/rule_set_moved_cache_file_test.go  | 100 ++++
+ route/rule/rule_set_no_cache_file_test.go     |  79 +++
+ route/rule/rule_set_remote.go                 |   5 +
+ 15 files changed, 1606 insertions(+), 29 deletions(-)
+ create mode 100644 experimental/cachefile/runtime_file.go
+ create mode 100644 experimental/cachefile/runtime_file_linux_test.go
+ create mode 100644 experimental/cachefile/runtime_file_other.go
+ create mode 100644 experimental/cachefile/runtime_file_test.go
+ create mode 100644 experimental/cachefile/runtime_file_unix.go
  create mode 100644 experimental/cachefile/start_error.go
  create mode 100644 experimental/cachefile/start_error_test.go
+ create mode 100644 route/rule/rule_set_moved_cache_file_test.go
  create mode 100644 route/rule/rule_set_no_cache_file_test.go
 
 diff --git a/adapter/experimental.go b/adapter/experimental.go
-index d84469154..1123adf33 100644
+index d84469154..0aeaeffc2 100644
 --- a/adapter/experimental.go
 +++ b/adapter/experimental.go
-@@ -21,6 +21,19 @@ type V2RayServer interface {
+@@ -21,6 +21,29 @@ type V2RayServer interface {
  	StatsService() ConnectionTracker
  }
  
 +// CacheFileStartError is a cache file that tells why it could not be opened at the start
++// where it is kept, at its path or in the temporary directory (CacheFileMoved)
 +// (podkop-engine): the box runs without it, and it keeps nothing. nil when it was opened.
 +type CacheFileStartError interface {
 +	StartError() error
@@ -59,6 +181,15 @@ index d84469154..1123adf33 100644
 +func CacheFileUnopened(cacheFile CacheFile) bool {
 +	unopened, tells := cacheFile.(CacheFileStartError)
 +	return tells && unopened.StartError() != nil
++}
++
++// CacheFileMoved is a cache file that tells where it keeps what it saves when that is not
++// its configured path (podkop-engine): the file in the temporary directory it moved to,
++// because the configured file could not be opened at the start or refused a write during
++// the run, or because it moved there before this box started (reason). It stays there for
++// as long as that directory keeps the file. "" and nil while it is at the configured path.
++type CacheFileMoved interface {
++	Moved() (path string, reason error)
 +}
 +
  type CacheFile interface {
@@ -87,7 +218,7 @@ index 7b10b0aba..44c534857 100644
  			}
  		}
 diff --git a/experimental/cachefile/cache.go b/experimental/cachefile/cache.go
-index d641d6fa5..cf1bc4594 100644
+index d641d6fa5..097382776 100644
 --- a/experimental/cachefile/cache.go
 +++ b/experimental/cachefile/cache.go
 @@ -61,6 +61,7 @@ type CacheFile struct {
@@ -98,17 +229,44 @@ index d641d6fa5..cf1bc4594 100644
  	saveFakeIPAccess   sync.RWMutex
  	saveDomain         map[netip.Addr]string
  	saveAddress4       map[string]netip.Addr
-@@ -149,7 +150,8 @@ func (c *CacheFile) Start(stage adapter.StartStage, scope *adapter.Scope) error
+@@ -69,6 +70,14 @@ type CacheFile struct {
+ 	saveRDRC           map[saveCacheKey]bool
+ 	saveDNSCacheAccess sync.RWMutex
+ 	saveDNSCache       map[saveCacheKey]saveDNSCacheEntry
++	// podkop-engine: why the cache moved to its runtime path (path is that one then), nil while
++	// it is at the configured one; moveDone: it moved, tried to, found it could not leave the
++	// filesystem, starts at its runtime path, or closed, and does not move again; movedFrom,
++	// movedTo: the databases of a move during the run (runtime_file.go). Under dbAccess, as
++	// path once the cache has started.
++	moved              error
++	moveDone           bool
++	movedFrom, movedTo *bbolt.DB
+ }
+ 
+ type saveCacheKey struct {
+@@ -147,12 +156,18 @@ func (c *CacheFile) SetDisableExpire(disableExpire bool) {
+ func (c *CacheFile) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	switch stage {
  	case adapter.StartStateInitialize:
- 		err := c.start()
+-		err := c.start()
++		// podkop-engine: at the configured path or at the runtime one (runtime_file.go)
++		err := c.startWhereItIs()
  		if err != nil {
 -			return err
 +			// podkop-engine: the box starts without the file (start_error.go)
 +			c.startFailed(err)
  		}
  		scope.Add(func() error {
- 			db := c.database()
-@@ -220,28 +222,33 @@ func (c *CacheFile) start() error {
+-			db := c.database()
++			// podkop-engine: a cache that closes does not move any more (runtime_file.go)
++			c.dbAccess.Lock()
++			c.moveDone = true
++			db := c.DB
++			c.dbAccess.Unlock()
+ 			if db == nil {
+ 				return nil
+ 			}
+@@ -220,28 +235,33 @@ func (c *CacheFile) start() error {
  		db.Close()
  		return E.Cause(err, "platform chown")
  	}
@@ -161,12 +319,1291 @@ index d641d6fa5..cf1bc4594 100644
  	}
  	c.DB = db
  	c.moveRuleSetsToFiles()
+@@ -285,7 +305,13 @@ func (c *CacheFile) view(fn func(tx *bbolt.Tx) error) (err error) {
+ 			err = E.New("database corrupted: ", r)
+ 		}
+ 	}()
+-	return db.View(fn)
++	err = db.View(fn)
++	// podkop-engine: a read of a database the cache moved away from reads the one it moved
++	// to (runtime_file.go)
++	if err != nil && c.moveAfter(db, nil) {
++		return c.view(fn)
++	}
++	return err
+ }
+ 
+ func (c *CacheFile) batch(fn func(tx *bbolt.Tx) error) (err error) {
+@@ -306,6 +332,11 @@ func (c *CacheFile) batch(fn func(tx *bbolt.Tx) error) (err error) {
+ 		c.resetDB(db, panicErr.Reason)
+ 		return E.New("database corrupted: ", panicErr.Reason)
+ 	}
++	// podkop-engine: a write the storage refused moves the cache, and is made again where it
++	// moved, as is one made while it moved (runtime_file.go)
++	if c.moveAfter(db, err) {
++		return c.batch(fn)
++	}
+ 	return err
+ }
+ 
+@@ -321,7 +352,12 @@ func (c *CacheFile) update(fn func(tx *bbolt.Tx) error) (err error) {
+ 			err = E.New("database corrupted: ", r)
+ 		}
+ 	}()
+-	return db.Update(fn)
++	err = db.Update(fn)
++	// podkop-engine: as in batch (runtime_file.go)
++	if c.moveAfter(db, err) {
++		return c.update(fn)
++	}
++	return err
+ }
+ 
+ func (c *CacheFile) resetDB(failedDB *bbolt.DB, reason any) {
+@@ -517,6 +553,13 @@ func (c *CacheFile) StoreRuleSetChecked(tag string, at time.Time) error {
+ }
+ 
+ // SaveRuleSet keeps the content of a rule set in a file of its own (rule_set_file.go).
++// When the storage refuses the file, the cache moves and the save is made again there, as
++// is one made while the cache moved (runtime_file.go).
+ func (c *CacheFile) SaveRuleSet(tag string, set *adapter.SavedBinary) error {
+-	return c.saveRuleSetFile(tag, set)
++	db := c.database()
++	err := c.saveRuleSetFile(tag, set)
++	if c.moveAfter(db, err) {
++		err = c.saveRuleSetFile(tag, set)
++	}
++	return err
+ }
+diff --git a/experimental/cachefile/fakeip_table.go b/experimental/cachefile/fakeip_table.go
+index 9f3c50793..235366bd9 100644
+--- a/experimental/cachefile/fakeip_table.go
++++ b/experimental/cachefile/fakeip_table.go
+@@ -145,7 +145,14 @@ func (c *CacheFile) FakeIPSaveChanges(puts map[netip.Addr]string, deletes []neti
+ // database itself, read as view, batch and update read it. resetDB replaces a damaged
+ // database with a new one, bbolt.Open gives a new *bbolt.DB, or with none (nil) when that
+ // fails. A caller that keeps the value it compares with keeps that database from being
+-// freed, so no later one can have its address.
++// freed, so no later one can have its address. A move of the cache to its runtime path
++// carries all that was saved: the database it moved from stays the value
++// (runtime_file.go).
+ func (c *CacheFile) FakeIPGeneration() any {
+-	return c.database()
++	c.dbAccess.RLock()
++	defer c.dbAccess.RUnlock()
++	if c.movedTo != nil && c.DB == c.movedTo {
++		return c.movedFrom
++	}
++	return c.DB
+ }
+diff --git a/experimental/cachefile/rule_set_file.go b/experimental/cachefile/rule_set_file.go
+index 4d8a9c5d6..39c98cd56 100644
+--- a/experimental/cachefile/rule_set_file.go
++++ b/experimental/cachefile/rule_set_file.go
+@@ -38,6 +38,9 @@ const ruleSetFileSuffix = ".rule-sets"
+ const ruleSetFileWriting = ".new"
+ 
+ func (c *CacheFile) ruleSetDirectory() string {
++	// podkop-engine: the path changes when the cache moves (runtime_file.go)
++	c.dbAccess.RLock()
++	defer c.dbAccess.RUnlock()
+ 	return c.path + ruleSetFileSuffix
+ }
+ 
+diff --git a/experimental/cachefile/runtime_file.go b/experimental/cachefile/runtime_file.go
+new file mode 100644
+index 000000000..98235955a
+--- /dev/null
++++ b/experimental/cachefile/runtime_file.go
+@@ -0,0 +1,343 @@
++package cachefile
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"errors"
++	"io"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"syscall"
++	"time"
++
++	"github.com/sagernet/bbolt"
++	bboltErrors "github.com/sagernet/bbolt/errors"
++	"github.com/sagernet/sing-box/adapter"
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/service/filemanager"
++)
++
++// The cache moves to the temporary directory when its storage cannot take writes
++// (podkop-engine).
++//
++// A cache file that could not be opened left the box without one (start_error.go), and
++// storage that stopped taking writes while the box ran (a full filesystem, one turned
++// read-only) failed every save from then on: what a program reads back of the remote
++// rule-sets, the FakeIP table and the choices of groups was what had been saved before,
++// or nothing. The cache does what systemd-journald does with its journal when the
++// persistent directory cannot be written: it keeps the same database in a file of the
++// temporary directory of the platform (filemanager.TempPath: os.TempDir, /tmp on OpenWrt,
++// which is RAM), at the runtime path of the configured one, for as long as that directory
++// keeps it. Unlike journald, which moves its journal back on request (journalctl --flush,
++// which systemd runs at boot), it does not move back, and nothing caps its size
++// (RuntimeMaxUse=).
++//
++// At the start the cache opens the runtime file when there is one: it moved there earlier,
++// and that file holds what was saved after the configured one stopped taking writes. It is
++// used even when the configured file was written again or removed since. Else the
++// configured file opens as before. When that fails, the configured file is copied to the
++// runtime path whole, and the files of its rule-sets up to the first that cannot be read
++// (an old file on a read-only filesystem keeps its lists and its FakeIP table), and the
++// cache opens there. A file another program holds (bbolt's lock, which ends in a timeout)
++// does not move: the storage did not refuse anything, and two programs would keep two
++// caches. When the runtime file cannot be opened either, the box runs without a file
++// (StartError).
++//
++// The cache does not move when the configured file's filesystem is full or failing and the
++// temporary directory is on it, such as a cache kept in RAM already (/var/run on OpenWrt is
++// /tmp/run, on the tmpfs of /tmp; movesAway): the copy would go to the storage that refused.
++// On a VM with OpenWrt such a move took 40 kB of the 124 kB a full /tmp had left (a cache
++// that stayed took 4 kB), the write failed again where the cache had moved, and the database
++// then took RAM twice (lab/runs/2026-12-06-guard/s4d4/REPORT.md, ram-full). The cache that
++// stays does not move later in the run either, after another refusal too. A read-only
++// refusal still moves: it is one of a mount, which may be a read-only view of a filesystem
++// the temporary directory can write. One filesystem is one device (st_dev) of the directory
++// of the configured file: subvolumes of one pool, or an overlay over the disk the file is
++// on, count as others, and a configured file that is a link is judged by the directory of
++// the link; there the cache moves, and the move fails once as before.
++//
++// During the run a write to the database or to the file of a rule-set that the storage
++// refuses (storageRefused) moves the cache, once: the database is copied in a read
++// transaction, which bbolt still takes after a failed commit (its rollback leaves the
++// pages of the last commit as they were, and only a write transaction refuses a database
++// whose rollback failed), the directory of the rule-sets with it, the copy is opened, and
++// the write is made again there. A write made in the old database while the cache moved
++// is made again in the new one, and a read that found the old one closed reads the new
++// one. A warning tells where the cache moved and why; a move that fails is an error, is
++// not tried again, and the writes keep failing as before.
++//
++// A box that replaces this one (a restart, a reload of the configuration) finds the
++// runtime file and all that was saved in it. Moved tells a program that embeds sing-box
++// where the cache is (adapter.CacheFileMoved). Nothing caps the size of the file: tmpfs
++// keeps it in pages that MemAvailable does not count as available and that an OOM kill
++// does not free. It takes up to the size the database has grown to, free pages included,
++// not the size of what is saved: a copy at the start is the whole configured file, which
++// bbolt grows by doubling up to 16 MB, and a copy during the run is what bbolt has used of
++// it (on the VM with podkop's lists: 32 KB copied at a start, 24 KB during the run). A cache
++// that moved during a flood of 3000 FakeIP names grew in /tmp to 512 KB, of which about
++// 300 KB took memory: tmpfs keeps what bbolt grows the file by and has not written yet as a
++// hole. Nothing saved after the move survives a restart of the system where the
++// temporary directory is RAM: the next start begins from the configured file as it was
++// when it stopped taking writes (on jffs2, where bbolt cannot map it, an empty one).
++//
++// Once the cache has moved, two programs configured with the same path are not kept apart:
++// bbolt locks a file, not a path, and a program that moves later renames its copy over the
++// runtime file the other one holds, whose saves then go to a file without a name and are
++// lost. A program that runs one box at a time never meets this.
++//
++// A reset of a damaged database (resetDB) is not a move: it replaces the database at the
++// path in use with an empty one, or with none when it cannot, and what was saved before is
++// gone, the records of the rule-sets with it (their files are not read without them). A
++// list whose server then answers "not modified" stays unread until it changes.
++//
++// The runtime file is in a directory of the effective user (sing-box-cache-<euid>), which
++// only that user can open, checked
++// before a file in it is used (privateDirectory): a temporary directory that all users can
++// write may hold a directory of the same name made by another user, with a cache of theirs.
++
++// errMovedBefore is why a cache that found its runtime file at the start uses it.
++var errMovedBefore = E.New("the cache moved there before this box started")
++
++var _ adapter.CacheFileMoved = (*CacheFile)(nil)
++
++// Moved tells where the cache keeps what it saves when that is not the configured path:
++// the file in the temporary directory it moved to, and why it moved. path is empty while
++// the cache is at the configured path, and when it has no file (StartError).
++func (c *CacheFile) Moved() (path string, reason error) {
++	c.dbAccess.RLock()
++	defer c.dbAccess.RUnlock()
++	if c.moved == nil {
++		return "", nil
++	}
++	return c.path, c.moved
++}
++
++// runtimePath is the runtime path of a cache file: in a directory of the effective user in
++// the temporary directory, named by a hash of the absolute path and its base name, so that
++// every box with that path finds it and none with another path does.
++func runtimePath(ctx context.Context, path string) string {
++	if absolute, err := filepath.Abs(path); err == nil {
++		path = absolute
++	}
++	sum := sha256.Sum256([]byte(path))
++	return filepath.Join(filemanager.TempPath(ctx), "sing-box-cache-"+strconv.Itoa(os.Geteuid()), hex.EncodeToString(sum[:4])+"-"+filepath.Base(path))
++}
++
++// startWhereItIs starts the cache (start) at its runtime path when it moved there before,
++// else at the configured path, and at the runtime path when that fails for another reason
++// than a lock, unless the filesystem of the configured file refused and the temporary
++// directory is on it (movesAway). It runs before anything uses the cache.
++func (c *CacheFile) startWhereItIs() error {
++	configured := c.path
++	runtime := runtimePath(c.ctx, configured)
++	directory := filepath.Dir(runtime)
++	if _, err := os.Lstat(runtime); err == nil && privateDirectory(directory) == nil {
++		// a cache at its runtime path does not move again, during its start either; nothing
++		// uses the cache yet
++		c.path, c.moveDone = runtime, true
++		err = c.start()
++		if err != nil {
++			c.path = configured
++			return E.Cause(err, "open ", runtime, ", where the cache moved before")
++		}
++		c.movedAt(errMovedBefore)
++		c.logger.Warn("the cache moved to ", runtime, " (temporary directory) before this box started, and stays there: ", configured, " is not used")
++		return nil
++	}
++	openErr := c.start()
++	if openErr == nil || errors.Is(openErr, bboltErrors.ErrTimeout) {
++		return openErr
++	}
++	if !movesAway(configured, filemanager.TempPath(c.ctx), openErr) {
++		return E.Errors(openErr, E.New("not moved to ", runtime, ": the temporary directory is on the same filesystem"))
++	}
++	err := privateDirectory(directory)
++	if err == nil {
++		// what can be read of the configured file goes with it
++		if copyFile(configured, runtime) == nil {
++			_ = copyDirectory(configured+ruleSetFileSuffix, runtime+ruleSetFileSuffix)
++		}
++		c.path, c.moveDone = runtime, true
++		err = c.start()
++		if err != nil {
++			c.path = configured
++			_ = os.Remove(runtime)
++			_ = os.RemoveAll(runtime + ruleSetFileSuffix)
++		}
++	}
++	if err != nil {
++		return E.Errors(openErr, E.Cause(err, "move to ", runtime))
++	}
++	c.movedAt(openErr)
++	c.logger.Warn("the cache moved to ", runtime, " (temporary directory): ", configured, " cannot be opened: ", openErr)
++	return nil
++}
++
++// movedAt keeps why the cache started at its runtime path; it does not move again.
++func (c *CacheFile) movedAt(reason error) {
++	c.dbAccess.Lock()
++	defer c.dbAccess.Unlock()
++	c.moved, c.moveDone = reason, true
++}
++
++// moveAfter moves the cache to its runtime path when err tells that the storage refused a
++// write made in db, once, and tells whether what was made in db is to be made again: the
++// cache has moved away from db, now or while it ran. err nil only asks the latter.
++func (c *CacheFile) moveAfter(db *bbolt.DB, err error) bool {
++	if db == nil {
++		return false
++	}
++	c.dbAccess.RLock()
++	current, done := c.DB, c.moveDone
++	c.dbAccess.RUnlock()
++	if current == db && !done && storageRefused(err) {
++		c.move(db, err)
++	}
++	c.dbAccess.RLock()
++	defer c.dbAccess.RUnlock()
++	return c.moved != nil && c.DB != nil && c.DB != db
++}
++
++// move copies db, the database of the cache, and the directory of its rule-sets to the
++// runtime path, and makes the copy the database of the cache. Reads wait for it.
++func (c *CacheFile) move(db *bbolt.DB, cause error) {
++	c.dbAccess.Lock()
++	if c.DB != db || c.moveDone {
++		c.dbAccess.Unlock()
++		return
++	}
++	c.moveDone = true
++	configured := c.path
++	if !movesAway(configured, filemanager.TempPath(c.ctx), cause) {
++		c.dbAccess.Unlock()
++		c.logger.Warn("the cache stays at ", configured, ": the temporary directory is on its filesystem, which refused a write: ", cause)
++		return
++	}
++	runtime := runtimePath(c.ctx, configured)
++	moved, err := copyDatabase(db, configured, runtime)
++	if err == nil {
++		_ = filemanager.Chown(c.ctx, runtime)
++		db.Close()
++		c.DB, c.path, c.moved = moved, runtime, cause
++		c.movedFrom, c.movedTo = db, moved
++	}
++	c.dbAccess.Unlock()
++	// told outside the lock: what writes the log of a program may read the cache
++	if err != nil {
++		c.logger.Error("the cache cannot move to ", runtime, ": ", err, "; ", configured, " refused a write: ", cause)
++		return
++	}
++	c.logger.Warn("the cache moved to ", runtime, " (temporary directory): ", configured, " refused a write: ", cause)
++}
++
++// copyDatabase copies db, the database of the cache file at path, and the directory of its
++// rule-sets to runtime, and opens the copy.
++func copyDatabase(db *bbolt.DB, path string, runtime string) (*bbolt.DB, error) {
++	err := privateDirectory(filepath.Dir(runtime))
++	if err != nil {
++		return nil, err
++	}
++	writing := runtime + ruleSetFileWriting
++	err = db.View(func(tx *bbolt.Tx) error {
++		return tx.CopyFile(writing, 0o666)
++	})
++	if err == nil {
++		err = os.Rename(writing, runtime)
++	}
++	if err == nil {
++		err = copyDirectory(path+ruleSetFileSuffix, runtime+ruleSetFileSuffix)
++	}
++	var moved *bbolt.DB
++	if err == nil {
++		moved, err = bbolt.Open(runtime, 0o666, &bbolt.Options{Timeout: time.Second})
++	}
++	if err != nil {
++		_ = os.Remove(writing)
++		_ = os.Remove(runtime)
++		_ = os.RemoveAll(runtime + ruleSetFileSuffix)
++		return nil, err
++	}
++	return moved, nil
++}
++
++// copyDirectory copies the files of a directory of rule-sets, but those whose write was
++// cut; none is copied when there is no directory.
++func copyDirectory(from string, to string) error {
++	entries, err := os.ReadDir(from)
++	if errors.Is(err, os.ErrNotExist) {
++		return nil
++	}
++	if err == nil {
++		err = os.MkdirAll(to, 0o755)
++	}
++	for _, entry := range entries {
++		if err != nil {
++			break
++		}
++		if entry.Type().IsRegular() && !strings.HasSuffix(entry.Name(), ruleSetFileWriting) {
++			err = copyFile(filepath.Join(from, entry.Name()), filepath.Join(to, entry.Name()))
++		}
++	}
++	return err
++}
++
++// copyFile copies a file through a file beside the destination renamed into place: a box
++// that has the destination open keeps the file it opened.
++func copyFile(from string, to string) error {
++	source, err := os.Open(from)
++	if err != nil {
++		return err
++	}
++	defer source.Close()
++	writing := to + ruleSetFileWriting
++	destination, err := os.OpenFile(writing, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
++	if err != nil {
++		return err
++	}
++	_, err = io.Copy(destination, source)
++	closeErr := destination.Close()
++	if err == nil {
++		err = closeErr
++	}
++	if err == nil {
++		err = os.Rename(writing, to)
++	}
++	if err != nil {
++		_ = os.Remove(writing)
++	}
++	return err
++}
++
++// storageRefused tells whether err is the storage refusing a write: read-only, full or
++// failing (storageRefusal).
++func storageRefused(err error) bool {
++	return storageRefusal(err) != 0
++}
++
++// storageRefusal is the error of the storage in err when the storage refused a write
++// (EROFS and ENOSPC were met on the stand; EIO is a failing flash), 0 for another error.
++// bbolt words some errors of the file with the text of their cause only ("file resize
++// error: read-only file system", db.go), so the text is looked at as well.
++func storageRefusal(err error) syscall.Errno {
++	if err == nil {
++		return 0
++	}
++	for _, refusal := range []syscall.Errno{syscall.EROFS, syscall.ENOSPC, syscall.EIO} {
++		if errors.Is(err, refusal) || strings.Contains(err.Error(), refusal.Error()) {
++			return refusal
++		}
++	}
++	return 0
++}
++
++// movesAway tells whether a move into the temporary directory temp can leave the storage of
++// path after err: not when err tells that the filesystem of path is full or failing and temp
++// is on it. A read-only refusal is one of a mount, and another error not one of the
++// filesystem.
++func movesAway(path string, temp string, err error) bool {
++	refusal := storageRefusal(err)
++	return (refusal != syscall.ENOSPC && refusal != syscall.EIO) || !sameFilesystem(filepath.Dir(path), temp)
++}
+diff --git a/experimental/cachefile/runtime_file_linux_test.go b/experimental/cachefile/runtime_file_linux_test.go
+new file mode 100644
+index 000000000..8bf1a8450
+--- /dev/null
++++ b/experimental/cachefile/runtime_file_linux_test.go
+@@ -0,0 +1,209 @@
++package cachefile
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++
++	"github.com/stretchr/testify/require"
++)
++
++// otherFilesystem is a new directory on a filesystem other than that of than (in /dev/shm),
++// or "" when there is none.
++func otherFilesystem(t *testing.T, than string) string {
++	if !sameFilesystem("/dev/shm", "/dev/shm") || sameFilesystem("/dev/shm", than) {
++		return ""
++	}
++	directory, err := os.MkdirTemp("/dev/shm", "cachefile-")
++	if err != nil {
++		return ""
++	}
++	t.Cleanup(func() { os.RemoveAll(directory) })
++	return directory
++}
++
++// A full filesystem refuses the file of a rule-set with ENOSPC from the kernel (the file
++// being written is /dev/full here): the cache moves to a temporary directory on another
++// filesystem, and the list is saved there.
++func TestMoveWhenTheFileSystemIsFull(t *testing.T) {
++	if _, err := os.Stat("/dev/full"); err != nil {
++		t.Skip("no /dev/full")
++	}
++	path := filepath.Join(t.TempDir(), "cache.db")
++	temp := otherFilesystem(t, filepath.Dir(path))
++	if temp == "" {
++		t.Skip("no /dev/shm on another filesystem than " + filepath.Dir(path))
++	}
++	storage := newTestStorage(temp)
++	cacheFile, log := openCache(t, path, storage)
++	defer cacheFile.Close()
++	fill(t, cacheFile)
++	writing := filepath.Join(path+ruleSetFileSuffix, ruleSetFileName(nil, "list")) + ruleSetFileWriting
++	require.NoError(t, os.Symlink("/dev/full", writing))
++	require.NoError(t, cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)}))
++	moved, reason := cacheFile.Moved()
++	require.Equal(t, runtimePath(cacheFile.ctx, path), moved)
++	require.ErrorIs(t, reason, syscall.ENOSPC)
++	require.Equal(t, 1, log.count("the cache moved to "+moved), log.dump())
++	requireFilled(t, cacheFile, "v2\n")
++	requireRuleSetFile(t, path, "list", "v1\n")
++}
++
++// A full filesystem whose temporary directory is on it too: the cache does not move, as the
++// copy would go to the storage that refused; the save fails, once told, and is not tried
++// again as a move.
++func TestNoMoveIntoTheSameFilesystem(t *testing.T) {
++	if _, err := os.Stat("/dev/full"); err != nil {
++		t.Skip("no /dev/full")
++	}
++	path := filepath.Join(t.TempDir(), "cache.db")
++	storage := newTestStorage(t.TempDir())
++	cacheFile, log := openCache(t, path, storage)
++	defer cacheFile.Close()
++	fill(t, cacheFile)
++	writing := filepath.Join(path+ruleSetFileSuffix, ruleSetFileName(nil, "list")) + ruleSetFileWriting
++	for range 2 {
++		// a save that fails removes the file it was writing: the link again
++		require.NoError(t, os.Symlink("/dev/full", writing))
++		err := cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)})
++		require.ErrorIs(t, err, syscall.ENOSPC)
++	}
++	moved, reason := cacheFile.Moved()
++	require.Empty(t, moved)
++	require.NoError(t, reason)
++	require.Equal(t, 1, log.count("the cache stays at "+path), log.dump())
++	require.Zero(t, log.count("moved"), log.dump())
++	_, err := os.Lstat(runtimePath(cacheFile.ctx, path))
++	require.ErrorIs(t, err, os.ErrNotExist)
++	requireRuleSetFile(t, path, "list", "v1\n")
++}
++
++// A move cannot leave a full or failing filesystem for a temporary directory on it; a
++// read-only refusal is one of a mount and still moves, as does another error; so does any
++// refusal when the temporary directory is elsewhere or cannot be read.
++func TestMovesAway(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "cache.db")
++	temp := t.TempDir()
++	full := &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}
++	require.False(t, movesAway(path, temp, full))
++	require.False(t, movesAway(path, temp, syscall.EIO))
++	require.True(t, movesAway(path, temp, syscall.EISDIR), "not a refusal of the filesystem")
++	require.True(t, movesAway(path, temp, &os.PathError{Op: "open", Path: path, Err: syscall.EROFS}))
++	require.True(t, movesAway(path, filepath.Join(temp, "none"), full))
++	if other := otherFilesystem(t, temp); other != "" {
++		require.True(t, movesAway(path, other, full))
++	}
++}
++
++// A commit of the database that a full filesystem refuses, ENOSPC from the kernel (a tmpfs
++// filled up: /dev/shm, which docker makes 64 MiB): bbolt still takes the read transaction
++// that copies the database after the failed commit, and the cache moves with the choices
++// of groups, the FakeIP records and the lists; the write is made again where it moved.
++func TestMoveWhenACommitFails(t *testing.T) {
++	var stat syscall.Statfs_t
++	if syscall.Statfs("/dev/shm", &stat) != nil || int64(stat.Type) != 0x01021994 || stat.Blocks*uint64(stat.Bsize) > 256<<20 {
++		t.Skip("needs /dev/shm as a tmpfs of 256 MiB or less, to fill it")
++	}
++	directory, err := os.MkdirTemp("/dev/shm", "cachefile-")
++	require.NoError(t, err)
++	t.Cleanup(func() { os.RemoveAll(directory) })
++	path := filepath.Join(directory, "cache.db")
++	temp := t.TempDir()
++	if sameFilesystem(directory, temp) {
++		t.Skip("the temporary directory of the test is on /dev/shm too")
++	}
++	storage := newTestStorage(temp)
++	cacheFile, log := openCache(t, path, storage)
++	defer cacheFile.Close()
++	fill(t, cacheFile)
++	generation := cacheFile.FakeIPGeneration()
++
++	filler, err := os.Create(filepath.Join(directory, "filler"))
++	require.NoError(t, err)
++	chunk := make([]byte, 1<<20)
++	for err == nil {
++		_, err = filler.Write(chunk)
++	}
++	require.ErrorIs(t, err, syscall.ENOSPC)
++	require.NoError(t, filler.Close())
++
++	big := strings.Repeat("x", 2<<20)
++	require.NoError(t, cacheFile.StoreSelected("big", big))
++	moved, reason := cacheFile.Moved()
++	require.Equal(t, runtimePath(cacheFile.ctx, path), moved)
++	require.ErrorIs(t, reason, syscall.ENOSPC, log.dump())
++	require.Equal(t, 1, log.count("the cache moved to "+moved), log.dump())
++	require.Equal(t, big, cacheFile.LoadSelected("big"))
++	requireFilled(t, cacheFile, "v1\n")
++	require.True(t, generation == cacheFile.FakeIPGeneration(), "the move carries what was saved")
++	t.Logf("the commit failed with: %v", reason)
++}
++
++// A directory at the runtime path that is not of this user only is not used: the cache does
++// not open a file in it, and does not move there.
++func TestRuntimeDirectoryOfAnother(t *testing.T) {
++	for _, name := range []string{"open to others", "of another user"} {
++		t.Run(name, func(t *testing.T) {
++			if name == "of another user" && os.Geteuid() != 0 {
++				t.Skip("chown needs root")
++			}
++			path := filepath.Join(t.TempDir(), "cache.db")
++			storage := newTestStorage(t.TempDir())
++			runtime := runtimePath(storage.ctx(), path)
++			require.NoError(t, os.Mkdir(filepath.Dir(runtime), 0o700))
++			planted, _ := openCache(t, runtime, newTestStorage(t.TempDir()))
++			require.NoError(t, planted.StoreSelected("proxy", "planted"))
++			require.NoError(t, planted.Close())
++			if name == "open to others" {
++				require.NoError(t, os.Chmod(filepath.Dir(runtime), 0o777))
++			} else {
++				require.NoError(t, os.Chown(filepath.Dir(runtime), 12345, 12345))
++			}
++			cacheFile, _ := openCache(t, path, storage)
++			moved, reason := cacheFile.Moved()
++			require.Empty(t, moved)
++			require.NoError(t, reason)
++			require.Empty(t, cacheFile.LoadSelected("proxy"))
++			require.NoError(t, cacheFile.Close())
++
++			storage.refuse(filepath.Dir(path))
++			cacheFile, _ = openCache(t, path, storage)
++			defer cacheFile.Close()
++			require.ErrorContains(t, cacheFile.StartError(), "not a directory of this user only")
++		})
++	}
++}
++
++// A start whose configured file's filesystem is full does not move when the temporary
++// directory is on it: the start does not fail, StartError tells why, and nothing is made in
++// the temporary directory.
++func TestNoMoveAtTheStartIntoTheSameFilesystem(t *testing.T) {
++	directory := t.TempDir()
++	temp := t.TempDir()
++	if !sameFilesystem(directory, temp) {
++		t.Skip("the temporary directories of the test are on two filesystems")
++	}
++	path := filepath.Join(directory, "cache.db")
++	storage := newTestStorage(temp)
++	storage.errno = syscall.ENOSPC
++	storage.refuse(directory)
++	cacheFile, log := openCache(t, path, storage)
++	defer cacheFile.Close()
++	err := cacheFile.StartError()
++	require.ErrorIs(t, err, syscall.ENOSPC)
++	runtime := runtimePath(cacheFile.ctx, path)
++	require.ErrorContains(t, err, "not moved to "+runtime)
++	require.Nil(t, cacheFile.database())
++	moved, reason := cacheFile.Moved()
++	require.Empty(t, moved)
++	require.NoError(t, reason)
++	_, statErr := os.Lstat(filepath.Dir(runtime))
++	require.ErrorIs(t, statErr, os.ErrNotExist, "nothing is made in the temporary directory")
++	require.Equal(t, 1, log.count("running without it"), log.dump())
++	require.Zero(t, log.count("the cache moved"), log.dump())
++}
+diff --git a/experimental/cachefile/runtime_file_other.go b/experimental/cachefile/runtime_file_other.go
+new file mode 100644
+index 000000000..90469cc02
+--- /dev/null
++++ b/experimental/cachefile/runtime_file_other.go
+@@ -0,0 +1,16 @@
++//go:build !unix
++
++package cachefile
++
++import E "github.com/sagernet/sing/common/exceptions"
++
++// privateDirectory: the cache does not move where the owner of a directory is not checked
++// this way (runtime_file_unix.go).
++func privateDirectory(path string) error {
++	return E.New("the cache file does not move on this system")
++}
++
++// sameFilesystem: not told on this system, where the cache does not move.
++func sameFilesystem(string, string) bool {
++	return false
++}
+diff --git a/experimental/cachefile/runtime_file_test.go b/experimental/cachefile/runtime_file_test.go
+new file mode 100644
+index 000000000..5a8cf6d25
+--- /dev/null
++++ b/experimental/cachefile/runtime_file_test.go
+@@ -0,0 +1,553 @@
++package cachefile
++
++import (
++	"context"
++	"crypto/sha256"
++	"fmt"
++	"net/netip"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/bbolt"
++	bboltErrors "github.com/sagernet/bbolt/errors"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/logger"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/filemanager"
++
++	"github.com/stretchr/testify/require"
++)
++
++// testLog keeps the warnings and errors a cache file logs.
++type testLog struct {
++	access sync.Mutex
++	lines  []string
++}
++
++func (l *testLog) add(level string, args ...any) {
++	l.access.Lock()
++	defer l.access.Unlock()
++	l.lines = append(l.lines, level+" "+fmt.Sprint(args...))
++}
++
++func (l *testLog) Trace(args ...any) {}
++func (l *testLog) Debug(args ...any) {}
++func (l *testLog) Info(args ...any)  {}
++func (l *testLog) Warn(args ...any)  { l.add("WARN", args...) }
++func (l *testLog) Error(args ...any) { l.add("ERROR", args...) }
++func (l *testLog) Fatal(args ...any) { l.add("FATAL", args...) }
++func (l *testLog) Panic(args ...any) { l.add("PANIC", args...) }
++
++func (l *testLog) count(text string) int {
++	l.access.Lock()
++	defer l.access.Unlock()
++	var count int
++	for _, line := range l.lines {
++		if strings.Contains(line, text) {
++			count++
++		}
++	}
++	return count
++}
++
++func (l *testLog) dump() string {
++	l.access.Lock()
++	defer l.access.Unlock()
++	return strings.Join(l.lines, "\n")
++}
++
++// testStorage is the file manager of a test: the cache moves into the temporary directory
++// it is given, and the paths under a prefix that is read-only refuse to be opened for
++// writing, created or made, as on a read-only filesystem; reads go on. A directory that is
++// there is made without an error, as on such a filesystem.
++type testStorage struct {
++	filemanager.Manager
++	access   sync.Mutex
++	readOnly []string
++	// errno is what the refused paths answer, EROFS when it is 0
++	errno syscall.Errno
++}
++
++func newTestStorage(temp string) *testStorage {
++	base := service.FromContext[filemanager.Manager](filemanager.WithDefault(context.Background(), "", temp, os.Getuid(), os.Getgid()))
++	return &testStorage{Manager: base}
++}
++
++// unusableTemp is a temporary directory that cannot hold the runtime path: a file.
++func unusableTemp(t *testing.T) string {
++	path := filepath.Join(t.TempDir(), "file")
++	require.NoError(t, os.WriteFile(path, nil, 0o644))
++	return path
++}
++
++// ctx is a context with the storage, as a box has its file manager.
++func (s *testStorage) ctx() context.Context {
++	return service.ContextWith[filemanager.Manager](context.Background(), s)
++}
++
++func (s *testStorage) refuse(paths ...string) {
++	s.access.Lock()
++	defer s.access.Unlock()
++	s.readOnly = append(s.readOnly, paths...)
++}
++
++func (s *testStorage) allow() {
++	s.access.Lock()
++	defer s.access.Unlock()
++	s.readOnly = nil
++}
++
++func (s *testStorage) refused(operation string, path string) error {
++	s.access.Lock()
++	defer s.access.Unlock()
++	for _, prefix := range s.readOnly {
++		if strings.HasPrefix(path, prefix) {
++			errno := s.errno
++			if errno == 0 {
++				errno = syscall.EROFS
++			}
++			return &os.PathError{Op: operation, Path: path, Err: errno}
++		}
++	}
++	return nil
++}
++
++// hookStorage calls hook at every open of the file manager, before it opens.
++type hookStorage struct {
++	*testStorage
++	hook func(name string)
++}
++
++func (s *hookStorage) OpenFile(name string, flag int, perm os.FileMode) (*os.File, error) {
++	if s.hook != nil {
++		s.hook(name)
++	}
++	return s.testStorage.OpenFile(name, flag, perm)
++}
++
++func (s *hookStorage) ctx() context.Context {
++	return service.ContextWith[filemanager.Manager](context.Background(), s)
++}
++
++func (s *testStorage) OpenFile(name string, flag int, perm os.FileMode) (*os.File, error) {
++	if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC) != 0 {
++		if err := s.refused("open", name); err != nil {
++			return nil, err
++		}
++	}
++	return s.Manager.OpenFile(name, flag, perm)
++}
++
++func (s *testStorage) MkdirAll(path string, perm os.FileMode) error {
++	if info, err := os.Stat(path); err == nil && info.IsDir() {
++		return nil
++	}
++	if err := s.refused("mkdir", path); err != nil {
++		return err
++	}
++	return s.Manager.MkdirAll(path, perm)
++}
++
++// openCache starts a cache file at path in the storage of a test, as a box starts it.
++func openCache(t *testing.T, path string, storage *testStorage) (*testCacheFile, *testLog) {
++	t.Helper()
++	log := &testLog{}
++	cacheFile := New(storage.ctx(), log, option.CacheFileOptions{Enabled: true, Path: path, StoreFakeIP: true})
++	scope := adapter.NewScope(context.Background(), logger.NOP())
++	require.NoError(t, cacheFile.Start(adapter.StartStateInitialize, scope))
++	return &testCacheFile{cacheFile, scope}, log
++}
++
++var testPosition = &adapter.FakeIPMetadata{Inet4Range: netip.MustParsePrefix("198.18.0.0/15"), Inet4Current: netip.MustParseAddr("198.18.0.9")}
++
++// fill saves what a box saves: the choice of a group, a FakeIP record, two lists.
++func fill(t *testing.T, cacheFile *testCacheFile) {
++	t.Helper()
++	require.NoError(t, cacheFile.StoreSelected("proxy", "server-1"))
++	require.NoError(t, cacheFile.FakeIPSaveChanges(map[netip.Addr]string{netip.MustParseAddr("198.18.0.2"): "a.test"}, nil, testPosition, false))
++	require.NoError(t, cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v1\n"), LastUpdated: time.Unix(100, 0)}))
++	require.NoError(t, cacheFile.SaveRuleSet("other", &adapter.SavedBinary{Content: []byte("o1\n"), LastUpdated: time.Unix(100, 0)}))
++}
++
++// fakeIPDomain reads the domain of a FakeIP record without the write of FakeIPLoadTable.
++func fakeIPDomain(t *testing.T, cacheFile *testCacheFile, address string) string {
++	t.Helper()
++	var domain string
++	require.NoError(t, cacheFile.view(func(tx *bbolt.Tx) error {
++		if bucket := tx.Bucket(bucketFakeIP); bucket != nil {
++			domain = string(bucket.Get(netip.MustParseAddr(address).AsSlice()))
++		}
++		return nil
++	}))
++	return domain
++}
++
++// requireFilled checks what fill saved, with the content list has now.
++func requireFilled(t *testing.T, cacheFile *testCacheFile, list string) {
++	t.Helper()
++	require.Equal(t, "server-1", cacheFile.LoadSelected("proxy"))
++	require.Equal(t, "a.test", fakeIPDomain(t, cacheFile, "198.18.0.2"))
++	saved := cacheFile.LoadRuleSet("list")
++	require.NotNil(t, saved)
++	require.Equal(t, list, string(saved.Content))
++	saved = cacheFile.LoadRuleSet("other")
++	require.NotNil(t, saved)
++	require.Equal(t, "o1\n", string(saved.Content))
++	require.Equal(t, time.Unix(100, 0), saved.LastUpdated)
++}
++
++// requireRuleSetFile checks the content in the file of a list beside a cache file at path.
++func requireRuleSetFile(t *testing.T, path string, tag string, content string) {
++	t.Helper()
++	saved, err := os.ReadFile(filepath.Join(path+ruleSetFileSuffix, ruleSetFileName(nil, tag)))
++	require.NoError(t, err)
++	require.Equal(t, content, string(saved))
++}
++
++// fileSum is the sha256 of a file, empty when there is none.
++func fileSum(t *testing.T, path string) string {
++	t.Helper()
++	content, err := os.ReadFile(path)
++	if os.IsNotExist(err) {
++		return ""
++	}
++	require.NoError(t, err)
++	return fmt.Sprintf("%x", sha256.Sum256(content))
++}
++
++// A cache file that cannot be opened (a read-only filesystem) moves to its runtime path
++// in the temporary directory: what can be read of it goes with it (an old file keeps its
++// lists, its FakeIP table and the choices of its groups), the start does not fail, and the
++// saves after it go there. The configured file is not written.
++func TestStartMovesWhenTheFileCannotBeOpened(t *testing.T) {
++	for _, old := range []bool{true, false} {
++		t.Run(map[bool]string{true: "an old file", false: "no file"}[old], func(t *testing.T) {
++			directory := t.TempDir()
++			path := filepath.Join(directory, "cache.db")
++			storage := newTestStorage(t.TempDir())
++			if old {
++				cacheFile, _ := openCache(t, path, storage)
++				fill(t, cacheFile)
++				require.NoError(t, cacheFile.Close())
++			}
++			before := fileSum(t, path)
++			storage.refuse(directory)
++			cacheFile, log := openCache(t, path, storage)
++			defer cacheFile.Close()
++			require.NoError(t, cacheFile.StartError())
++			moved, reason := cacheFile.Moved()
++			require.Equal(t, runtimePath(cacheFile.ctx, path), moved)
++			require.True(t, strings.HasPrefix(moved, storage.TempPath()))
++			require.ErrorIs(t, reason, syscall.EROFS)
++			require.Equal(t, 1, log.count("the cache moved to "+moved), log.dump())
++			require.Zero(t, log.count("ERROR"), log.dump())
++			info, err := os.Lstat(filepath.Dir(moved))
++			require.NoError(t, err)
++			require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
++			if old {
++				requireFilled(t, cacheFile, "v1\n")
++			} else {
++				require.Empty(t, cacheFile.LoadSelected("proxy"))
++				require.Nil(t, cacheFile.LoadRuleSet("list"))
++			}
++			require.NoError(t, cacheFile.StoreSelected("proxy", "server-2"))
++			require.NoError(t, cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)}))
++			require.Equal(t, "server-2", cacheFile.LoadSelected("proxy"))
++			require.Equal(t, "v2\n", string(cacheFile.LoadRuleSet("list").Content))
++			requireRuleSetFile(t, moved, "list", "v2\n")
++			require.Equal(t, before, fileSum(t, path), "the configured file is not written")
++		})
++	}
++}
++
++// A box that replaces one whose cache moved finds the runtime file, and keeps it even when
++// the configured file could be opened again: it is newer.
++func TestASecondBoxFindsTheRuntimeFile(t *testing.T) {
++	directory := t.TempDir()
++	path := filepath.Join(directory, "cache.db")
++	storage := newTestStorage(t.TempDir())
++	cacheFile, _ := openCache(t, path, storage)
++	fill(t, cacheFile)
++	require.NoError(t, cacheFile.Close())
++	before := fileSum(t, path)
++	storage.refuse(directory)
++	cacheFile, _ = openCache(t, path, storage)
++	require.NoError(t, cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)}))
++	require.NoError(t, cacheFile.Close())
++
++	storage.allow()
++	cacheFile, log := openCache(t, path, storage)
++	defer cacheFile.Close()
++	moved, reason := cacheFile.Moved()
++	require.Equal(t, runtimePath(cacheFile.ctx, path), moved)
++	require.ErrorIs(t, reason, errMovedBefore)
++	require.Equal(t, 1, log.count("before this box started"), log.dump())
++	requireFilled(t, cacheFile, "v2\n")
++	require.NoError(t, cacheFile.StoreSelected("proxy", "server-3"))
++	require.Equal(t, before, fileSum(t, path), "the configured file is not written")
++	requireRuleSetFile(t, path, "list", "v1\n")
++}
++
++// Storage that refuses the file of a rule-set while the database still takes writes (a
++// read-only bind mount over the directory: bbolt writes through the file it has open)
++// moves the cache during the run: the database is copied with the directory of the lists,
++// the save is made again there, and the choices of groups and the FakeIP records are
++// carried, the generation of FakeIP with them. A box that replaces this one finds it.
++func TestMoveWhenAFileIsRefused(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "cache.db")
++	storage := newTestStorage(t.TempDir())
++	cacheFile, log := openCache(t, path, storage)
++	fill(t, cacheFile)
++	generation := cacheFile.FakeIPGeneration()
++	old := cacheFile.database()
++	storage.refuse(path + ruleSetFileSuffix)
++	require.NoError(t, cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)}))
++	moved, reason := cacheFile.Moved()
++	require.Equal(t, runtimePath(cacheFile.ctx, path), moved)
++	require.ErrorIs(t, reason, syscall.EROFS)
++	require.Equal(t, 1, log.count("the cache moved to "+moved), log.dump())
++	require.Zero(t, log.count("ERROR"), log.dump())
++	// what was made in the old database is made again, in the new one only once; it moves once
++	require.True(t, cacheFile.moveAfter(old, nil))
++	require.False(t, cacheFile.moveAfter(cacheFile.database(), nil))
++	require.False(t, cacheFile.moveAfter(cacheFile.database(), syscall.ENOSPC))
++	again, _ := cacheFile.Moved()
++	require.Equal(t, moved, again)
++	require.ErrorIs(t, old.View(func(*bbolt.Tx) error { return nil }), bboltErrors.ErrDatabaseNotOpen, "the old database is closed")
++	requireFilled(t, cacheFile, "v2\n")
++	requireRuleSetFile(t, moved, "other", "o1\n")
++	require.True(t, generation == cacheFile.FakeIPGeneration(), "the move carries what was saved")
++	before := fileSum(t, path)
++	require.NoError(t, cacheFile.StoreSelected("proxy", "server-2"))
++	require.NoError(t, cacheFile.FakeIPSaveChanges(map[netip.Addr]string{netip.MustParseAddr("198.18.0.3"): "b.test"}, nil, testPosition, false))
++	require.Equal(t, before, fileSum(t, path), "the configured file is not written after the move")
++	requireRuleSetFile(t, path, "list", "v1\n")
++	require.NoError(t, cacheFile.Close())
++
++	cacheFile, _ = openCache(t, path, storage)
++	defer cacheFile.Close()
++	_, reason = cacheFile.Moved()
++	require.ErrorIs(t, reason, errMovedBefore)
++	require.Equal(t, "server-2", cacheFile.LoadSelected("proxy"))
++	require.Equal(t, "b.test", fakeIPDomain(t, cacheFile, "198.18.0.3"))
++	require.Equal(t, "v2\n", string(cacheFile.LoadRuleSet("list").Content))
++}
++
++// A cache that closes does not move any more: a write that failed while the box closed
++// would leave a database at the runtime path that no one closes, and its lock would keep
++// the next box from opening it.
++func TestNoMoveAfterTheClose(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "cache.db")
++	storage := newTestStorage(t.TempDir())
++	cacheFile, log := openCache(t, path, storage)
++	fill(t, cacheFile)
++	db := cacheFile.database()
++	require.NoError(t, cacheFile.Close())
++	require.False(t, cacheFile.moveAfter(db, &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}))
++	_, err := os.Lstat(runtimePath(cacheFile.ctx, path))
++	require.ErrorIs(t, err, os.ErrNotExist)
++	require.Zero(t, log.count("the cache"), log.dump())
++}
++
++// Writes made while the cache moves are not lost: one made in the old database after its
++// copy is made again in the new one, one that found it closed is made there.
++func TestWritesWhileTheCacheMoves(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "cache.db")
++	storage := newTestStorage(t.TempDir())
++	cacheFile, log := openCache(t, path, storage)
++	fill(t, cacheFile)
++	storage.refuse(path + ruleSetFileSuffix)
++	const writers, rounds = 8, 40
++	errs := make(chan error, writers*rounds+rounds+1)
++	var group sync.WaitGroup
++	for writer := range writers {
++		group.Add(1)
++		go func() {
++			defer group.Done()
++			for round := range rounds {
++				errs <- cacheFile.StoreSelected(fmt.Sprint("group-", writer), fmt.Sprint(round))
++			}
++		}()
++	}
++	group.Add(2)
++	go func() {
++		defer group.Done()
++		for round := range rounds {
++			address := netip.AddrFrom4([4]byte{198, 18, 1, byte(round)})
++			errs <- cacheFile.FakeIPSaveChanges(map[netip.Addr]string{address: fmt.Sprint("n", round, ".test")}, nil, testPosition, false)
++		}
++	}()
++	go func() {
++		defer group.Done()
++		time.Sleep(2 * time.Millisecond)
++		errs <- cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)})
++	}()
++	group.Wait()
++	close(errs)
++	for err := range errs {
++		require.NoError(t, err)
++	}
++	_, reason := cacheFile.Moved()
++	require.ErrorIs(t, reason, syscall.EROFS, log.dump())
++	check := func(cacheFile *testCacheFile) {
++		for writer := range writers {
++			require.Equal(t, fmt.Sprint(rounds-1), cacheFile.LoadSelected(fmt.Sprint("group-", writer)))
++		}
++		for round := range rounds {
++			require.Equal(t, fmt.Sprint("n", round, ".test"), fakeIPDomain(t, cacheFile, netip.AddrFrom4([4]byte{198, 18, 1, byte(round)}).String()))
++		}
++		requireFilled(t, cacheFile, "v2\n")
++	}
++	check(cacheFile)
++	require.NoError(t, cacheFile.Close())
++	cacheFile, _ = openCache(t, path, storage)
++	defer cacheFile.Close()
++	check(cacheFile)
++}
++
++// Without a temporary directory that can hold the runtime path the cache does as before
++// (start_error.go): a file that cannot be opened leaves the box without one, and a write
++// the storage refuses during the run fails, with one error for the move that could not be
++// made, which is not tried again.
++func TestNoMoveWithoutATemporaryDirectory(t *testing.T) {
++	t.Run("start", func(t *testing.T) {
++		cacheFile, log := openCache(t, t.TempDir(), newTestStorage(unusableTemp(t)))
++		defer cacheFile.Close()
++		require.ErrorContains(t, cacheFile.StartError(), "move to ")
++		require.Nil(t, cacheFile.database())
++		moved, reason := cacheFile.Moved()
++		require.Empty(t, moved)
++		require.NoError(t, reason)
++		require.ErrorIs(t, cacheFile.StoreSelected("proxy", "server-1"), bboltErrors.ErrDatabaseNotOpen)
++		require.Equal(t, 1, log.count("running without it"), log.dump())
++		require.Zero(t, log.count("moved"), log.dump())
++	})
++	t.Run("run", func(t *testing.T) {
++		path := filepath.Join(t.TempDir(), "cache.db")
++		storage := newTestStorage(unusableTemp(t))
++		cacheFile, log := openCache(t, path, storage)
++		defer cacheFile.Close()
++		fill(t, cacheFile)
++		storage.refuse(path + ruleSetFileSuffix)
++		for range 2 {
++			err := cacheFile.SaveRuleSet("list", &adapter.SavedBinary{Content: []byte("v2\n"), LastUpdated: time.Unix(200, 0)})
++			require.ErrorIs(t, err, syscall.EROFS)
++		}
++		require.Equal(t, 1, log.count("the cache cannot move to"), log.dump())
++		moved, reason := cacheFile.Moved()
++		require.Empty(t, moved)
++		require.NoError(t, reason)
++		requireFilled(t, cacheFile, "v1\n")
++		require.NoError(t, cacheFile.StoreSelected("proxy", "server-2"))
++	})
++}
++
++// A file another program holds (bbolt's lock) is not a fault of the storage: the cache
++// does not move, as two programs would keep two caches, and the box runs without one.
++func TestNoMoveForAFileInUse(t *testing.T) {
++	t.Parallel()
++	path := filepath.Join(t.TempDir(), "cache.db")
++	storage := newTestStorage(t.TempDir())
++	first, _ := openCache(t, path, storage)
++	defer first.Close()
++	second, log := openCache(t, path, storage)
++	defer second.Close()
++	require.ErrorIs(t, second.StartError(), bboltErrors.ErrTimeout)
++	moved, reason := second.Moved()
++	require.Empty(t, moved)
++	require.NoError(t, reason)
++	_, err := os.Lstat(runtimePath(second.ctx, path))
++	require.ErrorIs(t, err, os.ErrNotExist)
++	require.Zero(t, log.count("moved"), log.dump())
++}
++
++// What the storage refuses: the errors of a read-only, full or failing filesystem, as the
++// os package and bbolt give them, and no other.
++func TestStorageRefused(t *testing.T) {
++	for _, err := range []error{
++		&os.PathError{Op: "open", Path: "/x", Err: syscall.EROFS},
++		&os.PathError{Op: "write", Path: "/x", Err: syscall.ENOSPC},
++		syscall.EIO,
++		fmt.Errorf("file resize error: %s", syscall.EROFS),
++	} {
++		require.True(t, storageRefused(err), err.Error())
++	}
++	for _, err := range []error{nil, bboltErrors.ErrTimeout, bboltErrors.ErrDatabaseNotOpen, &os.PathError{Op: "open", Path: "/x", Err: syscall.EISDIR}, syscall.EINVAL, syscall.EDQUOT} {
++		require.False(t, storageRefused(err), fmt.Sprint(err))
++	}
++}
++
++// legacyDatabase writes a database at path with a list in the bucket of an earlier version,
++// which the start moves into its file (moveRuleSetsToFiles): a write during the start.
++func legacyDatabase(t *testing.T, path string) {
++	t.Helper()
++	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second})
++	require.NoError(t, err)
++	content, err := (&adapter.SavedBinary{Content: []byte("l1\n"), LastUpdated: time.Unix(100, 0)}).MarshalBinary()
++	require.NoError(t, err)
++	require.NoError(t, db.Update(func(tx *bbolt.Tx) error {
++		bucket, err := tx.CreateBucketIfNotExists(bucketRuleSet)
++		if err != nil {
++			return err
++		}
++		return bucket.Put([]byte("legacy"), content)
++	}))
++	require.NoError(t, db.Close())
++}
++
++// A start at the runtime path (the cache moved there before, or moves there at this start)
++// is marked as moved before it begins: a write refused during that start does not move the
++// cache again, into the runtime path of its runtime path.
++func TestNoMoveDuringAStartAtTheRuntimePath(t *testing.T) {
++	for _, before := range []bool{true, false} {
++		t.Run(map[bool]string{true: "moved before", false: "moves at this start"}[before], func(t *testing.T) {
++			directory := t.TempDir()
++			path := filepath.Join(directory, "cache.db")
++			storage := &hookStorage{testStorage: newTestStorage(t.TempDir())}
++			ctx := storage.ctx()
++			runtime := runtimePath(ctx, path)
++			if before {
++				require.NoError(t, privateDirectory(filepath.Dir(runtime)))
++				legacyDatabase(t, runtime)
++			} else {
++				legacyDatabase(t, path)
++				storage.refuse(directory)
++			}
++			log := &testLog{}
++			cacheFile := New(ctx, log, option.CacheFileOptions{Enabled: true, Path: path, StoreFakeIP: true})
++			var doneAtOpen, doneAtSave []bool
++			storage.hook = func(name string) {
++				cacheFile.dbAccess.RLock()
++				done := cacheFile.moveDone
++				cacheFile.dbAccess.RUnlock()
++				switch {
++				case name == runtime:
++					doneAtOpen = append(doneAtOpen, done)
++				case strings.HasPrefix(name, runtime+ruleSetFileSuffix+string(filepath.Separator)):
++					doneAtSave = append(doneAtSave, done)
++					cacheFile.moveAfter(cacheFile.database(), &os.PathError{Op: "write", Path: name, Err: syscall.EROFS})
++				}
++			}
++			scope := adapter.NewScope(context.Background(), logger.NOP())
++			require.NoError(t, cacheFile.Start(adapter.StartStateInitialize, scope))
++			started := &testCacheFile{cacheFile, scope}
++			defer started.Close()
++			require.Equal(t, []bool{true}, doneAtOpen, log.dump())
++			require.NotEmpty(t, doneAtSave, "the start saved the list of the earlier version")
++			nested := runtimePath(ctx, runtime)
++			_, err := os.Lstat(nested)
++			require.ErrorIs(t, err, os.ErrNotExist, "no file at the runtime path of the runtime path")
++			require.Zero(t, log.count(nested), log.dump())
++			moved, _ := started.Moved()
++			require.Equal(t, runtime, moved)
++			require.NoError(t, started.StartError())
++			require.Equal(t, "l1\n", string(started.LoadRuleSet("legacy").Content))
++		})
++	}
++}
+diff --git a/experimental/cachefile/runtime_file_unix.go b/experimental/cachefile/runtime_file_unix.go
+new file mode 100644
+index 000000000..32a29c62f
+--- /dev/null
++++ b/experimental/cachefile/runtime_file_unix.go
+@@ -0,0 +1,37 @@
++//go:build unix
++
++package cachefile
++
++import (
++	"os"
++	"syscall"
++
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// privateDirectory makes the directory of the runtime path, which only this user can open,
++// and checks that it is one: a directory, not a link, of this user, with no access for
++// others. A temporary directory that all users can write may hold one of the same name made
++// by another user, as tmux checks the directory of its sockets.
++func privateDirectory(path string) error {
++	err := os.Mkdir(path, 0o700)
++	if err != nil && !os.IsExist(err) {
++		return err
++	}
++	info, err := os.Lstat(path)
++	if err != nil {
++		return err
++	}
++	stat, isStat := info.Sys().(*syscall.Stat_t)
++	if !info.IsDir() || !isStat || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0 {
++		return E.New("not a directory of this user only: ", path)
++	}
++	return nil
++}
++
++// sameFilesystem tells whether the directories a and b are on one filesystem (one device);
++// false when either cannot be read.
++func sameFilesystem(a string, b string) bool {
++	var statA, statB syscall.Stat_t
++	return syscall.Stat(a, &statA) == nil && syscall.Stat(b, &statB) == nil && statA.Dev == statB.Dev
++}
 diff --git a/experimental/cachefile/start_error.go b/experimental/cachefile/start_error.go
 new file mode 100644
-index 000000000..baac8d28b
+index 000000000..6aad10d4e
 --- /dev/null
 +++ b/experimental/cachefile/start_error.go
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,76 @@
 +package cachefile
 +
 +import (
@@ -186,11 +1623,18 @@ index 000000000..baac8d28b
 +// argument"). On a router that means no proxy at all until someone repairs the storage,
 +// and every restart fails the same way.
 +//
-+// The failure is logged as an error and kept (StartError). The box starts, and the cache
-+// works without the file as it does after a damaged database could not be replaced
-+// (resetDB): nothing is read, and every save fails with "database not open". The cost:
-+// remote rule-sets are downloaded at every start, FakeIP addresses start over, what a
-+// group chose is forgotten. A program that embeds sing-box reads StartError to tell it.
++// The cache then moves to the temporary directory (runtime_file.go), unless the filesystem
++// of the file was full or failing and the temporary directory is on it. When it cannot open
++// a file there either, or does not move, the failure is logged as an error and kept
++// (StartError). The box starts, and the cache works without a file as it does after a
++// damaged database could not be replaced (resetDB): nothing is read, and every save fails
++// with "database not open". The cost: remote rule-sets are downloaded at every start,
++// FakeIP addresses start over, what a group chose is forgotten, also by a selector that
++// replaces another while the box runs (UpdateOutbounds). With store_dns the DNS client
++// caches its answers only in the file, and with store_rdrc the answers its rules rejected:
++// without a file it caches none of them, and warns at each one it saves. A box that
++// replaces this one has nothing cached either. A program that embeds sing-box reads
++// StartError to tell it.
 +//
 +// A start also wrote to the file every time: the transaction that deletes unknown
 +// buckets was made whether or not there was one, and a write transaction of bbolt
@@ -203,8 +1647,10 @@ index 000000000..baac8d28b
 +	c.logger.Error(E.Cause(err, "open cache file ", c.path, ": running without it, nothing is kept over a restart"))
 +}
 +
-+// StartError is why the cache file could not be opened at the start, nil when it was. The
-+// cache then keeps nothing.
++// StartError is why the cache file could not be opened at the start where it is kept: at its
++// runtime path when it moved there before, else at its path and then at its runtime path
++// (not tried for a lock, or for a full or failing filesystem the temporary directory is on);
++// nil when it was opened (Moved tells where). The cache then keeps nothing.
 +func (c *CacheFile) StartError() error {
 +	c.dbAccess.RLock()
 +	defer c.dbAccess.RUnlock()
@@ -236,7 +1682,7 @@ index 000000000..baac8d28b
 +}
 diff --git a/experimental/cachefile/start_error_test.go b/experimental/cachefile/start_error_test.go
 new file mode 100644
-index 000000000..c0239762c
+index 000000000..0fc9fff6b
 --- /dev/null
 +++ b/experimental/cachefile/start_error_test.go
 @@ -0,0 +1,77 @@
@@ -257,11 +1703,11 @@ index 000000000..c0239762c
 +	"github.com/stretchr/testify/require"
 +)
 +
-+// A cache file that cannot be opened (here: its path is a directory) does not fail the
-+// start. The cache runs without the file: it reads nothing, its saves fail, and it tells
-+// why.
++// A cache file that cannot be opened (here: its path is a directory), where the temporary
++// directory cannot hold one either (runtime_file.go), does not fail the start. The cache
++// runs without the file: it reads nothing, its saves fail, and it tells why.
 +func TestStartWithoutTheFile(t *testing.T) {
-+	cacheFile := openTestCacheFile(t, t.TempDir())
++	cacheFile, _ := openCache(t, t.TempDir(), newTestStorage(unusableTemp(t)))
 +	defer cacheFile.Close()
 +	require.Error(t, cacheFile.StartError())
 +	require.Nil(t, cacheFile.database())
@@ -317,18 +1763,21 @@ index 000000000..c0239762c
 +		return nil
 +	}))
 +}
-diff --git a/route/rule/rule_set_no_cache_file_test.go b/route/rule/rule_set_no_cache_file_test.go
+diff --git a/route/rule/rule_set_moved_cache_file_test.go b/route/rule/rule_set_moved_cache_file_test.go
 new file mode 100644
-index 000000000..ff4f80d34
+index 000000000..64482b578
 --- /dev/null
-+++ b/route/rule/rule_set_no_cache_file_test.go
-@@ -0,0 +1,72 @@
++++ b/route/rule/rule_set_moved_cache_file_test.go
+@@ -0,0 +1,100 @@
 +package rule_test
 +
 +import (
 +	"context"
 +	"net/http"
 +	"net/http/httptest"
++	"os"
++	"strings"
++	"sync/atomic"
 +	"testing"
 +	"time"
 +
@@ -339,13 +1788,120 @@ index 000000000..ff4f80d34
 +	"github.com/sagernet/sing-box/log"
 +	"github.com/sagernet/sing-box/option"
 +	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/filemanager"
 +
 +	"github.com/stretchr/testify/require"
 +)
 +
-+// A cache file that cannot be opened (podkop-engine, experimental/cachefile/start_error.go):
-+// the box starts, a remote rule-set is downloaded and used, FakeIP has its store, and the
-+// log and the cache file itself tell that nothing is kept. Before, the start failed with
++// A cache file that cannot be opened moves to the temporary directory (podkop-engine,
++// experimental/cachefile/runtime_file.go): the box starts with a cache, the remote
++// rule-set it downloads is saved there and FakeIP keeps its table there. A box that
++// replaces it finds the file and starts with the list from it, with the list's server
++// gone.
++func TestBoxMovesItsCacheFile(t *testing.T) {
++	var requests atomic.Int32
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		requests.Add(1)
++		w.Header().Set("Content-Type", "application/json")
++		w.Write([]byte(mixedList))
++	}))
++	// the path of the cache file is a directory: it cannot be opened as a file
++	directory := t.TempDir()
++	temp := t.TempDir()
++	t.Chdir(t.TempDir())
++	configuration := `{
++  "log": {"level": "debug"},
++  "dns": {
++    "servers": [
++      {"type": "udp", "tag": "dns-x", "server": "127.0.0.1", "server_port": 1},
++      {"type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15"}
++    ],
++    "rules": [{"action": "reject", "query_type": "HTTPS"}, {"rule_set": ["list"], "action": "route", "server": "fakeip"}]
++  },
++  "route": {
++    "rule_set": [{"type": "remote", "tag": "list", "format": "source", "url": "` + server.URL + `", "update_interval": "1h"}],
++    "rules": [{"rule_set": ["list"], "outbound": "direct"}],
++    "final": "direct"
++  },
++  "outbounds": [{"type": "direct", "tag": "direct"}],
++  "experimental": {"cache_file": {"enabled": true, "path": "` + directory + `", "store_fakeip": true}}
++}`
++	start := func() (*box.Box, *memLog, adapter.CacheFile) {
++		logs := &memLog{}
++		ctx := include.Context(service.ContextWith[deprecated.Manager](filemanager.WithDefault(context.Background(), "", temp, os.Getuid(), os.Getgid()), deprecated.NewStderrManager(log.StdLogger())))
++		var options option.Options
++		require.NoError(t, options.UnmarshalJSONContext(ctx, []byte(configuration)))
++		instance, err := box.New(box.Options{Context: ctx, Options: options, PlatformLogWriter: logs})
++		require.NoError(t, err)
++		require.NoError(t, instance.Start(), logs.dump())
++		cacheFile := service.FromContext[adapter.CacheFile](ctx)
++		require.NotNil(t, cacheFile)
++		require.False(t, adapter.CacheFileUnopened(cacheFile), logs.dump())
++		return instance, logs, cacheFile
++	}
++
++	instance, logs, cacheFile := start()
++	moved, reason := cacheFile.(adapter.CacheFileMoved).Moved()
++	require.True(t, strings.HasPrefix(moved, temp), moved)
++	require.Error(t, reason)
++	require.Equal(t, 1, logs.count("the cache moved to "+moved), logs.dump())
++	require.Zero(t, logs.count("running without it"), logs.dump())
++	require.Zero(t, logs.count("the cache file is not open"), logs.dump())
++	ruleSet, loaded := instance.Router().RuleSet("list")
++	require.True(t, loaded)
++	require.Eventually(t, func() bool {
++		saved := cacheFile.LoadRuleSet("list")
++		return ruleSet.Metadata().ContainsNonIPCIDRRule && saved != nil && string(saved.Content) == mixedList
++	}, 5*time.Second, 50*time.Millisecond, logs.dump())
++	require.NoError(t, instance.Close())
++	server.Close()
++	asked := requests.Load()
++
++	instance, logs, cacheFile = start()
++	defer instance.Close()
++	again, reason := cacheFile.(adapter.CacheFileMoved).Moved()
++	require.Equal(t, moved, again)
++	require.Error(t, reason)
++	require.Equal(t, 1, logs.count("before this box started"), logs.dump())
++	ruleSet, loaded = instance.Router().RuleSet("list")
++	require.True(t, loaded)
++	require.True(t, ruleSet.Metadata().ContainsNonIPCIDRRule, "the list is read from the moved cache: %s", logs.dump())
++	require.Zero(t, logs.count("starting empty"), logs.dump())
++	require.Equal(t, asked, requests.Load())
++}
+diff --git a/route/rule/rule_set_no_cache_file_test.go b/route/rule/rule_set_no_cache_file_test.go
+new file mode 100644
+index 000000000..2d112f22e
+--- /dev/null
++++ b/route/rule/rule_set_no_cache_file_test.go
+@@ -0,0 +1,79 @@
++package rule_test
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	box "github.com/sagernet/sing-box"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/experimental/deprecated"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/filemanager"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A cache file that cannot be opened, where the temporary directory cannot hold one either
++// (podkop-engine, experimental/cachefile/start_error.go and runtime_file.go): the box
++// starts, a remote rule-set is downloaded and used, FakeIP has its store, and the log and
++// the cache file itself tell that nothing is kept. Before, the start failed with
 +// "initialize cache-file: ...", on a read-only filesystem and on jffs2 alike.
 +func TestBoxStartsWithoutACacheFile(t *testing.T) {
 +	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -359,7 +1915,10 @@ index 000000000..ff4f80d34
 +	t.Chdir(t.TempDir())
 +	// the context the box is made with holds its services: the cache file is read from it,
 +	// as a program that embeds sing-box reads it
-+	ctx := include.Context(service.ContextWith[deprecated.Manager](context.Background(), deprecated.NewStderrManager(log.StdLogger())))
++	// the temporary directory is a file
++	temp := filepath.Join(t.TempDir(), "file")
++	require.NoError(t, os.WriteFile(temp, nil, 0o644))
++	ctx := include.Context(service.ContextWith[deprecated.Manager](filemanager.WithDefault(context.Background(), "", temp, os.Getuid(), os.Getgid()), deprecated.NewStderrManager(log.StdLogger())))
 +	var options option.Options
 +	require.NoError(t, options.UnmarshalJSONContext(ctx, []byte(`{
 +  "log": {"level": "debug"},

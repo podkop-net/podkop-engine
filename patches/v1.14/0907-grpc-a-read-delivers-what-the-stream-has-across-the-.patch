@@ -1,7 +1,7 @@
-From ed36299bade495e32714907d6351463f2e009989 Mon Sep 17 00:00:00 2001
+From 2809227bdf22fe68fada46bc404c10f038035596 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 09:40:15 +0300
-Subject: [PATCH 79/81] grpc: a read delivers what the stream has, across the
+Subject: [PATCH 79/82] grpc: a read delivers what the stream has, across the
  messages
 
 The client of the gRPC transport read a stream through a buffer of 4 KiB and

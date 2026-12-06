@@ -1,7 +1,7 @@
-From 13ea88a34c05b0cfab3b006ed0fb92fc50bae787 Mon Sep 17 00:00:00 2001
+From 87c68ee5fe6ba365d1e0036a8bc2496b0b9626cb Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:05 +0300
-Subject: [PATCH 65/81] go.mod: quic-go of the podkop-engine fork, Chrome's
+Subject: [PATCH 65/82] go.mod: quic-go of the podkop-engine fork, Chrome's
  QUIC suites in the order of the CPU
 
 The ClientHello of the Chrome QUIC parrot (hysteria2, xhttp over HTTP/3) offered AES-GCM first on
@@ -19,7 +19,7 @@ Pdk-Layer: 05
  2 files changed, 6 insertions(+)
 
 diff --git a/go.mod b/go.mod
-index b0de9f884..e0f6aaef3 100644
+index b0de9f884..2f41f773f 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -200,3 +200,7 @@ require (
@@ -29,17 +29,17 @@ index b0de9f884..e0f6aaef3 100644
 +
 +// Chrome's QUIC ClientHello in the order of the CPU: ChaCha20 first without AES hardware, as Chrome
 +// does
-+replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.2
++replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
 diff --git a/go.sum b/go.sum
-index b8cc94704..28a2a1bf7 100644
+index b8cc94704..ca87099b0 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -232,6 +232,8 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
  github.com/pkg/sftp v1.13.10 h1:+5FbKNTe5Z9aspU88DPIKJ9z2KZoaGCu6Sr6kKR/5mU=
  github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1HbeGA=
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-+github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.2 h1:zrnnqC4lrWvF9y1M3igtQuZAuDvEuRt5Rq+W7ZSM/Rs=
-+github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.2/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
  github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
  github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=

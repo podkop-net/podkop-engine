@@ -1,7 +1,7 @@
-From 22694185a2d721dd100ce0ab73672842aa80d6b8 Mon Sep 17 00:00:00 2001
+From 430acf024c6dffe814548157ff9fd3ed7935b0f3 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Tue, 24 Nov 2026 23:26:55 +0300
-Subject: [PATCH 71/81] listener: the connections an inbound still holds end
+Subject: [PATCH 71/82] listener: the connections an inbound still holds end
  with it
 
 A TCP connection a listener accepted is ended by what the router dialed for it, or by its peer. One

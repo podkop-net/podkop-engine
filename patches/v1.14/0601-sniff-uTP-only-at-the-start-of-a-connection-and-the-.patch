@@ -1,7 +1,7 @@
-From bbce3c1ff90f9de7a7c691ead5e75ada9ade93b1 Mon Sep 17 00:00:00 2001
+From 26085559d265d885458b8039e9e5fea4c1c72d47 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 09:08:53 +0300
-Subject: [PATCH 66/81] sniff: uTP only at the start of a connection, and the
+Subject: [PATCH 66/82] sniff: uTP only at the start of a connection, and the
  DHT of BitTorrent
 
 uTP is taken only from a SYN of version 1 with a timestamp difference of 0 and extensions that end

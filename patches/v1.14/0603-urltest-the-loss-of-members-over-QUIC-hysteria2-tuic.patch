@@ -1,7 +1,7 @@
-From a975d1303afcf7dff0bd32b977e822ac20b3194c Mon Sep 17 00:00:00 2001
+From a49dbc64f2544a001f37036df2e37abdb165d770 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 12:55:34 +0300
-Subject: [PATCH 68/81] urltest: the loss of members over QUIC (hysteria2,
+Subject: [PATCH 68/82] urltest: the loss of members over QUIC (hysteria2,
  tuic)
 
 The loss mode counted a member's loss by the retransmissions of a TCP connection of its own to
