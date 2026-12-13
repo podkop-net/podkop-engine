@@ -34,7 +34,14 @@ r19). `podkop-engine-full` adds vmess, snell, tor, ssh, shadowtls, anytls, hyste
 `podkop-engine-full` fails `sing-box check` in `podkop-engine` with "… not included in this build
 (podkop_slim), install podkop-engine-full". Neither package has other inbounds (tun, socks, http,
 …), the DNS servers `quic` and `h3`, or the services api and ssm-api: those fail with "… not
-included in this build (podkop_slim)". Choosing and switching packages: [INSTALL.md](INSTALL.md).
+included in this build (podkop_slim)". Since r32 `podkop-engine` also refuses, with "… not included
+in this build (podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full", what
+podkop never configures and `podkop-engine-full` keeps: the neighbor resolver (`route.find_neighbor`,
+`source_mac_address` and `source_hostname` in a rule or a DNS rule, `neighbor_domain` of a `local`
+DNS server), DNS records written as text (a record as base64 of its wire format still works),
+`kernel_tx` and `kernel_rx`, and the `port_mapping` of a Hysteria2 realm. Neither package talks to
+D-Bus any more (systemd-resolved, NetworkManager, iwd and ConnMan; the Wi-Fi state comes from
+wpa_supplicant), and both speak English only. Choosing and switching packages: [INSTALL.md](INSTALL.md).
 
 ### Options of /etc/config/sing-box
 
@@ -109,6 +116,13 @@ running beside them was never cut; with paused downloads and bursts of them the 
 connections opened at once right after a start still got it killed: the guard closed a few times and
 then, while the system thrashed, no more, for a reason not found. Linux only; no option. In a
 container the guard does not see the container's memory limit.
+
+Since r32 the guard rests while the connections are quiet: once none has carried a byte, and none
+has come, for 10 s, it reads the memory every 10 s instead of every second, and the first byte or
+connection wakes it at once. On an emulated mipsel router at rest podkop, which runs this engine,
+used 0.37 % of a core and made 846 system calls a minute, against 0.83 % and 5379 with the guard of
+r31; paused downloads started after a rest were still seen 1–2 s after their start. Memory that
+something else takes while every connection is quiet is seen up to 10 s later.
 
 ### Failsafe and liveness probe
 

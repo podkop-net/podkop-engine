@@ -1,13 +1,13 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.7` plus the 81 patches of `patches/v1.14`: the branch
-`podkop-engine-1.14` of podkop-net/sing-box at `657af5736d98414305d157fae88527e4b8c4b1ac`
-(`SB_1_14_FORK_COMMIT` in `versions.env`, release r31), the commit podkop-experimental pins in its
+nothing else. The 1.14 line is `v1.14.9` plus the 83 patches of `patches/v1.14`: the branch
+`podkop-engine-1.14` of podkop-net/sing-box at `2cd24788c2cf1ccf97a9630f7ba221d072ab9b4a`
+(`SB_1_14_FORK_COMMIT` in `versions.env`, release r32), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
-`git checkout -b pe-1.14 v1.14.7 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
+`git checkout -b pe-1.14 v1.14.9 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
 package applies the same files with quilt. Each entry below says what a patch changes; the patch
 has the code, its header the reasons and the measurements. "since rN" is the podkop-engine release
 in which the feature first shipped, on any line (r22 and r23 were never released; their changes
@@ -25,7 +25,7 @@ layer × 100 + place in the layer.
 | 02 | 0201–0215 | hooks: the few lines of upstream files that a module of layer 03 needs, one patch per module |
 | 03 | 0301–0317 | own modules: new files only |
 | 04 | 0401–0424 | behaviour changes in upstream files, with new files beside them |
-| 05 | 0501–0505 | added in r26: CPU and size (log lines, goroutine stacks, QUIC suites, CLI tools); upstream lines and new files in one patch |
+| 05 | 0501–0506 | added in r26: CPU and size (log lines, goroutine stacks, QUIC suites, CLI tools; 0506 since r32: what podkop never configures left out of the slim build); upstream lines and new files in one patch |
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.7 — 82 patches
+## 1.14.9 — 83 patches
 
 ### Layer 00: build
 
@@ -69,9 +69,10 @@ and is named under **embedding:** in the changelog entry of the release.
 
 #### 0002 go.mod: sing-vmess of the podkop-engine fork
 `gomod-vmess` · since r9 · [patch](../patches/v1.14/0002-go.mod-sing-vmess-of-the-podkop-engine-fork.patch)
-- `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.2`: under
+- `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4`: under
   Vision in direct mode the copy loop reads the connection itself (splice, no buffer while idle;
-  since r9), plus upstream's a0c5854, the close after a direct write.
+  since r9). Each tag puts that commit on the version of sing-vmess the sing-box of its release
+  takes: `pdk.4` (since r31) on upstream f97239c, which sing-box 1.14.7 to 1.14.9 take.
 
 ### Layer 01: upstream fixes
 
@@ -221,7 +222,7 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 
 #### 0313 route: a chain with a URL test is dialed through the URL test
 `route-chain` · since r18 · hooks: 0212 · [patch](../patches/v1.14/0313-route-a-chain-with-a-URL-test-is-dialed-through-the-.patch)
-- sing-box (still 1.14.7) dials the member a group selected, past the group; here a chain is dialed
+- sing-box (still 1.14.9) dials the member a group selected, past the group; here a chain is dialed
   through its first URL test group, which judges the dials of its members itself.
   This patch is the test; the change is in 0212.
 - r31: `route/choice.go`, `resolveConnection`: the chain of a routed connection asks a group that
@@ -335,6 +336,12 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   (`parseTurn`): a remote list and a file, at the start and at an update. The turn went by what a
   set held, so sets that held nothing (a start without a cache) and the lists the start reads were
   parsed five at a time.
+- r32: sing-box 1.14.8 watches the files of local rule-sets with one watcher of the updater
+  instead of one in each set, and reloads a set through its `updateOnce`; this patch's updater
+  carries that watcher beside its own fields. A set closed while a reload runs still keeps no
+  rules, and the file is parsed in its turn (`parseTurn`). An updater that holds local rule-sets
+  alone runs no loop: `UpdateNow` returns an empty summary at once instead of waiting for a loop
+  that never answers.
 
 #### 0403 dns: the TCP, TLS and HTTPS transports under loss
 `dns-transport` · since r5 · [patch](../patches/v1.14/0403-dns-the-TCP-TLS-and-HTTPS-transports-under-loss.patch)
@@ -396,6 +403,11 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - A panicking sniffer fails its connection, not the process; its stack is logged once a minute.
 - A datagram that is no DNS query goes on to the other sniffers (DTLS, NTP); a WireGuard handshake
   initiation is not uTP; sniffed buffers go back when matching the rules fails.
+- r32: sing-box 1.14.9 bounds a UDP sniff itself, at 16 packets under one deadline for the whole
+  sniff, and reassembles the CRYPTO frames of a QUIC Initial by their offsets. This patch keeps
+  its own error when the bound is reached (`no sniff result in 16 packets`), which a later sniff
+  does not resume from as it does from `ErrNeedMoreData`, and its bound of 65535 bytes on the
+  reassembled data.
 
 #### 0408 route: no direct dial back to the inbound a connection came in on
 `route-loop` · since r8 · [patch](../patches/v1.14/0408-route-no-direct-dial-back-to-the-inbound-a-connectio.patch)
@@ -410,6 +422,9 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - The end of the dial context ends the upgrade of `ws` and `httpupgrade` (since r21).
 - `Close` of a client transport is a reset (stated and tested). Also has the hysteria2 and tuic
   lines of 0311.
+- r32: sing-box 1.14.9 closes the request-body pipe of a failed HTTP/2 or gRPC lite dial itself,
+  for a status other than 200 too; this patch's line for it is gone, its cancel of the request
+  stays.
 
 #### 0410 urltest: the group of this fork, in a package of its own
 `urltest` · since r8 · [patch](../patches/v1.14/0410-urltest-the-group-of-this-fork-in-a-package-of-its-o.patch)
@@ -508,6 +523,10 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   doubling up to a minute.
 - `external_ui` is unpacked into `.external-ui-update` and replaces the served files only when
   complete; a failed unpack leaves the old UI.
+- r32: sing-box 1.14.9 refuses an archive entry outside the directory of the UI, and an archive of
+  files at its root no longer panics; the unpack into the staging directory keeps its own check of
+  the paths. An archive of a single file at its root, refused before, is now unpacked as it is, as
+  upstream does.
 - The close time goes into the kept copy, not the record `/connections` reads (a data race); a
   tracker drops the sniffer state and DNS answers. Also has lines of 0421 in `tracker.go`.
 
@@ -561,6 +580,10 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - `fragment` and `record_fragment` act on the REALITY ClientHello too (upstream ignored them there).
 - The wait for a fragment's acknowledgment ends when the connection closes; a server name with an
   empty label (`.example.org`) is cut where the label stands.
+- r32: sing-box 1.14.8 fragments the ClientHello sent again after a HelloRetryRequest
+  (`writeClientHello`); the two cases of a name with an empty label are carried into that writer:
+  the cut of an empty label is made where it stands, and an empty piece (a name that ends the
+  ClientHello, or two dots) is written neither as an empty record nor as an empty packet.
 
 #### 0418 domainset: the names of rule-sets in a compact trie
 `domainset` · since r15 · [patch](../patches/v1.14/0418-domainset-the-names-of-rule-sets-in-a-compact-trie.patch)
@@ -660,6 +683,50 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   xhttp over HTTP/3) puts ChaCha20 first without AES hardware, as Chrome. Before, hysteria2 on an
   MT7621 moved a third less and cost 40 % more CPU a GB than on 1.13.
 
+#### 0506 podkop_slim: code podkop never configures left out of the build
+`slim-size` · since r32 · [patch](../patches/v1.14/0506-podkop_slim-code-podkop-never-configures-left-out-of.patch)
+- Group A, left out of both packages (`podkop_slim`; nothing configures it, nothing is refused):
+  - **D-Bus:** the `local` DNS server takes the stub of its systemd-resolved client, as on other
+    systems, and the Wi-Fi state is asked of wpa_supplicant alone (over its control socket); the
+    monitors of NetworkManager, iwd and ConnMan go, with `github.com/godbus/dbus/v5`. The
+    `wifi_ssid` and `wifi_bssid` rules of a router in client mode keep working.
+  - **Power reports:** `service/powerreport` keeps its API with nothing behind it. Only the graphical
+    clients put its manager into the context; `sing-box run` linked the recorder and never ran it.
+  - **Locales:** English only; the matcher of `golang.org/x/text/language`, built at every start,
+    and the translations go. `sing-box run` never sets a locale.
+  - **zap:** `common/tls/acme_logger.go` is built only with `with_acme`, as its two users are; it
+    linked `go.uber.org/zap` into every build without ACME. This holds for any such build.
+- Group B, left out of `podkop-engine` only (`podkop_slim` without `podkop_full`): a hand-written
+  configuration or a pasted outbound can ask for these, so it is refused when it is loaded
+  (`sing-box check` and the start), with "… is not included in this build (podkop_slim), install
+  podkop-engine-full or rebuild with -tags podkop_full":
+  - **The neighbor resolver** of Linux (the neighbor table over `jsimonetti/rtnetlink`, the watch
+    of the DHCP lease files): refused in `Router.Initialize` when `route.find_neighbor` is set, when
+    a rule or a DNS rule (also inside a logical one) has `source_mac_address` or `source_hostname`,
+    or when a `local` DNS server has `neighbor_domain`. The stub of other systems only logs, and a
+    MAC rule would then never match without a word. `dhcp_lease_files` alone is not refused: no
+    build uses it without one of those.
+  - **DNS records as text** (the `answer`, `ns` and `extra` of a `predefined` action, and
+    `response_answer`, `response_ns`, `response_extra`), read by the zone file parser of
+    `miekg/dns`, which nothing else uses. A record written as base64 of its wire format is read as
+    before; podkop writes answers as an rcode only.
+  - **Kernel TLS** (`kernel_tx`, `kernel_rx`): refused where every TLS client and server is made,
+    so at check and not at each handshake; also on an outbound over QUIC, where the other builds
+    take the option and never use it.
+  - **The port mapping of a Hysteria2 realm** (UPnP IGD and NAT-PMP through `libp2p/go-nat`, with
+    goupnp, go-nat-pmp, go-ssdp and go-netroute): sing-quic `v0.7.2-pdk.5` leaves it out (0602),
+    and the outbound refuses `realm.port_mapping` when it is created; a realm without it works.
+    The file refers to `realm.ErrPortMappingNotIncluded`, so the tree of this patch builds only
+    with the sing-quic of 0602.
+- The `mdns` DNS server was looked at and kept: the `local` server resolves `.local` names through
+  the same package, so leaving the server type out saved nothing.
+- The arm64 binary of `podkop-engine` (`./cmd/sing-box`, `-s -w`, Go 1.26.12) lost 1,507,328 bytes
+  stripped, 522,325 of gzip -9 (mipsle: 1,769,472 and 502,779), each item measured against the tree
+  before it: D-Bus 393 KB, power reports 131 KB, locales 262 KB, zap 197 KB, the neighbor resolver
+  262 KB, text records 197 KB, kernel TLS 66 KB (stripped sizes move in steps of 64 KiB; the patch
+  has gzip and xz too). The port mapping sing-quic `pdk.5` leaves out is another 393,216 bytes
+  (144,212 of gzip). `podkop-engine-full` loses group A only.
+
 ### Layer 06: BitTorrent and the loss over QUIC (r27)
 
 #### 0601 sniff: uTP only at the start of a connection, and the DHT of BitTorrent
@@ -697,6 +764,13 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   each server let a cut stream go within a second. Server connections are unchanged. `CancelRead`
   also lets go of the data already buffered for the stream, which a relay blocked on the device's
   side held before.
+- r32: sing-quic `v0.7.2-pdk.5`: the two commits of `pdk.4` on upstream a512d1004402, the version
+  sing-box 1.14.9 takes (the wrapping of QUIC errors and of the close of a stream, a lost read error
+  of a Hysteria TCP request). Its third commit leaves the port mapping of a Hysteria2 realm (UPnP
+  IGD and NAT-PMP through `github.com/libp2p/go-nat`, with goupnp, go-nat-pmp, go-ssdp, go-netroute
+  and `encoding/xml`) out of a build with `podkop_slim` and without `podkop_full`: a stub of the
+  same API whose `NewPortMapper` fails with `ErrPortMappingNotIncluded` (see 0506). quic-go stays
+  at `pdk.3`: sing-box 1.14.9 still takes `mod.16`.
 
 #### 0603 urltest: the loss of members over QUIC (hysteria2, tuic)
 `urltest-quic-loss` · since r27 · [patch](../patches/v1.14/0603-urltest-the-loss-of-members-over-QUIC-hysteria2-tuic.patch)
@@ -888,6 +962,9 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - An OpenWrt VM, numbered packets from one socket to UDP echoes through a Shadowsocks server, 2000
   a second: the CPU of the process for a packet echoed was 198–220 µs with one far end and
   241–255 µs with eight; with the sockets kept 191–202 µs and 194–205 µs.
+- r32: sing-box 1.14.8 writes the packets for the far end a session began with in batches
+  (`tproxyPacketBatchWriter`); a batch hands each packet of another far end to `WritePacket`, so
+  those still go one by one through the sockets kept here.
 
 #### 0907 grpc: a read delivers what the stream has, across the messages
 `grpc-read` · since r31 · [patch](../patches/v1.14/0907-grpc-a-read-delivers-what-the-stream-has-across-the-.patch)
@@ -924,7 +1001,8 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   930 held connections left 5.8 MB available; at 1352 the figure swung between 0 and 2.6 MB and
   the system was thrashing; at some 1600 the kernel killed the process, and the DNS of the LAN with
   it (r30 and r31 alike, `with_low_memory` too). TCP socket memory stayed below the kernel's mark.
-- A guard of the connection manager (`route/conn_guard.go`) reads, once a second, MemAvailable,
+- A guard of the connection manager (`route/conn_guard.go`) reads, once a second while it is awake
+  (since r32 it sleeps while the connections are quiet: below), MemAvailable,
   telling a real 0 from a failed read (sing's `memory.Available` returns 0 for both, and in the
   bursts on the stand MemAvailable sat at 0 kB for 14–176 s, where a guard on sing's figure saw
   nothing), and the memory of TCP and UDP sockets against `tcp_mem` and `udp_mem`. Below the
@@ -969,6 +1047,19 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   opened 5 minutes after the start, after steps of 1000 and 2000, did not: the guard closed five
   times in its first 30 s and then, while the system thrashed, closed nothing that showed for 7
   minutes, for a reason not found (its log lines were lost).
+- r32: the guard sleeps while the connections under it are quiet (`route/conn_guard_sleep.go`).
+  Once none has carried a byte, and none has come, for 10 s while no episode is open, it reads the
+  memory every 10 s instead of every second, and the first byte or connection wakes it with a
+  reading at once. The two files of `/proc` are kept open and read again with `pread`. At rest on
+  an OpenWrt VM (mipsel, 128 MB, Go 1.26.12) the process used 0.37 % of a core and made 846 system
+  calls a minute, against 0.83 % and 5379 with a reading every second and 0.40 % and 577 without
+  the guard; with a keep-alive of a byte a minute, 0.51 % against 0.82 %. On big-endian MIPS the
+  same rest cost 0.16–0.67 % and 859 calls against 0.56–0.95 % and 6702. Eight paused downloads
+  started at once after a minute at rest on the 128 MB x86 VM took the memory below the floor 1–4 s
+  after their start, and the sleeping guard read the shortage 1–2 s after the start, as the guard
+  that never sleeps did (three rounds each, no process killed). Memory taken by something else
+  while every connection is quiet is seen up to 10 s later, as by upstream's OOM killer at rest
+  (`lab/runs/2026-12-13-guard-idle`).
 
 #### 0910 urltest: the member in use compared by the least of its recent delays
 `urltest-least` · since r31 · [patch](../patches/v1.14/0910-urltest-the-member-in-use-compared-by-the-least-of-i.patch)
@@ -1063,6 +1154,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `slim-tools` | 0503 | no networkquality, STUN, schema in podkop-engine |
 | `warm-goroutines` | 0504 | warm goroutines for the DNS paths |
 | `quic-chrome-suites` | 0505 | quic-go fork: Chrome's QUIC suite order |
+| `slim-size` | 0506 | D-Bus, power reports, locales, zap out of both packages; neighbor resolver, DNS records as text, kernel TLS, realm port mapping out of podkop-engine |
 | `sniff-bittorrent` | 0601 | uTP by SYN only, DHT sniffer |
 | `quic-stats` | 0602 | quic-go and sing-quic forks: QUIC connection statistics |
 | `urltest-quic-loss` | 0603 | loss of hysteria2 and tuic members |

@@ -205,9 +205,9 @@ inbound connection`).
 
 ### The version
 
-The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.7-pdk-r31`); podkop-exp
+The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.9-pdk-r32`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.7-pdk-657af5736d98`) and reads both up to `-pdk-`.
+(`1.14.9-pdk-2cd24788c2cf`) and reads both up to `-pdk-`.
 
 ## Clash API
 
@@ -226,7 +226,9 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 
 - **Tags** `with_quic,with_utls,with_clash_api,podkop_slim,badlinkname,tfogo_checklinkname0` and
   `-ldflags=-checklinkname=0` (podkop-exp's `podkop/Makefile`). `podkop_slim` decides what the
-  registries hold (0001; `podkop_full` beside it adds the protocols of `podkop-engine-full`);
+  registries hold (0001; `podkop_full` beside it adds the protocols of `podkop-engine-full`) and,
+  since r32, which options a configuration may name (0506: the neighbor resolver, DNS records as
+  text, kernel TLS, the port mapping of a Hysteria2 realm; podkop-exp writes none of them);
   without it they hold what upstream registers for the other tags, the set podkop-exp's CI tests
   most of its packages with.
 - **GODEBUG** `multipathtcp=0,tlssha1=1`: the package sets `runtime.godebugDefault` with `-X`,
@@ -234,6 +236,6 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 - **The `replace` lines** of the fork's `go.mod` (sing-vmess, quic-go and sing-quic of
   podkop-net/FiyeroT): a replace counts only in the main module, so the program repeats each one;
   podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
-- **Go** 1.26.8, the `lang/golang` of openwrt/packages (`versions.env`).
+- **Go** 1.26.12, the `lang/golang` of openwrt/packages (`versions.env`).
 - The versions of `sing`, `sing-tun`, `nftables` and `netlink` the program requires end up shared
   with the engine (minimal version selection takes the higher one); nothing checks them.

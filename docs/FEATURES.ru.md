@@ -34,7 +34,15 @@ shadowsocks, trojan, vless, hysteria2, tuic, selector, urltest, http (с r15) и
 `podkop-engine-full` в `podkop-engine` не проходит `sing-box check` с ошибкой «… not included in this
 build (podkop_slim), install podkop-engine-full». Ни в одном пакете нет других входов (tun, socks,
 http …), DNS-серверов `quic` и `h3`, служб api и ssm-api: с ними ошибка — «… not included in this
-build (podkop_slim)». Выбор и смена пакета: [INSTALL.ru.md](INSTALL.ru.md).
+build (podkop_slim)». С r32 `podkop-engine` отказывает также — с ошибкой «… not included in this build
+(podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full» — в том, чего podkop
+никогда не настраивает и что остаётся в `podkop-engine-full`: в определении соседей
+(`route.find_neighbor`, `source_mac_address` и `source_hostname` в правиле или DNS-правиле,
+`neighbor_domain` DNS-сервера `local`), в DNS-записях, заданных текстом (запись в base64 её формата
+передачи по-прежнему работает), в `kernel_tx` и `kernel_rx` и в `port_mapping` realm у Hysteria2. Ни
+один пакет больше не обращается к D-Bus (systemd-resolved, NetworkManager, iwd и ConnMan; состояние
+Wi-Fi берётся у wpa_supplicant), и оба говорят только по-английски. Выбор и смена пакета:
+[INSTALL.ru.md](INSTALL.ru.md).
 
 ### Параметры /etc/config/sing-box
 
@@ -111,6 +119,13 @@ DNS локальной сети. Со стражем виртуальный x86 
 приводят к тому, что ядро его убивает: страж закрыл несколько раз, а потом, пока система
 захлёбывалась от нехватки памяти, больше не закрывал; причина не найдена. Только Linux; опции нет. В
 контейнере страж не видит лимита памяти контейнера.
+
+С r32 страж отдыхает, пока соединения молчат: если 10 с ни одно не передало ни байта и не пришло
+новое, он читает память раз в 10 с вместо раза в секунду, а первый байт или первое соединение будит
+его сразу. На эмулированном роутере mipsel в простое podkop, внутри которого работает этот движок,
+тратил 0,37 % ядра и делал 846 системных вызовов в минуту против 0,83 % и 5379 со стражем r31;
+загрузки на паузе, начатые после простоя, по-прежнему замечались через 1–2 с после начала. Память,
+которую забирает кто-то другой, пока все соединения молчат, замечается с опозданием до 10 с.
 
 ### Failsafe и самопроверка
 

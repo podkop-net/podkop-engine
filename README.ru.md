@@ -68,8 +68,10 @@
 
 Чего нет ни в одном пакете по сравнению с полным sing-box: других серверных входов, TUN, WireGuard и
 Tailscale внутри sing-box (WireGuard и AmneziaWG в podkop подключаются интерфейсом OpenWrt), DNS-серверов
-DoQ, DoH3 и DHCP, ACME, служб (API, SSM API, OOM killer и других). Конфиг с типом, которого в пакете нет, не проходит
-`sing-box check` с понятной ошибкой, например
+DoQ, DoH3 и DHCP, ACME, служб (API, SSM API, OOM killer и других), D-Bus (systemd-resolved, NetworkManager),
+переводов. В `podkop-engine` к тому же нет определения соседей (правила по MAC и имени устройства), DNS-записей,
+заданных текстом, TLS в ядре и проброса портов у realm Hysteria2 — они есть в `podkop-engine-full` (с r32). Конфиг
+с типом или параметром, которого в пакете нет, не проходит `sing-box check` с понятной ошибкой, например
 `vmess outbound is not included in this build (podkop_slim), install podkop-engine-full or rebuild
 with -tags podkop_full`.
 
@@ -82,14 +84,14 @@ sing-box из OpenWrt — в [docs/INSTALL.ru.md](docs/INSTALL.ru.md).
 
 ## Версии
 
-- Теги — `v<версия sing-box>-r<ревизия>`, например `v1.14.7-r31`. Ревизия — номер выпуска
+- Теги — `v<версия sing-box>-r<ревизия>`, например `v1.14.9-r32`. Ревизия — номер выпуска
   podkop-engine, один на все линии, собранные в нём.
-- Поддерживается линия **1.14** (sing-box 1.14.7, 82 патча). У 1.12.25 был один выпуск (r1, два
+- Поддерживается линия **1.14** (sing-box 1.14.9, 83 патча). У 1.12.25 был один выпуск (r1, два
   патча). Линия 1.13 закончилась на `v1.13.21-r18`.
-- `sing-box version` печатает `1.14.7-pdk-r31` и строку `Features:` — что добавляет эта сборка.
+- `sing-box version` печатает `1.14.9-pdk-r32` и строку `Features:` — что добавляет эта сборка.
 - Форк — это тег upstream плюс [патчи](docs/PATCHES.md) и ничего больше: ветка
   `podkop-engine-1.14` в [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
-- Собирается Go 1.26.8 из openwrt/packages: `.ipk` — в SDK OpenWrt 24.10, `.apk` — в SDK 25.12,
+- Собирается Go 1.26.12 из openwrt/packages: `.ipk` — в SDK OpenWrt 24.10, `.apk` — в SDK 25.12,
   под все архитектуры, для которых sing-box есть в репозитории OpenWrt.
 
 ## Совместимость с серверами
@@ -104,7 +106,7 @@ sing-box из OpenWrt — в [docs/INSTALL.ru.md](docs/INSTALL.ru.md).
 | | |
 |---|---|
 | [docs/INSTALL.ru.md](docs/INSTALL.ru.md) | установка, переход между пакетами, обновление, удаление; служба failsafe; архитектуры NaiveProxy |
-| [CHANGELOG.ru.md](CHANGELOG.ru.md) | что изменилось в каждом выпуске, r1 … r31 |
+| [CHANGELOG.ru.md](CHANGELOG.ru.md) | что изменилось в каждом выпуске, r1 … r32 |
 | [docs/FEATURES.ru.md](docs/FEATURES.ru.md) | опции и инструменты этой сборки, с примерами |
 | [docs/PATCHES.md](docs/PATCHES.md) | каждый патч к sing-box и что он меняет (на английском) |
 | [docs/BENCHMARKS.ru.md](docs/BENCHMARKS.ru.md) | замеры против sing-box без патчей |

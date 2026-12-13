@@ -68,8 +68,11 @@ Two packages; install one of them.
 
 Not in either package, compared with a full sing-box: other server inbounds, TUN,
 WireGuard and Tailscale inside sing-box (WireGuard and AmneziaWG work in podkop as OpenWrt
-interfaces), DoQ, DoH3 and DHCP DNS servers, ACME, services (the API, SSM API, OOM killer and others). A config with a type
-the package lacks fails `sing-box check` with a clear message, for example
+interfaces), DoQ, DoH3 and DHCP DNS servers, ACME, services (the API, SSM API, OOM killer and others), D-Bus
+(systemd-resolved, NetworkManager), translations. `podkop-engine` also leaves out the neighbor resolver (MAC and
+hostname rules), DNS records written as text, kernel TLS and the port mapping of a Hysteria2 realm, which
+`podkop-engine-full` keeps (since r32). A config with a type or an option the package lacks fails `sing-box check`
+with a clear message, for example
 `vmess outbound is not included in this build (podkop_slim), install podkop-engine-full or rebuild
 with -tags podkop_full`.
 
@@ -82,14 +85,14 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Versions
 
-- Tags are `v<sing-box version>-r<revision>`, for example `v1.14.7-r31`. The revision is the
+- Tags are `v<sing-box version>-r<revision>`, for example `v1.14.9-r32`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.7, 82 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.9, 83 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
-- `sing-box version` prints `1.14.7-pdk-r31` and a `Features:` line with what this build adds.
+- `sing-box version` prints `1.14.9-pdk-r32` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch
   `podkop-engine-1.14` of [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
-- Built with Go 1.26.8 from openwrt/packages, `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
+- Built with Go 1.26.12 from openwrt/packages, `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
   SDK of 25.12, for every architecture OpenWrt builds sing-box for.
 
 ## Compatibility with servers
@@ -104,7 +107,7 @@ X25519MLKEM768 (most large sites do). Updating Xray on the server cures it.
 | | |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | install, switch packages, upgrade, remove; the failsafe service; NaiveProxy architectures |
-| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r31 |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r32 |
 | [docs/FEATURES.md](docs/FEATURES.md) | the options and tools this build adds, with examples |
 | [docs/PATCHES.md](docs/PATCHES.md) | every patch to sing-box and what it changes |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | measurements against vanilla sing-box |
