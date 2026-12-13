@@ -1,7 +1,7 @@
-From 914b0c5d3d3c9906798e67467ef4de9f8bd2eb26 Mon Sep 17 00:00:00 2001
+From d81b95e30c23b184a4c2d2343d5a324540a785d6 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 12:52:33 +0300
-Subject: [PATCH 81/82] route: the connections idle longest closed when the
+Subject: [PATCH 82/83] route: the connections idle longest closed when the
  system runs short of memory
 
 Nothing limited the connections the box relays, and each costs memory: of
@@ -77,21 +77,41 @@ still got the process killed after 8.5 minutes: the guard closed five times
 in its first 30 s and then, while the system thrashed, closed nothing that
 showed for 7 minutes, for a reason not found (its log lines were lost).
 
+Since r32 the guard sleeps while the connections under it are quiet: once none
+has carried a byte, and none has come, for 10 s while no episode is open, it
+reads the memory every 10 s instead of every second, and the first byte or
+connection wakes it with a reading at once (conn_guard_sleep.go). The two
+files of /proc are kept open and read again with pread. At rest on an OpenWrt
+VM (mipsel, 128 MB, Go 1.26.12) the process used 0.37% of a core and made 846
+system calls a minute, against 0.83% and 5379 with a reading every second and
+0.40% and 577 without the guard; with a keep-alive of a byte a minute, 0.51%
+against 0.82%. Eight paused downloads started at once after a minute at rest
+on the 128 MB x86 VM took the memory below the floor 1-4 s after their start
+and the sleeping guard read the shortage 1-2 s after the start, as the guard
+that never sleeps did (three rounds each, no process killed). Memory taken by
+something else while every connection is quiet is seen up to 10 s later, as
+by upstream's oom-killer at rest (lab/runs/2026-12-13-guard-idle;
+notes/2026-12-13-guard-idle.md).
+
 Pdk-Feature: memory-guard
 Pdk-Zone: core
 Pdk-Layer: 09
 ---
  route/conn.go                  |  25 +-
- route/conn_guard.go            | 477 ++++++++++++++++++++++++++++++
- route/conn_guard_linux.go      | 134 +++++++++
- route/conn_guard_linux_test.go |  49 ++++
+ route/conn_guard.go            | 534 +++++++++++++++++++++++++++++++++
+ route/conn_guard_linux.go      | 211 +++++++++++++
+ route/conn_guard_linux_test.go |  89 ++++++
  route/conn_guard_other.go      |   8 +
- route/conn_guard_test.go       | 510 +++++++++++++++++++++++++++++++++
- 6 files changed, 1197 insertions(+), 6 deletions(-)
+ route/conn_guard_sleep.go      |  66 ++++
+ route/conn_guard_sleep_test.go |  73 +++++
+ route/conn_guard_test.go       | 510 +++++++++++++++++++++++++++++++
+ 8 files changed, 1510 insertions(+), 6 deletions(-)
  create mode 100644 route/conn_guard.go
  create mode 100644 route/conn_guard_linux.go
  create mode 100644 route/conn_guard_linux_test.go
  create mode 100644 route/conn_guard_other.go
+ create mode 100644 route/conn_guard_sleep.go
+ create mode 100644 route/conn_guard_sleep_test.go
  create mode 100644 route/conn_guard_test.go
 
 diff --git a/route/conn.go b/route/conn.go
@@ -157,10 +177,10 @@ index 751b4f7fb..1db0bc4b0 100644
  		udpTimeout = metadata.UDPTimeout
 diff --git a/route/conn_guard.go b/route/conn_guard.go
 new file mode 100644
-index 000000000..ca62abf15
+index 000000000..b35a67d7a
 --- /dev/null
 +++ b/route/conn_guard.go
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,534 @@
 +package route
 +
 +import (
@@ -192,7 +212,8 @@ index 000000000..ca62abf15
 +// (lab/runs/2026-12-05-r31-wider, s6e). The process itself had grown by only 4 MB; what ran out
 +// was the kernel's memory.
 +//
-+// What the guard does. Once a second it reads the memory the system can still give
++// What the guard does. Once a second, while it is awake (When the guard sleeps, below), it
++// reads the memory the system can still give
 +// (guardAvailable: MemAvailable, with whether it could be read) and the memory of the TCP and
 +// UDP sockets against the kernel's own mark of pressure (net.ipv4.tcp_mem, udp_mem). When the
 +// memory falls below the floor (guardFloor: half of the kernel's reserve, which is 8 MB on
@@ -208,6 +229,24 @@ index 000000000..ca62abf15
 +// of it again and the sockets are below seven eighths of the mark. What waits is what goes
 +// first: a download that nobody reads, whose window of HTTP/2 or QUIC holds memory for as long
 +// as it stays open, or a socket that an application left open.
++//
++// When the guard sleeps. Once no connection under the guard has carried a byte, and none has
++// come under it, for guardQuiet seconds, while no episode is open, the guard sleeps: it reads
++// the memory every guardRest instead of every second, and the first byte a connection carries,
++// or the first connection that comes, wakes it at once with a reading (conn_guard_sleep.go). A
++// router at rest paid for the reading every second with most of the wakeups of the process:
++// on an OpenWrt VM (mipsel, 128 MB, idle, Go 1.26.12) the process used 0.83% of a core and made
++// 5379 system calls a minute with the guard reading every second, 0.40% and 577 without the
++// guard, and 0.37% and 846 with the guard asleep; with one connection carrying a byte a minute,
++// 0.82% against 0.51% (lab/runs/2026-12-13-guard-idle, gi1). A burst that fills the memory
++// through connections under the guard wakes it with its first bytes: eight paused downloads
++// started at once after a minute at rest on the 128 MB x86 VM took the memory below the floor
++// 1-4 s after their start, and the guard read it short 1-2 s after the start, as a guard that
++// never slept did (gi3, three rounds each, no process killed). What the guard sees late is
++// memory taken by something else (a file written to a tmpfs, another program) while every
++// connection under it is quiet: up to guardRest later than a guard that never sleeps, as
++// upstream's oom-killer at rest (service/oomkiller/timer.go, 10 s). What it can do then is
++// close idle connections, which frees less than the other program takes.
 +//
 +// When the guard closes again. After a tick that closed connections, the guard closes more
 +// only when the memory the system can still give is below half the floor (4 MB on OpenWrt from
@@ -428,8 +467,12 @@ index 000000000..ca62abf15
 +
 +// touch is what the inbound end counts as it takes bytes from the device.
 +func (c *guardedConn) touch(int64) {
++	if guardSleeping.Load() {
++		guardWakeUp()
++	}
 +	if now := guardClock.Load(); c.last.Load() != now {
 +		c.last.Store(now)
++		guardActive.Store(now)
 +	}
 +}
 +
@@ -468,6 +511,8 @@ index 000000000..ca62abf15
 +	// free, from the memory of the system (guardFloor)
 +	read  func() guardReading
 +	floor uint64
++	// release closes what read keeps open, when the guard ends; nil when it keeps nothing
++	release func()
 +	// an episode of shortage: when it began, what it closed and how many of those it reset
 +	shedding   bool
 +	since      time.Time
@@ -504,7 +549,11 @@ index 000000000..ca62abf15
 +}
 +
 +func (g *connGuard) add(inbound, outbound io.Closer, packet bool) *guardedConn {
++	if guardSleeping.Load() {
++		guardWakeUp()
++	}
 +	now := guardClock.Load()
++	guardActive.Store(now)
 +	record := &guardedConn{inbound: inbound, outbound: outbound, started: now, packet: packet}
 +	record.last.Store(now)
 +	g.access.Lock()
@@ -526,16 +575,44 @@ index 000000000..ca62abf15
 +	return len(g.conns)
 +}
 +
-+// run reads the system every tick until ctx ends; on a platform the guard cannot read it
-+// is not started (startGuard).
++// run reads the system every tick until ctx ends, and sleeps while the connections under the
++// guard are quiet (When the guard sleeps); on a platform the guard cannot read it is not
++// started (startGuard).
 +func (g *connGuard) run(ctx context.Context) {
++	if g.release != nil {
++		defer g.release()
++	}
++	done := ctx.Done()
 +	ticker := time.NewTicker(guardTick)
 +	defer ticker.Stop()
++	guardActive.Store(guardClock.Load())
 +	for {
 +		select {
-+		case <-ctx.Done():
++		case <-done:
 +			return
 +		case now := <-ticker.C:
++			guardClock.Store(now.Unix())
++			g.tick(now)
++			if g.shedding || now.Unix()-guardActive.Load() < guardQuiet {
++				continue
++			}
++			// a wake that came after an earlier sleep had ended is dropped
++			select {
++			case <-guardWake:
++			default:
++			}
++			guardSleeping.Store(true)
++			// a byte that came between the test and the store did not wake it
++			if now.Unix()-guardActive.Load() < guardQuiet {
++				guardSleeping.Store(false)
++				continue
++			}
++			ticker.Stop()
++			if !g.sleep(done) {
++				return
++			}
++			ticker.Reset(guardTick)
++			now = time.Now()
 +			guardClock.Store(now.Unix())
 +			g.tick(now)
 +		}
@@ -640,10 +717,10 @@ index 000000000..ca62abf15
 +}
 diff --git a/route/conn_guard_linux.go b/route/conn_guard_linux.go
 new file mode 100644
-index 000000000..57e34c1f4
+index 000000000..b3df19b6a
 --- /dev/null
 +++ b/route/conn_guard_linux.go
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,211 @@
 +//go:build linux && !android
 +
 +package route
@@ -651,8 +728,10 @@ index 000000000..57e34c1f4
 +import (
 +	"bytes"
 +	"context"
++	"errors"
 +	"os"
 +	"strconv"
++	"syscall"
 +)
 +
 +// guardFloor is the memory the guard keeps free: half of the kernel's own reserve
@@ -683,10 +762,25 @@ index 000000000..57e34c1f4
 +	g.floor = guardFloor(nthField("/proc/sys/vm/min_free_kbytes", 0)*1024, total)
 +	tcpPressure := nthField("/proc/sys/net/ipv4/tcp_mem", 1)
 +	udpPressure := nthField("/proc/sys/net/ipv4/udp_mem", 1)
++	// the two files are kept open and read again in place (procFile); when they cannot be, they
++	// are read whole at each reading
++	readMeminfo := func() []byte { content, _ := os.ReadFile("/proc/meminfo"); return content }
++	readSockstat := func() []byte { content, _ := os.ReadFile("/proc/net/sockstat"); return content }
++	meminfo, sockstat := openProcFile("/proc/meminfo"), openProcFile("/proc/net/sockstat")
++	if meminfo != nil && sockstat != nil {
++		readMeminfo, readSockstat = meminfo.read, sockstat.read
++		g.release = func() {
++			meminfo.close()
++			sockstat.close()
++		}
++	} else {
++		meminfo.close()
++		sockstat.close()
++	}
 +	g.read = func() guardReading {
 +		var reading guardReading
-+		reading.available, reading.availableKnown = guardAvailable("/proc/meminfo")
-+		tcp, udp := sockstatPages("/proc/net/sockstat")
++		reading.available, reading.availableKnown = availableOf(readMeminfo())
++		tcp, udp := sockstatOf(readSockstat())
 +		// the mark the sockets come nearest to
 +		if tcpPressure != 0 && (udpPressure == 0 || tcp*udpPressure >= udp*tcpPressure) {
 +			reading.socketPages, reading.socketPressure = tcp, tcpPressure
@@ -700,6 +794,47 @@ index 000000000..57e34c1f4
 +	return cancel
 +}
 +
++// procFile is a file of /proc kept open and read again in place, from its start (pread at 0:
++// a file of seq_file starts again at offset 0): one system call a reading, instead of the
++// open, the stat, the reads and the close of os.ReadFile, and without the runtime's poller.
++type procFile struct {
++	fd  int
++	buf []byte
++}
++
++// openProcFile opens the file to be read again in place; nil when it cannot be opened.
++func openProcFile(path string) *procFile {
++	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
++	if err != nil {
++		return nil
++	}
++	return &procFile{fd: fd, buf: make([]byte, 4096)}
++}
++
++// read is the whole file, nil when it cannot be read. The slice is the file's buffer: it holds
++// until the next read.
++func (f *procFile) read() []byte {
++	for {
++		n, err := syscall.Pread(f.fd, f.buf, 0)
++		if errors.Is(err, syscall.EINTR) {
++			continue
++		}
++		if err != nil || n < 0 {
++			return nil
++		}
++		if n < len(f.buf) {
++			return f.buf[:n]
++		}
++		f.buf = make([]byte, 2*len(f.buf))
++	}
++}
++
++func (f *procFile) close() {
++	if f != nil {
++		syscall.Close(f.fd)
++	}
++}
++
 +// guardAvailable is the memory the system can still give, in bytes, and whether it could be
 +// read: MemAvailable of /proc/meminfo, of the whole system, also in a container with a memory
 +// limit (see the known limits). sing's memory.Available returns 0 both when it cannot read and
@@ -710,7 +845,16 @@ index 000000000..57e34c1f4
 +// burst"). The kernel itself reports an estimate below nothing as 0 (si_mem_available in
 +// mm/show_mem.c).
 +func guardAvailable(meminfo string) (uint64, bool) {
-+	available, found := field(meminfo, "MemAvailable:")
++	content, err := os.ReadFile(meminfo)
++	if err != nil {
++		return 0, false
++	}
++	return availableOf(content)
++}
++
++// availableOf is guardAvailable of the content of the file.
++func availableOf(meminfo []byte) (uint64, bool) {
++	available, found := fieldOf(meminfo, "MemAvailable:")
 +	return available * 1024, found
 +}
 +
@@ -727,6 +871,11 @@ index 000000000..57e34c1f4
 +	if err != nil {
 +		return 0, false
 +	}
++	return fieldOf(content, name)
++}
++
++// fieldOf is the number after name in content, and whether content has it.
++func fieldOf(content []byte, name string) (uint64, bool) {
 +	for _, line := range bytes.Split(content, []byte{'\n'}) {
 +		fields := bytes.Fields(line)
 +		if len(fields) >= 2 && string(fields[0]) == name {
@@ -758,6 +907,11 @@ index 000000000..57e34c1f4
 +	if err != nil {
 +		return 0, 0
 +	}
++	return sockstatOf(content)
++}
++
++// sockstatOf is sockstatPages of the content of the file.
++func sockstatOf(content []byte) (tcp uint64, udp uint64) {
 +	for _, line := range bytes.Split(content, []byte{'\n'}) {
 +		fields := bytes.Fields(line)
 +		if len(fields) < 3 {
@@ -780,10 +934,10 @@ index 000000000..57e34c1f4
 +}
 diff --git a/route/conn_guard_linux_test.go b/route/conn_guard_linux_test.go
 new file mode 100644
-index 000000000..21739fc82
+index 000000000..44e207ce0
 --- /dev/null
 +++ b/route/conn_guard_linux_test.go
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,89 @@
 +//go:build linux && !android
 +
 +package route
@@ -833,6 +987,46 @@ index 000000000..21739fc82
 +	write("MemTotal:         107756 kB\nMemFree:            3020 kB\nMemAvailable:      14940 kB\n")
 +	expect(14940<<10, true, "MemAvailable")
 +}
++
++// A file kept open is read again from its start, whole, as it is now.
++func TestGuardProcFile(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "meminfo")
++	require.NoError(t, os.WriteFile(path, []byte("MemTotal:         107756 kB\nMemAvailable:      14940 kB\n"), 0o644))
++	file := openProcFile(path)
++	require.NotNil(t, file)
++	defer file.close()
++	available, known := availableOf(file.read())
++	require.True(t, known)
++	require.EqualValues(t, 14940*1024, available)
++	require.NoError(t, os.WriteFile(path, []byte("MemTotal:         107756 kB\nMemAvailable:       2048 kB\n"), 0o644))
++	available, _ = availableOf(file.read())
++	require.EqualValues(t, 2048*1024, available, "read again in place")
++	long := make([]byte, 0, 10000)
++	for len(long) < 9000 {
++		long = append(long, "Filler:            1 kB\n"...)
++	}
++	long = append(long, "MemAvailable:        512 kB\n"...)
++	require.NoError(t, os.WriteFile(path, long, 0o644))
++	available, _ = availableOf(file.read())
++	require.EqualValues(t, 512*1024, available, "longer than the buffer")
++	require.Nil(t, openProcFile(filepath.Join(t.TempDir(), "none")))
++
++	// the kernel's own files (seq_file) start again at offset 0
++	for _, kernel := range []string{"/proc/meminfo", "/proc/net/sockstat"} {
++		file := openProcFile(kernel)
++		require.NotNil(t, file, kernel)
++		first, second := string(file.read()), string(file.read())
++		file.close()
++		require.NotEmpty(t, first, kernel)
++		require.NotEmpty(t, second, kernel)
++	}
++	meminfo := openProcFile("/proc/meminfo")
++	defer meminfo.close()
++	for range 3 {
++		_, known := availableOf(meminfo.read())
++		require.True(t, known)
++	}
++}
 diff --git a/route/conn_guard_other.go b/route/conn_guard_other.go
 new file mode 100644
 index 000000000..347d4be65
@@ -846,6 +1040,157 @@ index 000000000..347d4be65
 +// startGuard: the guard reads the memory of Linux only.
 +func startGuard(*connGuard) func() {
 +	return nil
++}
+diff --git a/route/conn_guard_sleep.go b/route/conn_guard_sleep.go
+new file mode 100644
+index 000000000..b90246760
+--- /dev/null
++++ b/route/conn_guard_sleep.go
+@@ -0,0 +1,66 @@
++package route
++
++import (
++	"sync/atomic"
++	"time"
++)
++
++// The sleep of the guard while the connections under it are quiet (When the guard sleeps, in
++// conn_guard.go).
++
++const (
++	// guardQuiet is how long, in seconds of the guard's clock, the connections under the guard
++	// carry nothing and no new one comes before it sleeps. It is above the time the buffers of
++	// a paused download take to fill after its last byte to the device (6 MiB in 0.07-3.3 s,
++	// from the stand to MT7621 speed: lab/runs/2026-12-06-guard/data/REPORT.md), and equal to
++	// guardYoung.
++	guardQuiet = 10
++	// guardRest is how often the guard reads the memory while it sleeps: the longest wait of
++	// upstream's oom-killer (defaultMaxInterval, service/oomkiller/timer.go).
++	guardRest = 10 * time.Second
++)
++
++var (
++	// guardSleeping: the guard sleeps; the first byte or connection wakes it (guardWakeUp)
++	guardSleeping atomic.Bool
++	// guardWake is how guardWakeUp tells the sleeping guard
++	guardWake = make(chan struct{}, 1)
++	// guardActive is the second of the guard's clock at which a connection under the guard last
++	// carried a byte, or one came under it
++	guardActive atomic.Int64
++)
++
++// guardWakeUp wakes the sleeping guard. Its clock is set to the present first, so that the byte
++// or the connection that woke it counts at its own second. A connection pays for the test of
++// guardSleeping, a load, at each read; only the first after a sleep wakes the guard.
++func guardWakeUp() {
++	if guardSleeping.CompareAndSwap(true, false) {
++		guardClock.Store(time.Now().Unix())
++		select {
++		case guardWake <- struct{}{}:
++		default:
++		}
++	}
++}
++
++// sleep is the sleep of the guard: until a byte or a connection wakes it (guardWakeUp), or a
++// reading of every guardRest finds the memory short. false when done ended it.
++func (g *connGuard) sleep(done <-chan struct{}) bool {
++	rest := time.NewTimer(guardRest)
++	defer rest.Stop()
++	for {
++		select {
++		case <-done:
++			return false
++		case <-guardWake:
++			return true
++		case now := <-rest.C:
++			guardClock.Store(now.Unix())
++			g.tick(now)
++			if g.shedding && guardSleeping.CompareAndSwap(true, false) {
++				return true
++			}
++			rest.Reset(guardRest)
++		}
++	}
++}
+diff --git a/route/conn_guard_sleep_test.go b/route/conn_guard_sleep_test.go
+new file mode 100644
+index 000000000..5135ff8a9
+--- /dev/null
++++ b/route/conn_guard_sleep_test.go
+@@ -0,0 +1,73 @@
++package route
++
++import (
++	"context"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The guard sleeps once its connections have been quiet for guardQuiet seconds, and a
++// connection that comes, or a byte, wakes it with its clock set to the present.
++func TestGuardSleepsAndWakes(t *testing.T) {
++	g := newTestGuard()
++	var reads atomic.Int32
++	g.read = func() guardReading {
++		reads.Add(1)
++		return readingOf(40 << 20)
++	}
++	guardSleeping.Store(false)
++	guardClock.Store(time.Now().Unix() - guardQuiet - 1)
++	ctx, cancel := context.WithCancel(context.Background())
++	ended := make(chan struct{})
++	go func() {
++		g.run(ctx)
++		close(ended)
++	}()
++	defer func() {
++		cancel()
++		<-ended
++		guardSleeping.Store(false)
++	}()
++	require.Eventually(t, guardSleeping.Load, 3*time.Second, 10*time.Millisecond, "asleep after the first tick")
++	asleep := reads.Load()
++	time.Sleep(1500 * time.Millisecond)
++	require.Equal(t, asleep, reads.Load(), "no reading while asleep before guardRest")
++
++	guardClock.Store(1)
++	end := &closeCounter{}
++	record := g.add(end, end, false)
++	require.False(t, guardSleeping.Load(), "a new connection wakes it")
++	require.InDelta(t, time.Now().Unix(), record.started, 1, "the clock set to the present before the connection is counted")
++	require.Eventually(t, func() bool { return reads.Load() > asleep }, time.Second, 10*time.Millisecond, "a reading at once")
++
++	// it sleeps again once the connection has been quiet for guardQuiet seconds
++	guardActive.Store(time.Now().Unix() - guardQuiet - 1)
++	record.last.Store(time.Now().Unix() - guardQuiet - 1)
++	require.Eventually(t, guardSleeping.Load, 3*time.Second, 10*time.Millisecond)
++	record.touch(1)
++	require.False(t, guardSleeping.Load(), "a byte wakes it")
++	require.InDelta(t, time.Now().Unix(), record.last.Load(), 1)
++}
++
++// The guard does not sleep while the memory is short.
++func TestGuardStaysAwakeWhileShort(t *testing.T) {
++	g := newTestGuard()
++	g.read = func() guardReading { return readingOf(1 << 20) }
++	guardSleeping.Store(false)
++	guardClock.Store(time.Now().Unix() - guardQuiet - 1)
++	ctx, cancel := context.WithCancel(context.Background())
++	ended := make(chan struct{})
++	go func() {
++		g.run(ctx)
++		close(ended)
++	}()
++	time.Sleep(2500 * time.Millisecond)
++	require.False(t, guardSleeping.Load())
++	cancel()
++	<-ended
++	// read once the guard has ended: it writes shedding
++	require.True(t, g.shedding)
 +}
 diff --git a/route/conn_guard_test.go b/route/conn_guard_test.go
 new file mode 100644

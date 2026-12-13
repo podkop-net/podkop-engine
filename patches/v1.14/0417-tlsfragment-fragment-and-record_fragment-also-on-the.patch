@@ -1,7 +1,7 @@
-From 8c9ef84193c8e7fa95de88dd100187ccb8b0d713 Mon Sep 17 00:00:00 2001
+From 4cfa2a7d74f0424f9033b277eee6f6eebc6ad737 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 53/82] tlsfragment: fragment and record_fragment, also on the
+Subject: [PATCH 53/83] tlsfragment: fragment and record_fragment, also on the
  ClientHello of REALITY
 
 The fragmenting of a ClientHello does not hold the socket while it waits for an acknowledgment and
@@ -13,17 +13,24 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   371ce7d1b tlsfragment: a server name with an empty label
   b93828792 reality: fragment and record_fragment act on the ClientHello
 
+Since r32 (sing-box 1.14.8: the fragmentation after a HelloRetryRequest,
+writeClientHello) the two cases of a name with an empty label are carried in
+upstream's new writer: the cut of an empty label is made where it stands, and
+an empty last piece (a name that ends the ClientHello) is not written, neither
+as an empty record nor as an empty packet; an empty piece in the middle (two
+dots) is skipped the same way.
+
 Pdk-Feature: record-fragment
 Pdk-Zone: protocols
 Pdk-Layer: 04
 ---
  common/tls/reality_client.go               |  15 ++-
  common/tls/reality_record_fragment_test.go |  77 ++++++++++++++
- common/tlsfragment/conn.go                 |  13 ++-
+ common/tlsfragment/conn.go                 |  21 +++-
  common/tlsfragment/conn_label_test.go      | 113 +++++++++++++++++++++
  common/tlsfragment/wait_linux.go           |  43 +++++---
  common/tlsfragment/wait_linux_test.go      |  79 ++++++++++++++
- 6 files changed, 320 insertions(+), 20 deletions(-)
+ 6 files changed, 325 insertions(+), 23 deletions(-)
  create mode 100644 common/tls/reality_record_fragment_test.go
  create mode 100644 common/tlsfragment/conn_label_test.go
  create mode 100644 common/tlsfragment/wait_linux_test.go
@@ -145,36 +152,51 @@ index 000000000..73c267a15
 +	}
 +}
 diff --git a/common/tlsfragment/conn.go b/common/tlsfragment/conn.go
-index fb6e5e0b8..79dec8022 100644
+index d518499c8..fc21cc995 100644
 --- a/common/tlsfragment/conn.go
 +++ b/common/tlsfragment/conn.go
-@@ -66,7 +66,12 @@ func (c *Conn) Write(b []byte) (n int, err error) {
+@@ -101,7 +101,12 @@ func (c *Conn) writeClientHello(b []byte, prefixLen int, serverName *MyServerNam
+ 	}
+ 	var splitIndexes []int
+ 	for i, split := range splits {
+-		splitAt := rand.Intn(len(split))
++		// a name may have an empty label, the first one when it begins with a dot: the cut is
++		// then made where the label stands (podkop-engine)
++		var splitAt int
++		if len(split) > 0 {
++			splitAt = rand.Intn(len(split))
++		}
+ 		splitIndexes = append(splitIndexes, currentIndex+splitAt)
+ 		currentIndex += len(split)
+ 		if i != len(splits)-1 {
+@@ -129,9 +134,13 @@ func (c *Conn) writeClientHello(b []byte, prefixLen int, serverName *MyServerNam
+ 			} else {
+ 				fragment = record[splitIndexes[i-1]:splitIndexes[i]]
  			}
- 			var splitIndexes []int
- 			for i, split := range splits {
--				splitAt := rand.Intn(len(split))
-+				// a name may have an empty label, the first one when it begins with a
-+				// dot: the cut is then made where the label stands (podkop-engine)
-+				var splitAt int
-+				if len(split) > 0 {
-+					splitAt = rand.Intn(len(split))
-+				}
- 				splitIndexes = append(splitIndexes, currentIndex+splitAt)
- 				currentIndex += len(split)
- 				if i != len(splits)-1 {
-@@ -83,6 +88,12 @@ func (c *Conn) Write(b []byte) (n int, err error) {
- 					}
- 				} else if i == len(splitIndexes) {
- 					payload = b[splitIndexes[i-1]:]
-+					// a name that ends with a dot at the very end of the ClientHello:
-+					// nothing is left after the last cut, and an empty record is not
-+					// one a server takes (podkop-engine)
-+					if len(payload) == 0 {
-+						continue
-+					}
- 				} else {
- 					payload = b[splitIndexes[i-1]:splitIndexes[i]]
- 				}
+-			buffer.Write(record[:3])
+-			binary.Write(&buffer, binary.BigEndian, uint16(len(fragment)))
+-			buffer.Write(fragment)
++			// a name that ends with a dot at the very end of the ClientHello: nothing is left
++			// after the last cut, and an empty record is not one a server takes (podkop-engine)
++			if len(fragment) > 0 {
++				buffer.Write(record[:3])
++				binary.Write(&buffer, binary.BigEndian, uint16(len(fragment)))
++				buffer.Write(fragment)
++			}
+ 			if i == len(splitIndexes) && len(trailing) > 0 {
+ 				buffer.Write(trailing)
+ 			}
+@@ -147,6 +156,10 @@ func (c *Conn) writeClientHello(b []byte, prefixLen int, serverName *MyServerNam
+ 				payload = record[splitIndexes[i-1]:splitIndexes[i]]
+ 			}
+ 		}
++		if c.splitPacket && len(payload) == 0 {
++			// the empty last piece of a name that ends the ClientHello (podkop-engine)
++			continue
++		}
+ 		if c.splitPacket {
+ 			if c.tcpConn != nil && i != len(splitIndexes) {
+ 				err := writeAndWaitAck(c.ctx, c.tcpConn, payload, c.fallbackDelay)
 diff --git a/common/tlsfragment/conn_label_test.go b/common/tlsfragment/conn_label_test.go
 new file mode 100644
 index 000000000..64cd9c719

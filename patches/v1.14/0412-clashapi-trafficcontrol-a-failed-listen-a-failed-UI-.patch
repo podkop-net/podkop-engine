@@ -1,7 +1,7 @@
-From eb84e1ea79d2422f4e4f5f4220d82a1a9bdd8ec7 Mon Sep 17 00:00:00 2001
+From 454b8e99b42056a157a3d03a7b2f2007f39e5f44 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 48/82] clashapi, trafficcontrol: a failed listen, a failed UI,
+Subject: [PATCH 48/83] clashapi, trafficcontrol: a failed listen, a failed UI,
  records of connections
 
 A failed listen of the external controller does not fail the start, an external UI that fails to
@@ -15,19 +15,25 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   f70882d02 clashapi: an external UI that fails to unpack leaves the one served
   41f832ef9 patches: adapt to sing-box 1.14.4
 
+Since r32 (sing-box 1.14.9) upstream refuses an archive entry outside the
+directory of the external UI, and an archive of root files no longer panics;
+this patch's unpack into a staging directory keeps its own check of the paths.
+An archive of a single file at its root, refused before, is now unpacked as it
+is, as upstream does.
+
 Pdk-Feature: clashapi
 Pdk-Zone: other
 Pdk-Layer: 04
 ---
  common/trafficcontrol/manager.go              |   5 +-
- common/trafficcontrol/manager_race_test.go    |  45 ++++++++
+ common/trafficcontrol/manager_race_test.go    |  45 +++++++
  common/trafficcontrol/tracker.go              |  16 ++-
- .../trafficcontrol/tracker_metadata_test.go   |  36 +++++++
- experimental/clashapi/server.go               |  95 ++++++++++++----
- experimental/clashapi/server_listen_test.go   |  69 ++++++++++++
- experimental/clashapi/server_resources.go     |  96 ++++++++++++-----
- .../clashapi/server_resources_test.go         | 102 ++++++++++++++++++
- 8 files changed, 417 insertions(+), 47 deletions(-)
+ .../trafficcontrol/tracker_metadata_test.go   |  36 ++++++
+ experimental/clashapi/server.go               |  95 +++++++++++----
+ experimental/clashapi/server_listen_test.go   |  69 +++++++++++
+ experimental/clashapi/server_resources.go     |  96 +++++++++++----
+ .../clashapi/server_resources_test.go         | 113 ++++++++++++++++++
+ 8 files changed, 428 insertions(+), 47 deletions(-)
  create mode 100644 common/trafficcontrol/manager_race_test.go
  create mode 100644 common/trafficcontrol/tracker_metadata_test.go
  create mode 100644 experimental/clashapi/server_listen_test.go
@@ -400,7 +406,7 @@ index 000000000..a11a44f8b
 +	require.Error(t, err)
 +}
 diff --git a/experimental/clashapi/server_resources.go b/experimental/clashapi/server_resources.go
-index a5997ebea..5586632e5 100644
+index 4eee50967..8b6e4aac6 100644
 --- a/experimental/clashapi/server_resources.go
 +++ b/experimental/clashapi/server_resources.go
 @@ -76,11 +76,7 @@ func (s *Server) downloadExternalUI() error {
@@ -466,20 +472,20 @@ index a5997ebea..5586632e5 100644
  		if trimDir {
  			pathElements = pathElements[1:]
  		}
--		saveDirectory := output
--		if len(pathElements) > 1 {
--			saveDirectory = filepath.Join(saveDirectory, filepath.Join(pathElements[:len(pathElements)-1]...))
+-		relativePath := filepath.Join(pathElements...)
+-		if !filepath.IsLocal(relativePath) {
+-			return E.New("invalid external UI archive entry: ", file.Name)
 +		name := filepath.Join(pathElements...)
 +		if !filepath.IsLocal(name) || pathElements[0] == externalUIStaging {
 +			return E.New("invalid path in archive: ", file.Name)
  		}
--		err = filemanager.MkdirAll(s.ctx, saveDirectory, 0o755)
+-		savePath := filepath.Join(output, relativePath)
+-		err = filemanager.MkdirAll(s.ctx, filepath.Dir(savePath), 0o755)
 +		savePath := filepath.Join(output, name)
 +		err := filemanager.MkdirAll(ctx, filepath.Dir(savePath), 0o755)
  		if err != nil {
  			return err
  		}
--		savePath := filepath.Join(saveDirectory, pathElements[len(pathElements)-1])
 -		err = downloadZIPEntry(s.ctx, file, savePath)
 +		err = downloadZIPEntry(ctx, file, savePath)
  		if err != nil {
@@ -544,10 +550,10 @@ index a5997ebea..5586632e5 100644
  	for _, file := range files {
 diff --git a/experimental/clashapi/server_resources_test.go b/experimental/clashapi/server_resources_test.go
 new file mode 100644
-index 000000000..893589ca9
+index 000000000..6b76b9803
 --- /dev/null
 +++ b/experimental/clashapi/server_resources_test.go
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,113 @@
 +package clashapi
 +
 +import (
@@ -630,6 +636,18 @@ index 000000000..893589ca9
 +	require.Equal(t, []string{"assets/a.js", "index.html"}, listFiles(t, directory))
 +}
 +
++// An archive of a single file at its root is unpacked as it is: only an archive whose files
++// all lie in one folder loses that folder.
++func TestExtractExternalUIOneRootFile(t *testing.T) {
++	directory := servedDirectory(t)
++	archive := writeArchive(t, "index.html")
++	require.NoError(t, extractExternalUI(context.Background(), archive, directory))
++	require.Equal(t, []string{"index.html"}, listFiles(t, directory))
++	content, err := os.ReadFile(filepath.Join(directory, "index.html"))
++	require.NoError(t, err)
++	require.Equal(t, "new index.html", string(content))
++}
++
 +// An archive that does not unpack leaves the files served as they were, and nothing of it.
 +func TestExtractExternalUIKeepsServedOnFailure(t *testing.T) {
 +	broken := filepath.Join(t.TempDir(), "broken.zip")
@@ -639,7 +657,6 @@ index 000000000..893589ca9
 +		"a path out of the directory":   writeArchive(t, "index.html", "../escaped.js"),
 +		"the name of the staging":       writeArchive(t, "index.html", externalUIStaging+"/a.js"),
 +		"no files":                      writeArchive(t, "dist/"),
-+		"one file in a single folder":   writeArchive(t, "index.html"),
 +		"not an archive":                broken,
 +	} {
 +		t.Run(name, func(t *testing.T) {

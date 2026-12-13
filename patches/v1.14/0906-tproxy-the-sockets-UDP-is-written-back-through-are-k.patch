@@ -1,7 +1,7 @@
-From e3558976084d83bcef3f8abf006cb9712bcc3505 Mon Sep 17 00:00:00 2001
+From e9566437f37fa5dab6b540a20a6658aa1ab33dc4 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 09:19:55 +0300
-Subject: [PATCH 78/82] tproxy: the sockets UDP is written back through are
+Subject: [PATCH 79/83] tproxy: the sockets UDP is written back through are
  kept
 
 A UDP session of a tproxy inbound is one per socket of the device, and what
@@ -36,10 +36,10 @@ Pdk-Layer: 09
  create mode 100644 protocol/redirect/tproxy_writeback_test.go
 
 diff --git a/protocol/redirect/tproxy.go b/protocol/redirect/tproxy.go
-index 2ff44a9d7..f0d568b41 100644
+index 5e9e00fe2..201769e2f 100644
 --- a/protocol/redirect/tproxy.go
 +++ b/protocol/redirect/tproxy.go
-@@ -34,14 +34,18 @@ type TProxy struct {
+@@ -37,14 +37,18 @@ type TProxy struct {
  	logger   log.ContextLogger
  	listener *listener.Listener
  	udpNat   *tun.UDPNat
@@ -62,7 +62,7 @@ index 2ff44a9d7..f0d568b41 100644
  	}
  	var udpTimeout time.Duration
  	if options.UDPTimeout != 0 {
-@@ -128,6 +132,7 @@ func (t *TProxy) preparePacketConnection(source M.Socksaddr, destination M.Socks
+@@ -131,6 +135,7 @@ func (t *TProxy) preparePacketConnection(source M.Socksaddr, destination M.Socks
  		listener:    t.listener,
  		source:      source.AddrPort(),
  		destination: destination,
@@ -70,9 +70,9 @@ index 2ff44a9d7..f0d568b41 100644
  	}
  	return true, ctx, writer, func(it error) {
  		writer.close()
-@@ -142,17 +147,20 @@ type tproxyPacketWriter struct {
- 	access      sync.Mutex
+@@ -146,17 +151,20 @@ type tproxyPacketWriter struct {
  	conn        *net.UDPConn
+ 	batchWriter N.PacketBatchWriter
  	closed      bool
 +	writeBack   *writeBackCache
  }
@@ -94,7 +94,7 @@ index 2ff44a9d7..f0d568b41 100644
  	}
  	conn, err := w.cachedConn()
  	if err != nil {
-@@ -190,7 +198,14 @@ func (w *tproxyPacketWriter) listenPacket(destination M.Socksaddr) (*net.UDPConn
+@@ -266,7 +274,14 @@ func (w *tproxyPacketWriter) listenPacket(destination M.Socksaddr) (*net.UDPConn
  
  func (w *tproxyPacketWriter) close() {
  	w.access.Lock()

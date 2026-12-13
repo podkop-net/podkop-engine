@@ -1,7 +1,7 @@
-From 9f12450f6a55c663e7d4b1d8f6c587dffca5ba6b Mon Sep 17 00:00:00 2001
+From f38e5e7a14cebdf5f16feaf37dae298a0c20b1a9 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 43/82] sniff: bounded, panic-safe, buffers given back
+Subject: [PATCH 43/83] sniff: bounded, panic-safe, buffers given back
 
 The CRYPTO frames of a QUIC Initial are bounded, the TLS server handshake stops once the ClientHello
 is captured, a panicking sniffer fails its connection (its stack logged once a minute), a datagram
@@ -17,6 +17,13 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   4bba622d9 route: give back the sniffed buffers when matching the rules fails
   e433f648e sniff: a WireGuard handshake initiation is not uTP
 
+Since r32 (sing-box 1.14.9) upstream bounds a UDP sniff itself, at 16 packets
+(maxSniffPacketBuffers) under one deadline for the whole sniff, and reassembles
+the CRYPTO frames of a QUIC Initial by their offsets. This patch keeps its own
+error when the bound is reached ("no sniff result in 16 packets"), which a
+later sniff does not resume from as it does from ErrNeedMoreData, and its bound
+of 65535 bytes on the reassembled data.
+
 Pdk-Feature: sniff
 Pdk-Zone: core
 Pdk-Layer: 04
@@ -25,16 +32,16 @@ Pdk-Layer: 04
  common/sniff/bittorrent_test.go   |  18 ++++
  common/sniff/dns.go               |   8 +-
  common/sniff/dns_test.go          |  53 ++++++++++
- common/sniff/quic.go              |  20 ++++
+ common/sniff/quic.go              |  19 ++++
  common/sniff/quic_crafted_test.go | 170 ++++++++++++++++++++++++++++++
  common/sniff/recover_test.go      |  78 ++++++++++++++
  common/sniff/sniff.go             |  41 ++++++-
  common/sniff/tls.go               |   8 +-
  common/sniff/tls_test.go          | 129 +++++++++++++++++++++++
- route/route.go                    |  57 ++++++++++
+ route/route.go                    |  52 +++++++++
  route/route_sniff_test.go         | 109 +++++++++++++++++++
  route/router.go                   |   2 +
- 13 files changed, 695 insertions(+), 4 deletions(-)
+ 13 files changed, 689 insertions(+), 4 deletions(-)
  create mode 100644 common/sniff/quic_crafted_test.go
  create mode 100644 common/sniff/recover_test.go
  create mode 100644 common/sniff/tls_test.go
@@ -166,10 +173,10 @@ index d78b0bf59..00466bb2c 100644
 +	require.Empty(t, metadata.Protocol)
 +}
 diff --git a/common/sniff/quic.go b/common/sniff/quic.go
-index d31583d0c..1047da3ea 100644
+index 819ae49c9..9a3092eec 100644
 --- a/common/sniff/quic.go
 +++ b/common/sniff/quic.go
-@@ -251,6 +251,17 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
+@@ -252,6 +252,17 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
  				return os.ErrInvalid
  			}
  			index := len(decrypted) - decryptedReader.Len()
@@ -187,16 +194,15 @@ index d31583d0c..1047da3ea 100644
  			fragments = append(fragments, qCryptoFragment{offset, length, decrypted[index : index+int(length)]})
  			_, err = decryptedReader.Seek(int64(length), io.SeekCurrent)
  			if err != nil {
-@@ -286,6 +297,15 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
- 	for _, fragment := range fragments {
- 		frameLen += fragment.length
+@@ -293,6 +304,14 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
+ 		}
+ 		frameLen = max(frameLen, fragment.offset+fragment.length)
  	}
 +	// The reassembled CRYPTO data is a TLS ClientHello, whose record length is written just
 +	// below as a uint16 — so the format already tops out at 65535 bytes. A stream of valid
-+	// Initial packets whose CRYPTO fragments sum past that is not a real handshake but an
-+	// attempt to make the sniffer accumulate and re-copy unbounded data across packets (the
-+	// per-packet read timeout is the only other limit). Refuse it; a genuine ClientHello is
-+	// far smaller. This also keeps the int() conversion below in range on 32-bit builds.
++	// Initial packets whose contiguous CRYPTO data reaches past that is not a real handshake
++	// but an attempt to make the sniffer accumulate and re-copy unbounded data across packets.
++	// Refuse it; a genuine ClientHello is far smaller. This also keeps the int() conversion below in range on 32-bit builds.
 +	if frameLen > 0xFFFF {
 +		return os.ErrInvalid
 +	}
@@ -539,7 +545,7 @@ index b3651e1ff..a4f61dd14 100644
  			return nil
  		}
 diff --git a/common/sniff/tls.go b/common/sniff/tls.go
-index 905b32697..d623e5681 100644
+index 518a83856..f9251b0ce 100644
 --- a/common/sniff/tls.go
 +++ b/common/sniff/tls.go
 @@ -16,12 +16,18 @@ import (
@@ -698,7 +704,7 @@ index 000000000..1bc9f6776
 +	}
 +}
 diff --git a/route/route.go b/route/route.go
-index 8bae20758..a45b65bbc 100644
+index a8ce0567e..4d2c9a400 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -8,6 +8,7 @@ import (
@@ -709,7 +715,7 @@ index 8bae20758..a45b65bbc 100644
  	"time"
  
  	"github.com/sagernet/sing-box/adapter"
-@@ -105,6 +106,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+@@ -107,6 +108,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
  	}
  	selectedRule, _, buffers, _, err := r.matchRule(ctx, &metadata, conn, nil)
  	if err != nil {
@@ -717,7 +723,7 @@ index 8bae20758..a45b65bbc 100644
  		buf.ReleaseMulti(buffers)
  		return err
  	}
-@@ -281,6 +283,8 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -283,6 +285,8 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  	}
  	selectedRule, _, _, packetBuffers, err := r.matchRule(ctx, &metadata, nil, conn)
  	if err != nil {
@@ -726,7 +732,7 @@ index 8bae20758..a45b65bbc 100644
  		N.ReleaseMultiPacketBuffer(packetBuffers)
  		return err
  	}
-@@ -392,6 +396,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+@@ -394,6 +398,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
  				packetSniffers = defaultPacketSniffers
  			}
  			sniffErr := sniff.PeekPacket(ctx, &metadata, firstPacket, packetSniffers...)
@@ -734,18 +740,10 @@ index 8bae20758..a45b65bbc 100644
  			metadata.SnifferNames = action.SnifferNames
  			metadata.SniffError = sniffErr
  			if sniffErr != nil {
-@@ -776,6 +781,51 @@ match:
+@@ -778,6 +783,43 @@ match:
  	return
  }
  
-+// maxSniffPackets bounds the packets a UDP sniff reads and holds. A client that keeps
-+// sending packets the sniffer needs more of (QUIC Initials whose CRYPTO frames never
-+// complete a ClientHello) would keep it reading, each packet held in a buffer of its own,
-+// for as long as every one comes within the timeout. A ClientHello takes few packets:
-+// QUIC pads every client Initial to 1200 bytes (RFC 9000, section 14.1), and the largest
-+// ClientHellos browsers send, with a post-quantum key share, take two.
-+const maxSniffPackets = 16
-+
 +// A sniffer that panics on what a client sends panics for every such connection. The stack
 +// is logged for the first one and then once per snifferPanicLogInterval, with the number
 +// of panics in between; those are left to the debug level.
@@ -786,7 +784,7 @@ index 8bae20758..a45b65bbc 100644
  func (r *Router) actionSniff(
  	ctx context.Context, metadata *adapter.InboundContext, action *R.RuleActionSniff,
  	inputConn net.Conn, inputPacketConn N.PacketConn, inputBuffers []*buf.Buffer, inputPacketBuffers []*N.PacketBuffer,
-@@ -817,6 +867,7 @@ func (r *Router) actionSniff(
+@@ -819,6 +861,7 @@ func (r *Router) actionSniff(
  			action.Timeout,
  			streamSniffers...,
  		)
@@ -794,21 +792,18 @@ index 8bae20758..a45b65bbc 100644
  		metadata.SnifferNames = action.SnifferNames
  		metadata.SniffError = err
  		if err == nil {
-@@ -875,6 +926,11 @@ func (r *Router) actionSniff(
+@@ -940,7 +983,16 @@ func (r *Router) actionSniff(
+ 			}
  			goto finally
  		}
- 		for {
-+			if len(inputPacketBuffers)+len(packetBuffers) >= maxSniffPackets {
-+				err = E.New("no sniff result in ", maxSniffPackets, " packets")
-+				metadata.SniffError = err
-+				goto finally
-+			}
- 			var (
- 				sniffBuffer = buf.NewPacket()
- 				destination M.Socksaddr
-@@ -935,6 +991,7 @@ func (r *Router) actionSniff(
- 			goto finally
- 		}
++		// The cap reached (upstream's maxSniffPacketBuffers) with the ClientHello still
++		// incomplete: QUIC Initials whose CRYPTO frames never complete one. A ClientHello takes
++		// few packets: QUIC pads every client Initial to 1200 bytes (RFC 9000, section 14.1), and
++		// the largest ClientHellos browsers send, with a post-quantum key share, take two. The
++		// error is one of its own, which a later sniff does not resume from as it does from
++		// ErrNeedMoreData.
++		err = E.New("no sniff result in ", maxSniffPacketBuffers, " packets")
++		metadata.SniffError = err
  	finally:
 +		r.logSnifferPanic(ctx, err)
  		if err == nil {
@@ -816,7 +811,7 @@ index 8bae20758..a45b65bbc 100644
  				r.logger.DebugContext(ctx, "sniffed packet protocol: ", metadata.Protocol, ", domain: ", metadata.Domain, ", client: ", metadata.Client)
 diff --git a/route/route_sniff_test.go b/route/route_sniff_test.go
 new file mode 100644
-index 000000000..cb0907c55
+index 000000000..cecde0f30
 --- /dev/null
 +++ b/route/route_sniff_test.go
 @@ -0,0 +1,109 @@
@@ -914,7 +909,7 @@ index 000000000..cb0907c55
 +func (c *initialFlood) LocalAddr() net.Addr { return &net.UDPAddr{} }
 +
 +// A client whose QUIC Initials never complete a ClientHello does not keep the sniff reading
-+// and holding its packets: it ends after maxSniffPackets, with an error that later sniffs
++// and holding its packets: it ends after maxSniffPacketBuffers, with an error that later sniffs
 +// do not resume from.
 +func TestSniffPacketsBounded(t *testing.T) {
 +	router := &Router{logger: log.NewNOPFactory().NewLogger("router")}
@@ -923,14 +918,14 @@ index 000000000..cb0907c55
 +	var metadata adapter.InboundContext
 +	_, packetBuffers, fatalErr := router.actionSniff(context.Background(), &metadata, action, nil, conn, nil, nil)
 +	require.NoError(t, fatalErr)
-+	require.Len(t, packetBuffers, maxSniffPackets)
-+	require.Equal(t, maxSniffPackets, conn.reads)
++	require.Len(t, packetBuffers, maxSniffPacketBuffers)
++	require.Equal(t, maxSniffPacketBuffers, conn.reads)
 +	require.Error(t, metadata.SniffError)
 +	require.NotErrorIs(t, metadata.SniffError, sniff.ErrNeedMoreData)
 +	N.ReleaseMultiPacketBuffer(packetBuffers)
 +}
 diff --git a/route/router.go b/route/router.go
-index 6559ba5da..f16fe0e93 100644
+index 61ce9c983..a300311b5 100644
 --- a/route/router.go
 +++ b/route/router.go
 @@ -53,6 +53,8 @@ type Router struct {

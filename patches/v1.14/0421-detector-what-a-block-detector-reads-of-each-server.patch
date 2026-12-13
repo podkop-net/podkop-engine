@@ -1,7 +1,7 @@
-From cae2bb67c9600c25cf602811b10b937811cba5dd Mon Sep 17 00:00:00 2001
+From 2eb149ba1ba448b05178809747074ff3a6dcf6d7 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 57/82] detector: what a block detector reads of each server
+Subject: [PATCH 57/83] detector: what a block detector reads of each server
 
 What the handshakes, the flows and the download tests of each server came to, for a block detector
 of the program that runs the box.

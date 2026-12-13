@@ -61,7 +61,7 @@ jobs:
     name: go test ${{ matrix.line }}
     runs-on: ubuntu-latest
     container:
-      image: golang:1.26.8
+      image: golang:1.26.12
       options: --cap-add NET_ADMIN --cap-add NET_RAW
     # 401 s on nexus, times 3 or more for a slower runner, the download of the modules and the
     # save of the cache (1.9 GB of builds)

@@ -1,7 +1,7 @@
-From 87c68ee5fe6ba365d1e0036a8bc2496b0b9626cb Mon Sep 17 00:00:00 2001
+From 8344d780361b4fe313e7e194d7af0c5a56dc55fa Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:05 +0300
-Subject: [PATCH 65/82] go.mod: quic-go of the podkop-engine fork, Chrome's
+Subject: [PATCH 65/83] go.mod: quic-go of the podkop-engine fork, Chrome's
  QUIC suites in the order of the CPU
 
 The ClientHello of the Chrome QUIC parrot (hysteria2, xhttp over HTTP/3) offered AES-GCM first on
@@ -19,7 +19,7 @@ Pdk-Layer: 05
  2 files changed, 6 insertions(+)
 
 diff --git a/go.mod b/go.mod
-index b0de9f884..2f41f773f 100644
+index a65a6a1ed..cfb3fe6ba 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -200,3 +200,7 @@ require (
@@ -31,7 +31,7 @@ index b0de9f884..2f41f773f 100644
 +// does
 +replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
 diff --git a/go.sum b/go.sum
-index b8cc94704..ca87099b0 100644
+index 4504a39dc..3244420a2 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -232,6 +232,8 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3

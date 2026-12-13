@@ -1,7 +1,7 @@
-From e535fe32e7d4163de4d86e5adbfb0badc7fd1434 Mon Sep 17 00:00:00 2001
+From 91d657f2551d116674abe48f3aa71da72cafd54e Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 45/82] transports: the dial and the close of v2ray transports
+Subject: [PATCH 45/83] transports: the dial and the close of v2ray transports
 
 A failed HTTP/2 dial frees the handshake write with its error; QUIC streams and gRPC lite wait for
 data without a buffer; the end of the dial context reaches the upgrade of websocket and httpupgrade;
@@ -12,6 +12,10 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   8e451cdf5 readwait: wait for data without a buffer on QUIC streams and gRPC lite
   934a0d2cb v2ray: state and test that Close of a client transport is a reset
   7e0d5bf4a v2ray websocket, httpupgrade: the end of the dial context reaches the upgrade
+
+Since r32 (sing-box 1.14.9) upstream closes the request-body pipe of a failed
+dial of HTTP/2 and gRPC lite itself, also for a status other than 200; this
+patch's line for it is gone, its cancel of the request stays.
 
 Pdk-Feature: transport
 Pdk-Zone: protocols
@@ -25,15 +29,13 @@ Pdk-Layer: 04
  transport/v2ray/transport_grpc_test.go    |  25 ++++
  transport/v2ray/transport_quic_test.go    |  16 +++
  transport/v2ray/transport_test.go         | 131 +++++++++++++++++++
- transport/v2raygrpclite/client.go         |   8 +-
  transport/v2raygrpclite/conn.go           |  30 +++++
  transport/v2raygrpclite/conn_test.go      |  61 +++++++++
- transport/v2rayhttp/client.go             |   8 +-
  transport/v2rayhttp/conn_test.go          |  61 +++++++++
  transport/v2rayhttpupgrade/client_test.go | 101 +++++++++++++++
  transport/v2rayquic/stream.go             |  12 ++
  transport/v2raywebsocket/client_test.go   | 107 ++++++++++++++++
- 16 files changed, 827 insertions(+), 6 deletions(-)
+ 14 files changed, 813 insertions(+), 4 deletions(-)
  create mode 100644 common/readwait/peek.go
  create mode 100644 common/readwait/peek_test.go
  create mode 100644 transport/v2ray/transport_grpc_test.go
@@ -580,30 +582,8 @@ index 000000000..0315416bc
 +		t.Fatal("the dial did not return")
 +	}
 +}
-diff --git a/transport/v2raygrpclite/client.go b/transport/v2raygrpclite/client.go
-index 3ac0404cc..67a961583 100644
---- a/transport/v2raygrpclite/client.go
-+++ b/transport/v2raygrpclite/client.go
-@@ -122,10 +122,16 @@ func (c *Client) DialContext(ctx context.Context) (net.Conn, error) {
- 			if handshakeTimedOut.Load() {
- 				err = os.ErrDeadlineExceeded
- 			}
-+			// RoundTrip failed, so the request never established and nothing will ever read
-+			// the request-body pipe: closing its read end with the error releases a Write
-+			// blocked on it (the synchronous first write of the handshake) with that error
-+			pipeInReader.CloseWithError(err)
- 			conn.setup(nil, err)
- 		} else if response.StatusCode != 200 {
- 			response.Body.Close()
--			conn.setup(nil, E.New("v2ray-grpc: unexpected status: ", response.Status))
-+			err = E.New("v2ray-grpc: unexpected status: ", response.Status)
-+			pipeInReader.CloseWithError(err)
-+			conn.setup(nil, err)
- 		} else {
- 			conn.setup(response.Body, nil)
- 		}
 diff --git a/transport/v2raygrpclite/conn.go b/transport/v2raygrpclite/conn.go
-index f406941e7..2fd3d4a1e 100644
+index 38bd6cbd5..1311f1778 100644
 --- a/transport/v2raygrpclite/conn.go
 +++ b/transport/v2raygrpclite/conn.go
 @@ -11,10 +11,12 @@ import (
@@ -728,28 +708,6 @@ index 000000000..d74a1b348
 +		t.Fatal("a write after the failure blocked")
 +	}
 +}
-diff --git a/transport/v2rayhttp/client.go b/transport/v2rayhttp/client.go
-index b831086d3..c7f975d5b 100644
---- a/transport/v2rayhttp/client.go
-+++ b/transport/v2rayhttp/client.go
-@@ -170,10 +170,16 @@ func (c *Client) dialHTTP2(ctx context.Context) (net.Conn, error) {
- 			if handshakeTimedOut.Load() {
- 				err = os.ErrDeadlineExceeded
- 			}
-+			// RoundTrip failed, so the request never established and nothing will ever read
-+			// the request-body pipe: closing its read end with the error releases a Write
-+			// blocked on it (the synchronous first write of the handshake) with that error
-+			pipeInReader.CloseWithError(err)
- 			conn.Setup(nil, err)
- 		} else if response.StatusCode != 200 {
- 			response.Body.Close()
--			conn.Setup(nil, E.New("v2ray-http: unexpected status: ", response.Status))
-+			err = E.New("v2ray-http: unexpected status: ", response.Status)
-+			pipeInReader.CloseWithError(err)
-+			conn.Setup(nil, err)
- 		} else {
- 			conn.Setup(response.Body, nil)
- 		}
 diff --git a/transport/v2rayhttp/conn_test.go b/transport/v2rayhttp/conn_test.go
 new file mode 100644
 index 000000000..518740c6c

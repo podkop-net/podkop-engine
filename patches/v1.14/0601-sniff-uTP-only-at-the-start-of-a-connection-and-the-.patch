@@ -1,7 +1,7 @@
-From 26085559d265d885458b8039e9e5fea4c1c72d47 Mon Sep 17 00:00:00 2001
+From 8406bc050ed573f5c053602675e8693b85bae3ba Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 09:08:53 +0300
-Subject: [PATCH 66/82] sniff: uTP only at the start of a connection, and the
+Subject: [PATCH 67/83] sniff: uTP only at the start of a connection, and the
  DHT of BitTorrent
 
 uTP is taken only from a SYN of version 1 with a timestamp difference of 0 and extensions that end
@@ -486,10 +486,10 @@ index 00466bb2c..734b7bd23 100644
  	require.Empty(t, metadata.Protocol)
  }
 diff --git a/route/route.go b/route/route.go
-index eae285919..95432a084 100644
+index 64bbeb796..9b1dcf7c3 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -35,6 +35,7 @@ var defaultPacketSniffers = []sniff.PacketSniffer{
+@@ -37,6 +37,7 @@ var defaultPacketSniffers = []sniff.PacketSniffer{
  	sniff.DomainNameQuery,
  	sniff.QUICClientHello,
  	sniff.STUNMessage,

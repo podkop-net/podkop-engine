@@ -1,0 +1,1405 @@
+From f204cbc31eb19a9440f71fb167d4c8896408f721 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sun, 13 Dec 2026 20:33:24 +0300
+Subject: [PATCH 66/83] podkop_slim: code podkop never configures left out of
+ the build
+
+With the tag podkop_slim the build leaves out code that no configuration
+podkop writes reaches. Group A is left out of both packages (podkop_slim
+alone): nothing configures it, and nothing is refused. Group B is left
+out of podkop-engine only (podkop_slim without podkop_full): a
+hand-written configuration or a pasted outbound can ask for it, so such
+a configuration is refused when it is loaded (sing-box check and the
+start), with "... is not included in this build (podkop_slim), install
+podkop-engine-full or rebuild with -tags podkop_full", as 0001's stubs
+refuse an outbound; podkop-engine-full keeps it all.
+
+A1. D-Bus. The local DNS server takes the stub of its systemd-resolved
+client (local_resolved_stub.go, as on other systems), and the Wi-Fi
+state is asked only of wpa_supplicant: the monitors of NetworkManager,
+iwd and ConnMan, which talk to D-Bus, are left out (wifi_linux_dbus.go
+keeps the list of the other builds), with github.com/godbus/dbus/v5.
+OpenWrt has none of them. wpa_supplicant is asked over its control
+socket without D-Bus; it is what a router in client mode runs, so the
+wifi_ssid and wifi_bssid rules keep working.
+
+A2. Power reports. service/powerreport keeps its API with nothing behind
+it (podkop_slim.go): a Manager refuses to start and has no Recorder, and
+the methods of a Recorder and a TrafficCounter do nothing. Only the
+graphical clients (libbox, boxdd) put a Manager into the context; in
+sing-box run the dialer, the DNS router and the daemon ask for one and
+find none, so the recorder was linked and never ran.
+
+A3. Locales. experimental/locale keeps English only: the matcher of
+golang.org/x/text/language, built at every start, moves unchanged to
+locale_match.go, which is left out with the translations, and
+locale_slim.go selects English for every locale. sing-box run never sets
+a locale (deadcode -whylive: Set, ContextWithLocale and match are dead
+in the slim build); the graphical clients and the daemon's gRPC calls
+do.
+
+A4. zap. common/tls/acme_logger.go gets the constraint with_acme, as its
+two users have (common/tls/acme.go, service/acme). Without one it was
+built into every binary and brought go.uber.org/zap, whose package
+variables keep its encoders linked. This holds for any build without
+with_acme, not only podkop_slim.
+
+B1. The neighbor resolver of Linux: the neighbor table over
+github.com/jsimonetti/rtnetlink (neighbor_table_linux.go) and the
+resolver that watches it and the DHCP lease files
+(neighbor_resolver_linux.go). Refused in Router.Initialize, with
+"neighbor resolver (find_neighbor, source_mac_address, source_hostname,
+neighbor_domain) is not included ...", under the conditions of
+needFindNeighbor: route.find_neighbor, source_mac_address or
+source_hostname in a rule or a DNS rule (also inside a logical one), or
+neighbor_domain of a local DNS server. A platform resolver is not
+refused. The stub of other systems (os.ErrInvalid, only logged) would
+let a MAC or hostname rule never match without a word.
+route.dhcp_lease_files alone is not refused: no build uses it without
+one of those. libbox's neighbor subscription takes its stub in this
+build, as on other systems.
+
+B3. DNS records as text: the answer, ns and extra of a predefined
+action, and the response_answer, response_ns and response_extra items of
+a DNS rule, parsed by the zone file parser of github.com/miekg/dns
+(scan.go, scan_rr.go, generate.go), which nothing else uses. Refused
+when the configuration is read, with "DNS record as text is not included
+... (or write the record as base64 of its wire format)"; a record as
+base64 is read as before. parseDNSRecord moves unchanged to
+dns_record_text.go. podkop writes predefined answers as an rcode only.
+
+B4. Kernel TLS. common/ktls takes a stub (its other files get the
+constraint), and common/tls refuses kernel_tx and kernel_rx where every
+TLS client and server is made (NewClientWithOptions,
+NewServerWithOptions), so an outbound, an inbound or a DNS server with
+either fails at check, not at each handshake. That also refuses an
+outbound over QUIC (hysteria, hysteria2, tuic) with either option, which
+the other builds accept and never use: quic-go makes the handshake
+itself.
+
+B5. The port mapping of a Hysteria2 realm. sing-quic v0.7.2-pdk.5 (the
+go.mod of 0602) leaves it out under the same tags: its
+hysteria2/realm/portmap_stub.go returns ErrPortMappingNotIncluded where
+the mapping is made, and github.com/libp2p/go-nat goes with huin/goupnp,
+jackpal/go-nat-pmp, koron/go-ssdp and libp2p/go-netroute (encoding/xml
+stays: go-chi/render of the Clash API uses it). Here the outbound
+refuses realm.port_mapping when it is created, with "hysteria2 realm
+port_mapping is not included ...", not at the first dial; a realm
+without port mapping works as before. realm_portmap_slim.go refers to
+realm.ErrPortMappingNotIncluded, so it builds only with that sing-quic,
+which comes in 0602: the tree of this patch alone does not build.
+
+The mdns DNS server type was tried and kept: dns/transport/mdns stays in
+the build, since the local DNS server resolves .local names through it,
+so leaving the server type out saved nothing (arm64: 0 bytes stripped,
+435 of gzip -9).
+
+Sizes of ./cmd/sing-box with the tags of podkop-engine (-s -w, Go
+1.26.12, CGO_ENABLED=0), each item against the tree before it, in bytes
+stripped / gzip -9 / xz -6. Stripped sizes move in steps of 64 KiB (the
+segments are aligned); gzip and xz show each step.
+        arm64                          mipsle (softfloat)
+  A1    -393216 / -145321 / -102440    -458752 / -141515 / -90676
+  A2    -131072 /  -36890 /  -23908    -131072 /  -39662 / -27544
+  A3    -262144 /  -93584 /  -65640    -327680 /  -86420 / -59904
+  A4    -196608 /  -62348 /  -47368    -196608 /  -61769 / -36784
+  B1    -262144 / -115686 /  -76108    -393216 / -106888 / -72384
+  B3    -196608 /  -41461 /  -38048    -196608 /  -37914 / -23776
+  B4     -65536 /  -27643 /  -15840     -65536 /  -28023 / -15536
+  B5          0 /    +608 /   +3760          0 /    -588 /  -2456
+  all  -1507328 / -522325 / -365592   -1769472 / -502779 / -329060
+from 33489058 / 11685984 / 7994196 (arm64) and 38142145 / 11531939 /
+7510792 (mipsle), the series before this patch with sing-quic pdk.5.
+The chain was measured with the mdns step between B1 and B3 (arm64
+0 / -435 / +7308, mipsle 0 / -1415 / +132), which this patch does not
+have; the rows are against the tree before them all the same, and "all"
+is their sum. The port mapping that pdk.5 leaves out
+is a further -393216 / -144212 / -99676 on arm64 and -458752 / -136988
+/ -87072 on mipsle (the tree of B4 with the mapping built in, against
+the same tree with pdk.5). In function bytes (gsa, arm64), the build
+lost godbus/dbus 295 KB, zapcore and zap 190 KB, the zone parser of
+miekg/dns 131 KB, rtnetlink, mdlayher/socket and netlink 245 KB,
+x/text's language packages 154 KB, powerreport 74 KB, common/ktls 74
+KB; go list -deps of the slim build no longer has godbus/dbus,
+x/text/language, zap, multierr, rtnetlink or go-nat and the libraries
+it brings.
+
+Tests: include/podkop_tags_slim_test.go refuses each configuration of
+group B, and podkop_tags_full_test.go loads the same configurations
+under podkop_full (the table and a test certificate in podkop_test.go;
+a realm without port mapping loads in both); the slim forms of
+powerreport, locale and dns_record have tests of their own, and the
+upstream test of text records runs where they are built.
+
+Pdk-Feature: slim-size
+Pdk-Zone: build
+Pdk-Layer: 05
+---
+ common/ktls/ktls.go                         |   2 +-
+ common/ktls/ktls_alert.go                   |   2 +-
+ common/ktls/ktls_cipher_suites_linux.go     |   2 +-
+ common/ktls/ktls_close.go                   |   2 +-
+ common/ktls/ktls_const.go                   |   2 +-
+ common/ktls/ktls_handshake_messages.go      |   2 +-
+ common/ktls/ktls_key_update.go              |   2 +-
+ common/ktls/ktls_linux.go                   |   2 +-
+ common/ktls/ktls_prf.go                     |   2 +-
+ common/ktls/ktls_read.go                    |   2 +-
+ common/ktls/ktls_read_wait.go               |   2 +-
+ common/ktls/ktls_stub_podkop_slim.go        |  17 +++
+ common/ktls/ktls_write.go                   |   2 +-
+ common/settings/wifi_linux.go               |   7 +-
+ common/settings/wifi_linux_connman.go       |   2 +-
+ common/settings/wifi_linux_dbus.go          |  12 ++
+ common/settings/wifi_linux_iwd.go           |   2 +-
+ common/settings/wifi_linux_nm.go            |   2 +-
+ common/settings/wifi_linux_slim.go          |  13 +++
+ common/tls/acme_logger.go                   |   2 +
+ common/tls/client.go                        |   3 +
+ common/tls/ktls_podkop.go                   |   7 ++
+ common/tls/ktls_podkop_slim.go              |  10 ++
+ common/tls/server.go                        |   3 +
+ dns/transport/local/local_resolved_linux.go |   2 +
+ dns/transport/local/local_resolved_stub.go  |   5 +-
+ experimental/libbox/neighbor_linux.go       |   2 +-
+ experimental/libbox/neighbor_stub.go        |   2 +-
+ experimental/locale/locale.go               |  64 +----------
+ experimental/locale/locale_fa.go            |   2 +
+ experimental/locale/locale_match.go         |  71 ++++++++++++
+ experimental/locale/locale_ru.go            |   2 +
+ experimental/locale/locale_slim.go          |  11 ++
+ experimental/locale/locale_slim_test.go     |  22 ++++
+ experimental/locale/locale_zh_CN.go         |   2 +
+ experimental/locale/locale_zh_TW.go         |   2 +
+ include/podkop_tags_full_test.go            |  12 ++
+ include/podkop_tags_slim_test.go            |  13 +++
+ include/podkop_test.go                      |  72 ++++++++++++
+ option/dns_record.go                        |  11 --
+ option/dns_record_slim_test.go              |  26 +++++
+ option/dns_record_test.go                   |   2 +
+ option/dns_record_text.go                   |  19 ++++
+ option/dns_record_text_slim.go              |  17 +++
+ protocol/hysteria2/outbound.go              |   4 +
+ protocol/hysteria2/realm_portmap.go         |   7 ++
+ protocol/hysteria2/realm_portmap_slim.go    |  18 +++
+ route/neighbor_podkop.go                    |   7 ++
+ route/neighbor_podkop_slim.go               |  20 ++++
+ route/neighbor_resolver_linux.go            |   2 +-
+ route/neighbor_table_linux.go               |   2 +-
+ route/router.go                             |   4 +
+ service/powerreport/manager.go              |   2 +
+ service/powerreport/podkop_slim.go          | 115 ++++++++++++++++++++
+ service/powerreport/podkop_slim_test.go     |  30 +++++
+ service/powerreport/recorder.go             |   2 +
+ service/powerreport/traffic.go              |   2 +
+ 57 files changed, 578 insertions(+), 100 deletions(-)
+ create mode 100644 common/ktls/ktls_stub_podkop_slim.go
+ create mode 100644 common/settings/wifi_linux_dbus.go
+ create mode 100644 common/settings/wifi_linux_slim.go
+ create mode 100644 common/tls/ktls_podkop.go
+ create mode 100644 common/tls/ktls_podkop_slim.go
+ create mode 100644 experimental/locale/locale_match.go
+ create mode 100644 experimental/locale/locale_slim.go
+ create mode 100644 experimental/locale/locale_slim_test.go
+ create mode 100644 option/dns_record_slim_test.go
+ create mode 100644 option/dns_record_text.go
+ create mode 100644 option/dns_record_text_slim.go
+ create mode 100644 protocol/hysteria2/realm_portmap.go
+ create mode 100644 protocol/hysteria2/realm_portmap_slim.go
+ create mode 100644 route/neighbor_podkop.go
+ create mode 100644 route/neighbor_podkop_slim.go
+ create mode 100644 service/powerreport/podkop_slim.go
+ create mode 100644 service/powerreport/podkop_slim_test.go
+
+diff --git a/common/ktls/ktls.go b/common/ktls/ktls.go
+index 7ff0e9b8a..85c38083a 100644
+--- a/common/ktls/ktls.go
++++ b/common/ktls/ktls.go
+@@ -1,4 +1,4 @@
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_alert.go b/common/ktls/ktls_alert.go
+index e755feae7..68f8cbbee 100644
+--- a/common/ktls/ktls_alert.go
++++ b/common/ktls/ktls_alert.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_cipher_suites_linux.go b/common/ktls/ktls_cipher_suites_linux.go
+index 571f02511..534d128c6 100644
+--- a/common/ktls/ktls_cipher_suites_linux.go
++++ b/common/ktls/ktls_cipher_suites_linux.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_close.go b/common/ktls/ktls_close.go
+index 2052524d5..29e33706b 100644
+--- a/common/ktls/ktls_close.go
++++ b/common/ktls/ktls_close.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_const.go b/common/ktls/ktls_const.go
+index 40cff7605..2a8a93b9b 100644
+--- a/common/ktls/ktls_const.go
++++ b/common/ktls/ktls_const.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_handshake_messages.go b/common/ktls/ktls_handshake_messages.go
+index adf023bbf..142ce5213 100644
+--- a/common/ktls/ktls_handshake_messages.go
++++ b/common/ktls/ktls_handshake_messages.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_key_update.go b/common/ktls/ktls_key_update.go
+index 35268e8fa..cd6fb5430 100644
+--- a/common/ktls/ktls_key_update.go
++++ b/common/ktls/ktls_key_update.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_linux.go b/common/ktls/ktls_linux.go
+index ae15309fd..511b0aa5d 100644
+--- a/common/ktls/ktls_linux.go
++++ b/common/ktls/ktls_linux.go
+@@ -1,4 +1,4 @@
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_prf.go b/common/ktls/ktls_prf.go
+index ecf0b735a..079398bdc 100644
+--- a/common/ktls/ktls_prf.go
++++ b/common/ktls/ktls_prf.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_read.go b/common/ktls/ktls_read.go
+index 5609bfb5e..ee8881719 100644
+--- a/common/ktls/ktls_read.go
++++ b/common/ktls/ktls_read.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_read_wait.go b/common/ktls/ktls_read_wait.go
+index 91857f7dd..035fa9183 100644
+--- a/common/ktls/ktls_read_wait.go
++++ b/common/ktls/ktls_read_wait.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/ktls/ktls_stub_podkop_slim.go b/common/ktls/ktls_stub_podkop_slim.go
+new file mode 100644
+index 000000000..f9197dff8
+--- /dev/null
++++ b/common/ktls/ktls_stub_podkop_slim.go
+@@ -0,0 +1,17 @@
++//go:build linux && go1.25 && badlinkname && podkop_slim && !podkop_full
++
++package ktls
++
++import (
++	"context"
++
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/logger"
++	aTLS "github.com/sagernet/sing/common/tls"
++)
++
++// podkop_slim without podkop_full (podkop-engine) leaves kernel TLS out. common/tls refuses
++// kernel_tx and kernel_rx when the TLS client or server is made, so this is not reached.
++func NewConn(ctx context.Context, logger logger.ContextLogger, conn aTLS.Conn, txOffload, rxOffload bool) (aTLS.Conn, error) {
++	return nil, E.New("kernel TLS is not included in this build (podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full")
++}
+diff --git a/common/ktls/ktls_write.go b/common/ktls/ktls_write.go
+index c268cd422..dab0fa7c2 100644
+--- a/common/ktls/ktls_write.go
++++ b/common/ktls/ktls_write.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build linux && go1.25 && badlinkname
++//go:build linux && go1.25 && badlinkname && (!podkop_slim || podkop_full)
+ 
+ package ktls
+ 
+diff --git a/common/settings/wifi_linux.go b/common/settings/wifi_linux.go
+index 8b5b34937..50de84dd7 100644
+--- a/common/settings/wifi_linux.go
++++ b/common/settings/wifi_linux.go
+@@ -12,12 +12,7 @@ type LinuxWIFIMonitor struct {
+ }
+ 
+ func NewWIFIMonitor(callback func(adapter.WIFIState)) (WIFIMonitor, error) {
+-	monitors := []func(func(adapter.WIFIState)) (WIFIMonitor, error){
+-		newNetworkManagerMonitor,
+-		newIWDMonitor,
+-		newWpaSupplicantMonitor,
+-		newConnManMonitor,
+-	}
++	monitors := wifiMonitorFactories // podkop-engine: wifi_linux_dbus.go, or wpa_supplicant alone with podkop_slim
+ 	var errors []error
+ 	for _, factory := range monitors {
+ 		monitor, err := factory(callback)
+diff --git a/common/settings/wifi_linux_connman.go b/common/settings/wifi_linux_connman.go
+index d54780776..1dccb1963 100644
+--- a/common/settings/wifi_linux_connman.go
++++ b/common/settings/wifi_linux_connman.go
+@@ -1,4 +1,4 @@
+-//go:build linux
++//go:build linux && !podkop_slim
+ 
+ package settings
+ 
+diff --git a/common/settings/wifi_linux_dbus.go b/common/settings/wifi_linux_dbus.go
+new file mode 100644
+index 000000000..fdd8d3282
+--- /dev/null
++++ b/common/settings/wifi_linux_dbus.go
+@@ -0,0 +1,12 @@
++//go:build linux && !podkop_slim
++
++package settings
++
++import "github.com/sagernet/sing-box/adapter"
++
++var wifiMonitorFactories = []func(func(adapter.WIFIState)) (WIFIMonitor, error){
++	newNetworkManagerMonitor,
++	newIWDMonitor,
++	newWpaSupplicantMonitor,
++	newConnManMonitor,
++}
+diff --git a/common/settings/wifi_linux_iwd.go b/common/settings/wifi_linux_iwd.go
+index 2a42735c8..ce3692fd2 100644
+--- a/common/settings/wifi_linux_iwd.go
++++ b/common/settings/wifi_linux_iwd.go
+@@ -1,4 +1,4 @@
+-//go:build linux
++//go:build linux && !podkop_slim
+ 
+ package settings
+ 
+diff --git a/common/settings/wifi_linux_nm.go b/common/settings/wifi_linux_nm.go
+index 56cdf2c0f..ca70cf767 100644
+--- a/common/settings/wifi_linux_nm.go
++++ b/common/settings/wifi_linux_nm.go
+@@ -1,4 +1,4 @@
+-//go:build linux
++//go:build linux && !podkop_slim
+ 
+ package settings
+ 
+diff --git a/common/settings/wifi_linux_slim.go b/common/settings/wifi_linux_slim.go
+new file mode 100644
+index 000000000..621214562
+--- /dev/null
++++ b/common/settings/wifi_linux_slim.go
+@@ -0,0 +1,13 @@
++//go:build linux && podkop_slim
++
++package settings
++
++import "github.com/sagernet/sing-box/adapter"
++
++// podkop_slim (podkop-engine) leaves out the monitors that ask NetworkManager, iwd and ConnMan
++// over D-Bus, and github.com/godbus/dbus/v5 with them. wpa_supplicant is asked over its control
++// socket without D-Bus; it is the one an OpenWrt router in client mode runs, so the wifi_ssid
++// and wifi_bssid rules keep working there.
++var wifiMonitorFactories = []func(func(adapter.WIFIState)) (WIFIMonitor, error){
++	newWpaSupplicantMonitor,
++}
+diff --git a/common/tls/acme_logger.go b/common/tls/acme_logger.go
+index cb3a1e3ce..560ee7bdb 100644
+--- a/common/tls/acme_logger.go
++++ b/common/tls/acme_logger.go
+@@ -1,3 +1,5 @@
++//go:build with_acme
++
+ package tls
+ 
+ import (
+diff --git a/common/tls/client.go b/common/tls/client.go
+index 4a09ae913..444e22b03 100644
+--- a/common/tls/client.go
++++ b/common/tls/client.go
+@@ -95,6 +95,9 @@ func NewClientWithOptions(options ClientOptions) (Config, error) {
+ 	if !options.Options.Enabled {
+ 		return nil, nil
+ 	}
++	if (options.Options.KernelTx || options.Options.KernelRx) && errKernelTLSNotIncluded != nil {
++		return nil, errKernelTLSNotIncluded
++	}
+ 	if !options.KTLSCompatible {
+ 		if options.Options.KernelTx {
+ 			options.Logger.Warn("enabling kTLS TX in current scenarios will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_tx")
+diff --git a/common/tls/ktls_podkop.go b/common/tls/ktls_podkop.go
+new file mode 100644
+index 000000000..5ea408daf
+--- /dev/null
++++ b/common/tls/ktls_podkop.go
+@@ -0,0 +1,7 @@
++//go:build !podkop_slim || podkop_full
++
++package tls
++
++// errKernelTLSNotIncluded is set where the build left kernel TLS out (podkop-engine,
++// ktls_podkop_slim.go).
++var errKernelTLSNotIncluded error
+diff --git a/common/tls/ktls_podkop_slim.go b/common/tls/ktls_podkop_slim.go
+new file mode 100644
+index 000000000..ba3cf1d69
+--- /dev/null
++++ b/common/tls/ktls_podkop_slim.go
+@@ -0,0 +1,10 @@
++//go:build podkop_slim && !podkop_full
++
++package tls
++
++import E "github.com/sagernet/sing/common/exceptions"
++
++// podkop_slim without podkop_full (podkop-engine) leaves kernel TLS out (common/ktls takes its
++// stub). kernel_tx and kernel_rx are refused when the TLS client or server is made, at check and
++// at start, not at each handshake.
++var errKernelTLSNotIncluded = E.New("kernel TLS (kernel_tx, kernel_rx) is not included in this build (podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full")
+diff --git a/common/tls/server.go b/common/tls/server.go
+index 8f4b3c38d..e3a59d257 100644
+--- a/common/tls/server.go
++++ b/common/tls/server.go
+@@ -31,6 +31,9 @@ func NewServerWithOptions(options ServerOptions) (ServerConfig, error) {
+ 	if !options.Options.Enabled {
+ 		return nil, nil
+ 	}
++	if (options.Options.KernelTx || options.Options.KernelRx) && errKernelTLSNotIncluded != nil {
++		return nil, errKernelTLSNotIncluded
++	}
+ 	if !options.KTLSCompatible {
+ 		if options.Options.KernelTx {
+ 			options.Logger.Warn("enabling kTLS TX in current scenarios will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_tx")
+diff --git a/dns/transport/local/local_resolved_linux.go b/dns/transport/local/local_resolved_linux.go
+index c439fb421..c79aac3b2 100644
+--- a/dns/transport/local/local_resolved_linux.go
++++ b/dns/transport/local/local_resolved_linux.go
+@@ -1,3 +1,5 @@
++//go:build linux && !podkop_slim
++
+ package local
+ 
+ import (
+diff --git a/dns/transport/local/local_resolved_stub.go b/dns/transport/local/local_resolved_stub.go
+index 1b767d626..16191bf6d 100644
+--- a/dns/transport/local/local_resolved_stub.go
++++ b/dns/transport/local/local_resolved_stub.go
+@@ -1,4 +1,4 @@
+-//go:build !linux
++//go:build !linux || podkop_slim
+ 
+ //nolint:unused
+ package local
+@@ -10,6 +10,9 @@ import (
+ 	"github.com/sagernet/sing/common/logger"
+ )
+ 
++// With podkop_slim on Linux too (podkop-engine): systemd-resolved is reached over D-Bus, and
++// github.com/godbus/dbus/v5 stays out of that build. OpenWrt has no systemd-resolved; the local
++// server reads the system's resolver configuration as it does wherever resolved is absent.
+ func NewResolvedResolver(ctx context.Context, logger logger.ContextLogger) (ResolvedResolver, error) {
+ 	return nil, os.ErrInvalid
+ }
+diff --git a/experimental/libbox/neighbor_linux.go b/experimental/libbox/neighbor_linux.go
+index c65c304db..3c9731235 100644
+--- a/experimental/libbox/neighbor_linux.go
++++ b/experimental/libbox/neighbor_linux.go
+@@ -1,4 +1,4 @@
+-//go:build linux
++//go:build linux && (!podkop_slim || podkop_full)
+ 
+ package libbox
+ 
+diff --git a/experimental/libbox/neighbor_stub.go b/experimental/libbox/neighbor_stub.go
+index d465bc7bb..5d5459d75 100644
+--- a/experimental/libbox/neighbor_stub.go
++++ b/experimental/libbox/neighbor_stub.go
+@@ -1,4 +1,4 @@
+-//go:build !linux && !darwin
++//go:build (!linux && !darwin) || (linux && podkop_slim && !podkop_full)
+ 
+ package libbox
+ 
+diff --git a/experimental/locale/locale.go b/experimental/locale/locale.go
+index 74c65f51f..e6f5c2243 100644
+--- a/experimental/locale/locale.go
++++ b/experimental/locale/locale.go
+@@ -2,28 +2,14 @@ package locale
+ 
+ import (
+ 	"context"
+-	"strings"
+ 	"sync/atomic"
+-
+-	"golang.org/x/text/language"
+ )
+ 
+ var (
+ 	localeRegistry = map[string]*Locale{
+ 		"en": defaultLocale,
+ 	}
+-	localeMatcher = language.NewMatcher(
+-		[]language.Tag{
+-			language.English,
+-			language.SimplifiedChinese,
+-			language.TraditionalChinese,
+-			language.Persian,
+-			language.Russian,
+-		},
+-		language.PreferSameScript(true),
+-	)
+-	localeNames = []string{"en", "zh-Hans", "zh-Hant", "fa", "ru"}
+-	current     atomic.Pointer[Locale]
++	current atomic.Pointer[Locale]
+ )
+ 
+ type Locale struct {
+@@ -116,54 +102,6 @@ func Set(localeID string) bool {
+ 	return true
+ }
+ 
+-func match(localeID string) (string, bool) {
+-	localeEntries := strings.Split(localeID, ",")
+-	for i, localeEntry := range localeEntries {
+-		languageID, options, hasOptions := strings.Cut(localeEntry, ";")
+-		languageID, _, _ = strings.Cut(strings.TrimSpace(languageID), "@")
+-		languageID = strings.ReplaceAll(languageID, "_", "-")
+-		if !hasOptions {
+-			languageID, _, _ = strings.Cut(languageID, ".")
+-		}
+-		switch {
+-		case strings.EqualFold(languageID, "C"), strings.EqualFold(languageID, "POSIX"):
+-			languageID = "en"
+-		case strings.EqualFold(languageID, "zh-CHS"):
+-			languageID = "zh-Hans"
+-		case strings.EqualFold(languageID, "zh-CHT"):
+-			languageID = "zh-Hant"
+-		}
+-		localeEntries[i] = languageID
+-		if hasOptions {
+-			localeEntries[i] += ";" + options
+-		}
+-	}
+-	localeID = strings.Join(localeEntries, ",")
+-	tags, _, err := language.ParseAcceptLanguage(localeID)
+-	if err != nil || len(tags) == 0 {
+-		return "", false
+-	}
+-	for i, tag := range tags {
+-		base, script, region := tag.Raw()
+-		if base.String() != "zh" && base.String() != "cmn" {
+-			continue
+-		}
+-		if script.String() == "Hans" || script.String() == "Hant" {
+-			continue
+-		}
+-		languageID := "zh-Hans"
+-		if region.String() == "TW" || region.String() == "HK" || region.String() == "MO" {
+-			languageID = "zh-Hant"
+-		}
+-		if region.String() != "ZZ" {
+-			languageID += "-" + region.String()
+-		}
+-		tags[i] = language.MustParse(languageID)
+-	}
+-	_, localeIndex, _ := localeMatcher.Match(tags...)
+-	return localeNames[localeIndex], true
+-}
+-
+ func (l *Locale) TailscaleStateText(state string) string {
+ 	switch state {
+ 	case "NoState":
+diff --git a/experimental/locale/locale_fa.go b/experimental/locale/locale_fa.go
+index c5e1e4859..2f9604c71 100644
+--- a/experimental/locale/locale_fa.go
++++ b/experimental/locale/locale_fa.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package locale
+ 
+ func init() {
+diff --git a/experimental/locale/locale_match.go b/experimental/locale/locale_match.go
+new file mode 100644
+index 000000000..26c7f3fab
+--- /dev/null
++++ b/experimental/locale/locale_match.go
+@@ -0,0 +1,71 @@
++//go:build !podkop_slim
++
++package locale
++
++import (
++	"strings"
++
++	"golang.org/x/text/language"
++)
++
++var (
++	localeMatcher = language.NewMatcher(
++		[]language.Tag{
++			language.English,
++			language.SimplifiedChinese,
++			language.TraditionalChinese,
++			language.Persian,
++			language.Russian,
++		},
++		language.PreferSameScript(true),
++	)
++	localeNames = []string{"en", "zh-Hans", "zh-Hant", "fa", "ru"}
++)
++
++func match(localeID string) (string, bool) {
++	localeEntries := strings.Split(localeID, ",")
++	for i, localeEntry := range localeEntries {
++		languageID, options, hasOptions := strings.Cut(localeEntry, ";")
++		languageID, _, _ = strings.Cut(strings.TrimSpace(languageID), "@")
++		languageID = strings.ReplaceAll(languageID, "_", "-")
++		if !hasOptions {
++			languageID, _, _ = strings.Cut(languageID, ".")
++		}
++		switch {
++		case strings.EqualFold(languageID, "C"), strings.EqualFold(languageID, "POSIX"):
++			languageID = "en"
++		case strings.EqualFold(languageID, "zh-CHS"):
++			languageID = "zh-Hans"
++		case strings.EqualFold(languageID, "zh-CHT"):
++			languageID = "zh-Hant"
++		}
++		localeEntries[i] = languageID
++		if hasOptions {
++			localeEntries[i] += ";" + options
++		}
++	}
++	localeID = strings.Join(localeEntries, ",")
++	tags, _, err := language.ParseAcceptLanguage(localeID)
++	if err != nil || len(tags) == 0 {
++		return "", false
++	}
++	for i, tag := range tags {
++		base, script, region := tag.Raw()
++		if base.String() != "zh" && base.String() != "cmn" {
++			continue
++		}
++		if script.String() == "Hans" || script.String() == "Hant" {
++			continue
++		}
++		languageID := "zh-Hans"
++		if region.String() == "TW" || region.String() == "HK" || region.String() == "MO" {
++			languageID = "zh-Hant"
++		}
++		if region.String() != "ZZ" {
++			languageID += "-" + region.String()
++		}
++		tags[i] = language.MustParse(languageID)
++	}
++	_, localeIndex, _ := localeMatcher.Match(tags...)
++	return localeNames[localeIndex], true
++}
+diff --git a/experimental/locale/locale_ru.go b/experimental/locale/locale_ru.go
+index ffbc24e57..abe1470ae 100644
+--- a/experimental/locale/locale_ru.go
++++ b/experimental/locale/locale_ru.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package locale
+ 
+ func init() {
+diff --git a/experimental/locale/locale_slim.go b/experimental/locale/locale_slim.go
+new file mode 100644
+index 000000000..0ce8bcdc9
+--- /dev/null
++++ b/experimental/locale/locale_slim.go
+@@ -0,0 +1,11 @@
++//go:build podkop_slim
++
++package locale
++
++// podkop_slim (podkop-engine) has English only: the translations and the matcher of
++// golang.org/x/text/language, which was built at every start, are left out. Every locale
++// selects English, as an unknown language does in the other builds; sing-box run never sets a
++// locale (only the graphical clients and the daemon's gRPC calls do).
++func match(string) (string, bool) {
++	return "en", true
++}
+diff --git a/experimental/locale/locale_slim_test.go b/experimental/locale/locale_slim_test.go
+new file mode 100644
+index 000000000..c53f7f31b
+--- /dev/null
++++ b/experimental/locale/locale_slim_test.go
+@@ -0,0 +1,22 @@
++//go:build podkop_slim
++
++package locale
++
++import (
++	"context"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
++func TestPodkopSlimEnglishOnly(t *testing.T) {
++	defer current.Store(defaultLocale)
++	for _, localeID := range []string{"ru-RU", "zh_CN.UTF-8", "fa", "en-US", "C"} {
++		require.True(t, Set(localeID), localeID)
++		require.Equal(t, "en", Current().Locale, localeID)
++		ctx, loaded := ContextWithLocale(context.Background(), localeID)
++		require.True(t, loaded, localeID)
++		require.Equal(t, "en", FromContext(ctx).Locale, localeID)
++	}
++	require.Len(t, localeRegistry, 1)
++}
+diff --git a/experimental/locale/locale_zh_CN.go b/experimental/locale/locale_zh_CN.go
+index 8bc3bf221..447eb8c95 100644
+--- a/experimental/locale/locale_zh_CN.go
++++ b/experimental/locale/locale_zh_CN.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package locale
+ 
+ var warningMessageForEndUsers = "\n\n如果您不明白此消息意味着什么：您的配置文件已过时，且将很快不可用。请联系您的配置提供者以更新配置。"
+diff --git a/experimental/locale/locale_zh_TW.go b/experimental/locale/locale_zh_TW.go
+index 07cc6cad2..488bfa4da 100644
+--- a/experimental/locale/locale_zh_TW.go
++++ b/experimental/locale/locale_zh_TW.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package locale
+ 
+ func init() {
+diff --git a/include/podkop_tags_full_test.go b/include/podkop_tags_full_test.go
+index 452e5a925..bf76c9f9c 100644
+--- a/include/podkop_tags_full_test.go
++++ b/include/podkop_tags_full_test.go
+@@ -2,4 +2,16 @@
+ 
+ package include
+ 
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
+ const podkopFull = true
++
++func TestPodkopFullFeaturesLoad(t *testing.T) {
++	for _, testCase := range podkopFullFeatures {
++		require.NoError(t, newBox(testCase.config), testCase.config)
++	}
++}
+diff --git a/include/podkop_tags_slim_test.go b/include/podkop_tags_slim_test.go
+index f4ea386f5..96d55efa1 100644
+--- a/include/podkop_tags_slim_test.go
++++ b/include/podkop_tags_slim_test.go
+@@ -2,4 +2,17 @@
+ 
+ package include
+ 
++import (
++	"testing"
++
++	"github.com/stretchr/testify/require"
++)
++
+ const podkopFull = false
++
++func TestPodkopFullFeaturesRefused(t *testing.T) {
++	for _, testCase := range podkopFullFeatures {
++		err := newBox(testCase.config)
++		require.ErrorContains(t, err, testCase.feature+notIncludedFull, testCase.config)
++	}
++}
+diff --git a/include/podkop_test.go b/include/podkop_test.go
+index e8892b9c7..45fe1921c 100644
+--- a/include/podkop_test.go
++++ b/include/podkop_test.go
+@@ -4,7 +4,16 @@ package include
+ 
+ import (
+ 	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"math/big"
++	"strconv"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/sagernet/sing-box"
+ 	"github.com/sagernet/sing-box/experimental/deprecated"
+@@ -117,3 +126,66 @@ func TestPodkopNaiveOutbound(t *testing.T) {
+ 		require.ErrorContains(t, err, "rebuild with -tags with_naive_outbound")
+ 	}
+ }
++
++// What podkop-engine leaves out and podkop-engine-full has (podkop_slim without podkop_full):
++// a configuration that asks for it is refused when it is loaded, with the message of its
++// feature followed by notIncludedFull (podkop_tags_slim_test.go), and podkop-engine-full loads it
++// (podkop_tags_full_test.go).
++var podkopFullFeatures = []struct {
++	config  string
++	feature string
++}{
++	{`{"route": {"find_neighbor": true}}`, neighborFeature},
++	{`{"route": {"rules": [{"source_mac_address": ["00:11:22:33:44:55"], "action": "reject"}]}}`, neighborFeature},
++	{`{"route": {"rules": [{"type": "logical", "mode": "or", "rules": [{"source_hostname": ["laptop"]}, {"domain": ["example.com"]}], "action": "reject"}]}}`, neighborFeature},
++	{`{"dns": {"rules": [{"source_mac_address": ["00:11:22:33:44:55"], "action": "reject"}]}}`, neighborFeature},
++	{`{"dns": {"servers": [{"type": "local", "tag": "local", "neighbor_domain": [".lan"]}]}}`, neighborFeature},
++	{`{"dns": {"rules": [{"domain": ["example.com"], "action": "predefined", "answer": ["example.com. IN A 192.0.2.1"]}]}}`, "DNS record as text"},
++	{`{"outbounds": [{"type": "vless", ` + testServer + `, ` + testUUID + `, "tls": {"enabled": true, "server_name": "example.com", "kernel_tx": true}}]}`, kernelTLSFeature},
++	{`{"outbounds": [{"type": "trojan", ` + testServer + `, "password": "p", "tls": {"enabled": true, "server_name": "example.com", "utls": {"enabled": true, "fingerprint": "chrome"}, "kernel_rx": true}}]}`, kernelTLSFeature},
++	{`{"outbounds": [{"type": "hysteria2", ` + testServer + `, "password": "p", "tls": {"enabled": true, "server_name": "example.com", "kernel_tx": true}}]}`, kernelTLSFeature},
++	{`{"dns": {"servers": [{"type": "tls", "tag": "dot", "server": "127.0.0.1", "tls": {"kernel_tx": true}}]}}`, kernelTLSFeature},
++	{`{"inbounds": [{"type": "mixed", "listen": "127.0.0.1", "listen_port": 0, "tls": {"enabled": true, ` + testCertificate + `, "kernel_tx": true}}]}`, kernelTLSFeature},
++	{`{"outbounds": [{"type": "hysteria2", "password": "p", "tls": {"enabled": true, "server_name": "example.com"}, ` + testRealm + `, "port_mapping": {"enabled": true}}}]}`, "hysteria2 realm port_mapping"},
++}
++
++const (
++	neighborFeature  = "neighbor resolver (find_neighbor, source_mac_address, source_hostname, neighbor_domain)"
++	kernelTLSFeature = "kernel TLS (kernel_tx, kernel_rx)"
++	testRealm        = `"realm": {"server_url": "https://realm.example.com", "realm_id": "r1", "stun_servers": ["192.0.2.1:3478"]`
++)
++
++// The realm of a hysteria2 outbound works in podkop-engine too; only its port mapping is left out.
++func TestPodkopHysteria2Realm(t *testing.T) {
++	for _, portMapping := range []string{``, `, "port_mapping": {"enabled": false}`} {
++		outbound := `{"type": "hysteria2", "password": "p", "tls": {"enabled": true, "server_name": "example.com"}, ` + testRealm + portMapping + `}}`
++		require.NoError(t, newBox(`{"outbounds": [`+outbound+`]}`), outbound)
++	}
++}
++
++// testCertificate is the certificate and key options of a TLS server: a self-signed
++// certificate made for the tests.
++var testCertificate = func() string {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		panic(err)
++	}
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: "example.com"},
++		DNSNames:     []string{"example.com"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++	}
++	certificate, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		panic(err)
++	}
++	keyBytes, err := x509.MarshalPKCS8PrivateKey(key)
++	if err != nil {
++		panic(err)
++	}
++	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate})
++	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes})
++	return `"certificate": [` + strconv.Quote(string(certificatePEM)) + `], "key": [` + strconv.Quote(string(keyPEM)) + `]`
++}()
+diff --git a/option/dns_record.go b/option/dns_record.go
+index fe93dabc4..4ddf91e9e 100644
+--- a/option/dns_record.go
++++ b/option/dns_record.go
+@@ -4,7 +4,6 @@ import (
+ 	"cmp"
+ 	"encoding/base64"
+ 	"slices"
+-	"strings"
+ 
+ 	"github.com/sagernet/sing-box/schema"
+ 	"github.com/sagernet/sing/common/buf"
+@@ -133,16 +132,6 @@ func (o *DNSRecordOptions) UnmarshalJSON(data []byte) error {
+ 	return nil
+ }
+ 
+-func parseDNSRecord(stringValue string) (dns.RR, error) {
+-	if len(stringValue) > 0 && stringValue[len(stringValue)-1] != '\n' {
+-		stringValue += "\n"
+-	}
+-	parser := dns.NewZoneParser(strings.NewReader(stringValue), "", "")
+-	parser.SetDefaultTTL(defaultDNSRecordTTL)
+-	record, _ := parser.Next()
+-	return record, parser.Err()
+-}
+-
+ func (o *DNSRecordOptions) unmarshalBase64(binary []byte) error {
+ 	record, _, err := dns.UnpackRR(binary, 0)
+ 	if err != nil {
+diff --git a/option/dns_record_slim_test.go b/option/dns_record_slim_test.go
+new file mode 100644
+index 000000000..81da0f8cb
+--- /dev/null
++++ b/option/dns_record_slim_test.go
+@@ -0,0 +1,26 @@
++//go:build podkop_slim && !podkop_full
++
++package option
++
++import (
++	"encoding/base64"
++	"testing"
++
++	"github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// podkop_slim without podkop_full: a record as text is refused, one as base64 of its wire
++// format is read.
++func TestDNSRecordOptionsTextNotIncluded(t *testing.T) {
++	var value DNSRecordOptions
++	err := value.UnmarshalJSON([]byte(`"example.com. 600 IN A 192.0.2.1"`))
++	require.ErrorContains(t, err, "DNS record as text is not included in this build (podkop_slim), install podkop-engine-full")
++
++	record := &dns.A{Hdr: dns.RR_Header{Name: "example.com.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 600}, A: []byte{192, 0, 2, 1}}
++	buffer := make([]byte, dns.Len(record))
++	offset, err := dns.PackRR(record, buffer, 0, nil, false)
++	require.NoError(t, err)
++	require.NoError(t, value.UnmarshalJSON([]byte(`"`+base64.StdEncoding.EncodeToString(buffer[:offset])+`"`)))
++	require.True(t, value.Match(record))
++}
+diff --git a/option/dns_record_test.go b/option/dns_record_test.go
+index 759ef5fc5..efed8b9f7 100644
+--- a/option/dns_record_test.go
++++ b/option/dns_record_test.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim || podkop_full
++
+ package option
+ 
+ import (
+diff --git a/option/dns_record_text.go b/option/dns_record_text.go
+new file mode 100644
+index 000000000..551d60d06
+--- /dev/null
++++ b/option/dns_record_text.go
+@@ -0,0 +1,19 @@
++//go:build !podkop_slim || podkop_full
++
++package option
++
++import (
++	"strings"
++
++	"github.com/miekg/dns"
++)
++
++func parseDNSRecord(stringValue string) (dns.RR, error) {
++	if len(stringValue) > 0 && stringValue[len(stringValue)-1] != '\n' {
++		stringValue += "\n"
++	}
++	parser := dns.NewZoneParser(strings.NewReader(stringValue), "", "")
++	parser.SetDefaultTTL(defaultDNSRecordTTL)
++	record, _ := parser.Next()
++	return record, parser.Err()
++}
+diff --git a/option/dns_record_text_slim.go b/option/dns_record_text_slim.go
+new file mode 100644
+index 000000000..da5bf9a18
+--- /dev/null
++++ b/option/dns_record_text_slim.go
+@@ -0,0 +1,17 @@
++//go:build podkop_slim && !podkop_full
++
++package option
++
++import (
++	E "github.com/sagernet/sing/common/exceptions"
++
++	"github.com/miekg/dns"
++)
++
++// podkop_slim without podkop_full (podkop-engine) leaves out DNS records written as text
++// (predefined answers, response_answer and the like): their parser is the zone file parser of
++// github.com/miekg/dns. A record in the wire format, written as base64, is read as in the other
++// builds. podkop writes neither: its predefined answers are an rcode only.
++func parseDNSRecord(string) (dns.RR, error) {
++	return nil, E.New("DNS record as text is not included in this build (podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full (or write the record as base64 of its wire format)")
++}
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+index ad1350437..74ecd4cc3 100644
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -51,6 +51,10 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	if options.TLS == nil || !options.TLS.Enabled {
+ 		return nil, C.ErrTLSRequired
+ 	}
++	// podkop-engine: a build without the port mapping of a realm refuses it (realm_portmap_slim.go)
++	if options.Realm != nil && options.Realm.PortMapping != nil && options.Realm.PortMapping.Enabled && errRealmPortMappingNotIncluded != nil {
++		return nil, errRealmPortMappingNotIncluded
++	}
+ 	tlsServerAddress, tlsOptions, err := outboundTLSOptions(options)
+ 	if err != nil {
+ 		return nil, err
+diff --git a/protocol/hysteria2/realm_portmap.go b/protocol/hysteria2/realm_portmap.go
+new file mode 100644
+index 000000000..85f5c1aad
+--- /dev/null
++++ b/protocol/hysteria2/realm_portmap.go
+@@ -0,0 +1,7 @@
++//go:build !podkop_slim || podkop_full
++
++package hysteria2
++
++// errRealmPortMappingNotIncluded is set where the build left the port mapping of a realm out
++// (podkop-engine, realm_portmap_slim.go).
++var errRealmPortMappingNotIncluded error
+diff --git a/protocol/hysteria2/realm_portmap_slim.go b/protocol/hysteria2/realm_portmap_slim.go
+new file mode 100644
+index 000000000..5940a844f
+--- /dev/null
++++ b/protocol/hysteria2/realm_portmap_slim.go
+@@ -0,0 +1,18 @@
++//go:build podkop_slim && !podkop_full
++
++package hysteria2
++
++import (
++	"github.com/sagernet/sing-quic/hysteria2/realm"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// podkop_slim without podkop_full (podkop-engine) leaves out the port mapping of a realm: in
++// sing-quic's realm it is a stub with the same tags (portmap_stub.go), so that github.com/libp2p/go-nat
++// with goupnp, go-nat-pmp, go-ssdp and go-netroute stays out of the build. The realm itself works.
++// An outbound whose realm turns port_mapping on is refused when it is created, not when the
++// mapping is tried.
++var errRealmPortMappingNotIncluded = E.New("hysteria2 realm port_mapping is not included in this build (podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full")
++
++// sing-quic is built with its stub of the port mapping in this build
++var _ = realm.ErrPortMappingNotIncluded
+diff --git a/route/neighbor_podkop.go b/route/neighbor_podkop.go
+new file mode 100644
+index 000000000..a12e67faa
+--- /dev/null
++++ b/route/neighbor_podkop.go
+@@ -0,0 +1,7 @@
++//go:build !linux || !podkop_slim || podkop_full
++
++package route
++
++// errNeighborResolverNotIncluded is set where the build left the neighbor resolver out
++// (podkop-engine, neighbor_podkop_slim.go).
++var errNeighborResolverNotIncluded error
+diff --git a/route/neighbor_podkop_slim.go b/route/neighbor_podkop_slim.go
+new file mode 100644
+index 000000000..216a1c17d
+--- /dev/null
++++ b/route/neighbor_podkop_slim.go
+@@ -0,0 +1,20 @@
++//go:build linux && podkop_slim && !podkop_full
++
++package route
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/logger"
++)
++
++// podkop_slim without podkop_full (podkop-engine) leaves out the neighbor resolver of Linux: the
++// neighbor table over rtnetlink and the watch of the DHCP lease files. A configuration that needs
++// it (route.find_neighbor, source_mac_address or source_hostname in a rule or a DNS rule, or the
++// neighbor_domain of a local DNS server) is refused when the router is created, so that it fails
++// at check and at start instead of a rule that never matches.
++var errNeighborResolverNotIncluded = E.New("neighbor resolver (find_neighbor, source_mac_address, source_hostname, neighbor_domain) is not included in this build (podkop_slim), install podkop-engine-full or rebuild with -tags podkop_full")
++
++func newNeighborResolver(_ logger.ContextLogger, _ []string) (adapter.NeighborResolver, error) {
++	return nil, errNeighborResolverNotIncluded
++}
+diff --git a/route/neighbor_resolver_linux.go b/route/neighbor_resolver_linux.go
+index 6f01b8451..8ef1c6c34 100644
+--- a/route/neighbor_resolver_linux.go
++++ b/route/neighbor_resolver_linux.go
+@@ -1,4 +1,4 @@
+-//go:build linux
++//go:build linux && (!podkop_slim || podkop_full)
+ 
+ package route
+ 
+diff --git a/route/neighbor_table_linux.go b/route/neighbor_table_linux.go
+index 14fa1aed3..811acb9ce 100644
+--- a/route/neighbor_table_linux.go
++++ b/route/neighbor_table_linux.go
+@@ -1,4 +1,4 @@
+-//go:build linux
++//go:build linux && (!podkop_slim || podkop_full)
+ 
+ package route
+ 
+diff --git a/route/router.go b/route/router.go
+index a300311b5..02aca33f6 100644
+--- a/route/router.go
++++ b/route/router.go
+@@ -80,6 +80,10 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.Route
+ }
+ 
+ func (r *Router) Initialize(rules []option.Rule, ruleSets []option.RuleSet) error {
++	// podkop-engine: a build without the neighbor resolver refuses a configuration that needs it
++	if r.needFindNeighbor && errNeighborResolverNotIncluded != nil && !(r.platformInterface != nil && r.platformInterface.UsePlatformNeighborResolver()) {
++		return errNeighborResolverNotIncluded
++	}
+ 	for i, options := range rules {
+ 		err := R.ValidateNoNestedRuleActions(options)
+ 		if err != nil {
+diff --git a/service/powerreport/manager.go b/service/powerreport/manager.go
+index d10b6c0ed..6048bfc14 100644
+--- a/service/powerreport/manager.go
++++ b/service/powerreport/manager.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package powerreport
+ 
+ import (
+diff --git a/service/powerreport/podkop_slim.go b/service/powerreport/podkop_slim.go
+new file mode 100644
+index 000000000..dd971a5fb
+--- /dev/null
++++ b/service/powerreport/podkop_slim.go
+@@ -0,0 +1,115 @@
++//go:build podkop_slim
++
++package powerreport
++
++import (
++	"time"
++
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/logger"
++)
++
++// The power reports are left out of a build with the tag podkop_slim (podkop-engine). Only the
++// graphical clients (libbox, boxdd) put a Manager into the context; the dialer, the DNS router
++// and the daemon ask for one and, in sing-box run, find none, so the recorder never runs there.
++// The API stays: a Manager refuses to start and has no Recorder, and the methods of a Recorder
++// and of a TrafficCounter do nothing.
++
++const (
++	DraftDirectoryName   = "power_draft"
++	ReportsDirectoryName = "power_reports"
++)
++
++type TrafficKind string
++
++const (
++	TrafficOutbound     TrafficKind = "outbound"
++	TrafficEndpoint     TrafficKind = "endpoint"
++	TrafficDNSTransport TrafficKind = "dns"
++)
++
++type Options struct {
++	BasePath         string
++	Logger           logger.Logger
++	Metadata         any
++	OwnerCallback    func(path string)
++	LogCallback      func() []byte
++	ProfileCallback  func(path string)
++	GateInterval     time.Duration
++	SampleInterval   time.Duration
++	FlushInterval    time.Duration
++	FallbackInterval time.Duration
++}
++
++type Manager struct{}
++
++func NewManager() *Manager {
++	return &Manager{}
++}
++
++func (m *Manager) Start(options Options) error {
++	return E.New("power reports are not included in this build (podkop_slim)")
++}
++
++func (m *Manager) Close() error {
++	return nil
++}
++
++func (m *Manager) Recorder() *Recorder {
++	return nil
++}
++
++type Recorder struct{}
++
++func (r *Recorder) Start() error {
++	return nil
++}
++
++func (r *Recorder) Close() error {
++	return nil
++}
++
++func (r *Recorder) Touch(direction Direction, size int, by *Attribution) {
++}
++
++func (r *Recorder) CountDNSQuery(domain string) {
++}
++
++func (r *Recorder) RecordPauseEvent(event int) {
++}
++
++func (r *Recorder) RecordScreenState(on bool) {
++}
++
++func (r *Recorder) CountConnectionOpened() {
++}
++
++func (r *Recorder) RecordServiceStart(createdAt time.Time, reload bool) {
++}
++
++func (r *Recorder) RecordDeviceSleep() {
++}
++
++func (r *Recorder) RecordDeviceWake() {
++}
++
++func (r *Recorder) UpdateNetworkType(networkType string) {
++}
++
++func (r *Recorder) UpdateNetworkPath(description string) {
++}
++
++func (r *Recorder) TrafficCounter(kind TrafficKind, tag string) *TrafficCounter {
++	return nil
++}
++
++type TrafficCounter struct{}
++
++func (c *TrafficCounter) CountDial() {
++}
++
++func (c *TrafficCounter) CountIn(n int64) {
++}
++
++func (c *TrafficCounter) CountOut(n int64) {
++}
+diff --git a/service/powerreport/podkop_slim_test.go b/service/powerreport/podkop_slim_test.go
+new file mode 100644
+index 000000000..d1f166876
+--- /dev/null
++++ b/service/powerreport/podkop_slim_test.go
+@@ -0,0 +1,30 @@
++//go:build podkop_slim
++
++package powerreport
++
++import (
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The power reports of podkop_slim: a Manager refuses to start and has no Recorder, and the
++// methods the dialer, the DNS router and the daemon call do nothing.
++func TestPodkopSlimPowerReports(t *testing.T) {
++	manager := NewManager()
++	require.ErrorContains(t, manager.Start(Options{BasePath: t.TempDir()}), "power reports are not included in this build (podkop_slim)")
++	require.Nil(t, manager.Recorder())
++	require.NoError(t, manager.Close())
++	recorder := manager.Recorder()
++	counter := recorder.TrafficCounter(TrafficOutbound, "proxy")
++	require.Nil(t, counter)
++	counter.CountDial()
++	counter.CountIn(1)
++	counter.CountOut(1)
++	recorder.CountConnectionOpened()
++	recorder.Touch(DirectionOutbound, 1, &Attribution{Outbound: "proxy"})
++	recorder.CountDNSQuery("example.com")
++	recorder.RecordServiceStart(time.Now(), false)
++	recorder.RecordPauseEvent(0)
++}
+diff --git a/service/powerreport/recorder.go b/service/powerreport/recorder.go
+index abe8be959..78638f183 100644
+--- a/service/powerreport/recorder.go
++++ b/service/powerreport/recorder.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package powerreport
+ 
+ import (
+diff --git a/service/powerreport/traffic.go b/service/powerreport/traffic.go
+index 5b530403e..ec6f3ec3c 100644
+--- a/service/powerreport/traffic.go
++++ b/service/powerreport/traffic.go
+@@ -1,3 +1,5 @@
++//go:build !podkop_slim
++
+ package powerreport
+ 
+ import "sync/atomic"
+-- 
+2.53.0
+

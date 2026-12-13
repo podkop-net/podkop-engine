@@ -1,7 +1,7 @@
-From 116dde572a172515c268ab31f8d2c1dde7a412af Mon Sep 17 00:00:00 2001
+From 78deae9d05d235fef9062626d3b5b5bc6cd0a039 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 54/82] domainset: the names of rule-sets in a compact trie
+Subject: [PATCH 54/83] domainset: the names of rule-sets in a compact trie
 
 The domain matcher of rule-sets built with a fraction of the memory of sing's: a trie whose levels
 are keys one after another and a bit a node, read from the source format in one pass, on 32-bit
@@ -2775,12 +2775,12 @@ index 7e6484ea8..b241c1898 100644
  	var domainHost string
  	if metadata.Domain != "" {
 diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
-index 964cf970a..7e8cc2438 100644
+index 2b737762b..144bc5a3c 100644
 --- a/route/rule/rule_set_local.go
 +++ b/route/rule/rule_set_local.go
-@@ -9,6 +9,8 @@ import (
+@@ -8,6 +8,8 @@ import (
+ 	"sync/atomic"
  
- 	"github.com/sagernet/fswatch"
  	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/domainset"
 +	"github.com/sagernet/sing-box/common/ruletext"

@@ -1,7 +1,7 @@
-From e2ced395c86f6c05e912c6d8e394daeb12831866 Mon Sep 17 00:00:00 2001
+From 86c4bd43b5dc1de59b879878d78c1562430f127e Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 44/82] route: no direct dial back to the inbound a connection
+Subject: [PATCH 44/83] route: no direct dial back to the inbound a connection
  came in on
 
 A direct dial back to the inbound a connection came in on is refused, and the refusals are counted,
@@ -88,10 +88,10 @@ index 603ba6882..3c24e2cbb 100644
  	i.udpNat.Purge()
  }
 diff --git a/route/route.go b/route/route.go
-index a45b65bbc..4de4818a6 100644
+index 4d2c9a400..e6858b25d 100644
 --- a/route/route.go
 +++ b/route/route.go
-@@ -153,6 +153,10 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+@@ -155,6 +155,10 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
  		buf.ReleaseMulti(buffers)
  		return err
  	}
@@ -102,7 +102,7 @@ index a45b65bbc..4de4818a6 100644
  	for _, buffer := range slices.Backward(buffers) {
  		conn = bufio.NewCachedConn(conn, buffer)
  	}
-@@ -328,6 +332,10 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+@@ -330,6 +334,10 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
  		N.ReleaseMultiPacketBuffer(packetBuffers)
  		return err
  	}
@@ -113,7 +113,7 @@ index a45b65bbc..4de4818a6 100644
  	for _, buffer := range slices.Backward(packetBuffers) {
  		conn = bufio.NewCachedPacketConn(conn, buffer.Buffer, buffer.Destination)
  		N.PutPacketBuffer(buffer)
-@@ -644,6 +652,44 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
+@@ -646,6 +654,44 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
  	return nil
  }
  

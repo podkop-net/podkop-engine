@@ -1,7 +1,7 @@
-From e14b039b6e4fb51a492a9b477f6a1dfca3e5e6ea Mon Sep 17 00:00:00 2001
+From 542d40c1822f56b3f76f515822402470818d91af Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 38/82] rule-set: the download, the start and the update of
+Subject: [PATCH 38/83] rule-set: the download, the start and the update of
  remote rule-sets
 
 A remote rule-set starts empty when its first download fails and retries, its fetch is bounded by
@@ -41,6 +41,14 @@ the text that is parsed, for a remote list and for a file, at the start and at
 an update. The turn went by what a set held: sets that held nothing (a start
 without a cache) and the lists the start reads were parsed five at a time.
 
+Since r32 (sing-box 1.14.8) upstream watches the files of local rule-sets
+with one watcher of the updater instead of one in each set, and reloads a set
+through its updateOnce. A set closed while a reload runs still keeps no rules
+(the flag closed under the lock Close takes), and the file is parsed in its
+turn as before. An updater that holds local rule-sets alone runs no loop:
+UpdateNow returns an empty summary at once instead of waiting for a loop that
+never answers.
+
 Pdk-Feature: rule-set
 Pdk-Zone: core
 Pdk-Layer: 04
@@ -57,7 +65,7 @@ Pdk-Layer: 04
  route/rule/rule_set_heavy_test.go             |  80 +++++
  route/rule/rule_set_hook.go                   |  65 ++++
  route/rule/rule_set_hook_test.go              |  74 +++++
- route/rule/rule_set_local.go                  |  26 +-
+ route/rule/rule_set_local.go                  |  23 +-
  route/rule/rule_set_local_race_test.go        |  63 ++++
  route/rule/rule_set_process_test.go           |  24 ++
  route/rule/rule_set_remote.go                 | 174 ++--------
@@ -73,11 +81,11 @@ Pdk-Layer: 04
  route/rule/rule_set_start_empty_test.go       | 139 ++++++++
  route/rule/rule_set_start_test.go             |  52 +++
  route/rule/rule_set_update_log_test.go        | 101 ++++++
- route/rule/rule_set_updater.go                |  61 +---
- route/rule/rule_set_updater_loop.go           | 256 +++++++++++++++
- route/rule/rule_set_updater_test.go           | 161 ++++++++++
- route/rule/rule_set_updater_times_test.go     | 165 ++++++++++
- 32 files changed, 2777 insertions(+), 215 deletions(-)
+ route/rule/rule_set_updater.go                |  55 +---
+ route/rule/rule_set_updater_loop.go           | 260 +++++++++++++++
+ route/rule/rule_set_updater_test.go           | 162 ++++++++++
+ route/rule/rule_set_updater_times_test.go     | 166 ++++++++++
+ 32 files changed, 2778 insertions(+), 211 deletions(-)
  create mode 100644 common/domainset/stop_test.go
  create mode 100644 common/httpclient/dial_context_test.go
  create mode 100644 common/ruletext/stop_test.go
@@ -414,7 +422,7 @@ index 000000000..90c260238
 +	require.True(t, time.Unix(100, 0).Equal(saved.LastUpdated), "the content is not written again")
 +}
 diff --git a/route/router.go b/route/router.go
-index c10f12109..6559ba5da 100644
+index 333366ff5..61ce9c983 100644
 --- a/route/router.go
 +++ b/route/router.go
 @@ -262,6 +262,15 @@ func (r *Router) RuleSet(tag string) (adapter.RuleSet, bool) {
@@ -912,10 +920,10 @@ index 000000000..442d6f697
 +	require.Contains(t, lines[1], "exit status 127")
 +}
 diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
-index a5777bf77..964cf970a 100644
+index 8d94723cb..2b737762b 100644
 --- a/route/rule/rule_set_local.go
 +++ b/route/rule/rule_set_local.go
-@@ -14,7 +14,6 @@ import (
+@@ -13,7 +13,6 @@ import (
  	"github.com/sagernet/sing-box/option"
  	"github.com/sagernet/sing/common"
  	E "github.com/sagernet/sing/common/exceptions"
@@ -923,20 +931,20 @@ index a5777bf77..964cf970a 100644
  	"github.com/sagernet/sing/common/logger"
  	"github.com/sagernet/sing/common/x/list"
  	"github.com/sagernet/sing/service/filemanager"
-@@ -32,6 +31,7 @@ type LocalRuleSet struct {
+@@ -31,6 +30,7 @@ type LocalRuleSet struct {
  	fileFormat string
- 	watcher    *fswatch.Watcher
+ 	path       string
  	access     sync.Mutex
 +	closed     bool
  	callbacks  list.List[adapter.RuleSetUpdateCallback]
  	refs       atomic.Int32
  }
-@@ -94,6 +94,12 @@ func (s *LocalRuleSet) StartContext(ctx context.Context, startContext *adapter.H
+@@ -84,6 +84,12 @@ func (s *LocalRuleSet) updateOnce() {
  }
  
- func (s *LocalRuleSet) reloadFile(path string) error {
+ func (s *LocalRuleSet) reloadFile() error {
 +	// one big list at a time (podkop-engine, rule_set_heavy.go)
-+	release, err := parseTurnOfFile(s.ctx, path)
++	release, err := parseTurnOfFile(s.ctx, s.path)
 +	if err != nil {
 +		return err
 +	}
@@ -944,7 +952,7 @@ index a5777bf77..964cf970a 100644
  	var ruleSet option.PlainRuleSetCompat
  	switch s.fileFormat {
  	case C.RuleSetFormatSource, "":
-@@ -101,7 +107,7 @@ func (s *LocalRuleSet) reloadFile(path string) error {
+@@ -91,7 +97,7 @@ func (s *LocalRuleSet) reloadFile() error {
  		if err != nil {
  			return err
  		}
@@ -953,7 +961,7 @@ index a5777bf77..964cf970a 100644
  		if err != nil {
  			return err
  		}
-@@ -149,8 +155,14 @@ func (s *LocalRuleSet) reloadRules(headlessRules []option.HeadlessRule) error {
+@@ -139,8 +145,14 @@ func (s *LocalRuleSet) reloadRules(headlessRules []option.HeadlessRule) error {
  	if err != nil {
  		return err
  	}
@@ -969,7 +977,7 @@ index a5777bf77..964cf970a 100644
  	callbacks := s.callbacks.Array()
  	s.access.Unlock()
  	for _, callback := range callbacks {
-@@ -179,7 +191,7 @@ func (s *LocalRuleSet) DecRef() {
+@@ -169,7 +181,7 @@ func (s *LocalRuleSet) DecRef() {
  
  func (s *LocalRuleSet) Cleanup() {
  	if s.refs.Load() == 0 {
@@ -978,20 +986,17 @@ index a5777bf77..964cf970a 100644
  	}
  }
  
-@@ -196,8 +208,12 @@ func (s *LocalRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSetU
+@@ -186,7 +198,10 @@ func (s *LocalRuleSet) UnregisterCallback(element *list.Element[adapter.RuleSetU
  }
  
  func (s *LocalRuleSet) Close() error {
-+	err := common.Close(common.PtrOrNil(s.watcher))
 +	s.access.Lock()
 +	s.closed = true
  	s.content.Store(&ruleSetContent{})
--	return common.Close(common.PtrOrNil(s.watcher))
 +	s.access.Unlock()
-+	return err
+ 	return nil
  }
  
- func (s *LocalRuleSet) Match(metadata *adapter.InboundContext) bool {
 diff --git a/route/rule/rule_set_local_race_test.go b/route/rule/rule_set_local_race_test.go
 new file mode 100644
 index 000000000..3d1e21697
@@ -2786,22 +2791,23 @@ index 000000000..adafc6d13
 +	return count
 +}
 diff --git a/route/rule/rule_set_updater.go b/route/rule/rule_set_updater.go
-index 66148c620..58e3241dd 100644
+index 26c87fb15..95527131a 100644
 --- a/route/rule/rule_set_updater.go
 +++ b/route/rule/rule_set_updater.go
-@@ -2,8 +2,6 @@ package rule
- 
+@@ -3,9 +3,7 @@ package rule
  import (
  	"context"
+ 	"maps"
 -	"runtime"
+ 	"slices"
 -	"time"
  
+ 	"github.com/sagernet/fswatch"
  	"github.com/sagernet/sing-box/adapter"
- )
-@@ -12,6 +10,12 @@ type RuleSetUpdater struct {
- 	ctx      context.Context
- 	cancel   context.CancelFunc
- 	ruleSets []*RemoteRuleSet
+@@ -21,6 +19,12 @@ type RuleSetUpdater struct {
+ 	ruleSets      []*RemoteRuleSet
+ 	localRuleSets []*LocalRuleSet
+ 	watcher       *fswatch.Watcher
 +	// requests are updates asked for now, each with where to answer
 +	requests chan chan RuleSetUpdateSummary
 +	// networkReset: sing-box is on another network (ResetNetwork)
@@ -2810,26 +2816,20 @@ index 66148c620..58e3241dd 100644
 +	times ruleSetTimes
  }
  
- func NewRuleSetUpdater(ctx context.Context, ruleSets []adapter.RuleSet) *RuleSetUpdater {
-@@ -27,9 +31,12 @@ func NewRuleSetUpdater(ctx context.Context, ruleSets []adapter.RuleSet) *RuleSet
- 	}
- 	ctx, cancel := context.WithCancel(ctx)
- 	return &RuleSetUpdater{
--		ctx:      ctx,
--		cancel:   cancel,
--		ruleSets: remoteRuleSets,
-+		ctx:          ctx,
-+		cancel:       cancel,
-+		ruleSets:     remoteRuleSets,
-+		requests:     make(chan chan RuleSetUpdateSummary),
-+		networkReset: make(chan struct{}, 1),
-+		times:        defaultRuleSetTimes(),
+ func NewRuleSetUpdater(ctx context.Context, logger logger.Logger, ruleSets []adapter.RuleSet) *RuleSetUpdater {
+@@ -48,6 +52,9 @@ func NewRuleSetUpdater(ctx context.Context, logger logger.Logger, ruleSets []ada
+ 		logger:        logger,
+ 		ruleSets:      remoteRuleSets,
+ 		localRuleSets: localRuleSets,
++		requests:      make(chan chan RuleSetUpdateSummary),
++		networkReset:  make(chan struct{}, 1),
++		times:         defaultRuleSetTimes(),
  	}
  }
  
-@@ -41,47 +48,3 @@ func (u *RuleSetUpdater) Close() error {
+@@ -94,47 +101,3 @@ func (u *RuleSetUpdater) Close() error {
  	u.cancel()
- 	return nil
+ 	return common.Close(common.PtrOrNil(u.watcher))
  }
 -
 -func (u *RuleSetUpdater) loopUpdate() {
@@ -2877,10 +2877,10 @@ index 66148c620..58e3241dd 100644
 -}
 diff --git a/route/rule/rule_set_updater_loop.go b/route/rule/rule_set_updater_loop.go
 new file mode 100644
-index 000000000..00d229449
+index 000000000..74259bd7b
 --- /dev/null
 +++ b/route/rule/rule_set_updater_loop.go
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,260 @@
 +package rule
 +
 +import (
@@ -2912,6 +2912,10 @@ index 000000000..00d229449
 +// ruleSetUpdateConcurrency rule-sets at a time; the next scheduled update of each is
 +// counted from now.
 +func (u *RuleSetUpdater) UpdateNow(ctx context.Context) (RuleSetUpdateSummary, error) {
++	if len(u.ruleSets) == 0 {
++		// local rule-sets only: the updater watches their files and runs no loop to ask
++		return RuleSetUpdateSummary{}, nil
++	}
 +	reply := make(chan RuleSetUpdateSummary, 1)
 +	select {
 +	case u.requests <- reply:
@@ -3139,10 +3143,10 @@ index 000000000..00d229449
 +}
 diff --git a/route/rule/rule_set_updater_test.go b/route/rule/rule_set_updater_test.go
 new file mode 100644
-index 000000000..0772e140f
+index 000000000..fe60839c7
 --- /dev/null
 +++ b/route/rule/rule_set_updater_test.go
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,162 @@
 +package rule
 +
 +import (
@@ -3156,6 +3160,7 @@ index 000000000..0772e140f
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common/logger"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -3186,7 +3191,7 @@ index 000000000..0772e140f
 +		set.lastUpdated = time.Now()
 +		sets[index] = set
 +	}
-+	updater := NewRuleSetUpdater(ctx, sets)
++	updater := NewRuleSetUpdater(ctx, logger.NOP(), sets)
 +	updater.Start()
 +
 +	time.Sleep(100 * time.Millisecond)
@@ -3210,7 +3215,7 @@ index 000000000..0772e140f
 +
 +// With no remote rule-set there is no updater, and nothing to wait for.
 +func TestRuleSetUpdaterWithoutRemoteRuleSets(t *testing.T) {
-+	require.Nil(t, NewRuleSetUpdater(context.Background(), nil))
++	require.Nil(t, NewRuleSetUpdater(context.Background(), logger.NOP(), nil))
 +}
 +
 +// Rule-sets due together are downloaded together, ruleSetUpdateConcurrency at a time: six
@@ -3241,7 +3246,7 @@ index 000000000..0772e140f
 +		set.lastUpdated = time.Now()
 +		sets[index] = set
 +	}
-+	updater := NewRuleSetUpdater(ctx, sets)
++	updater := NewRuleSetUpdater(ctx, logger.NOP(), sets)
 +	updater.Start()
 +	defer updater.Close()
 +	started := time.Now()
@@ -3293,7 +3298,7 @@ index 000000000..0772e140f
 +		}
 +		sets = append(sets, set)
 +	}
-+	updater := NewRuleSetUpdater(ctx, sets)
++	updater := NewRuleSetUpdater(ctx, logger.NOP(), sets)
 +	updater.Start()
 +	defer updater.Close()
 +	summary, err := updater.UpdateNow(ctx)
@@ -3306,10 +3311,10 @@ index 000000000..0772e140f
 +}
 diff --git a/route/rule/rule_set_updater_times_test.go b/route/rule/rule_set_updater_times_test.go
 new file mode 100644
-index 000000000..bcb3431d0
+index 000000000..df4b5e494
 --- /dev/null
 +++ b/route/rule/rule_set_updater_times_test.go
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,166 @@
 +package rule
 +
 +import (
@@ -3323,6 +3328,7 @@ index 000000000..bcb3431d0
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common/logger"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -3369,7 +3375,7 @@ index 000000000..bcb3431d0
 +	set.updateInterval = time.Hour
 +	set.lastUpdated = lastUpdated
 +	set.startedEmpty = lastUpdated.IsZero()
-+	updater := NewRuleSetUpdater(ctx, []adapter.RuleSet{set})
++	updater := NewRuleSetUpdater(ctx, logger.NOP(), []adapter.RuleSet{set})
 +	updater.times.retryFirst, updater.times.retryMost, updater.times.longestSleep = first, most, sleep
 +	if now != nil {
 +		updater.times.now = now

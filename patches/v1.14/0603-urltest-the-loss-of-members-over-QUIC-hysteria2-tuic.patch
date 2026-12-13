@@ -1,7 +1,7 @@
-From a49dbc64f2544a001f37036df2e37abdb165d770 Mon Sep 17 00:00:00 2001
+From 59df66150e3457d987f074ecd8c61c2091f2423a Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 12:55:34 +0300
-Subject: [PATCH 68/82] urltest: the loss of members over QUIC (hysteria2,
+Subject: [PATCH 69/83] urltest: the loss of members over QUIC (hysteria2,
  tuic)
 
 The loss mode counted a member's loss by the retransmissions of a TCP connection of its own to
@@ -981,10 +981,10 @@ index 2702324aa..edc86a3ee 100644
  
  func TestGroupModeOptions(t *testing.T) {
 diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
-index ad1350437..eb22a2a5c 100644
+index 74ecd4cc3..6f08b9016 100644
 --- a/protocol/hysteria2/outbound.go
 +++ b/protocol/hysteria2/outbound.go
-@@ -243,3 +243,19 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -247,3 +247,19 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	})
  	return nil
  }
