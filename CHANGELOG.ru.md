@@ -8,7 +8,7 @@
 изменение касалось одной линии. Что делает каждый патч — [docs/PATCHES.md](docs/PATCHES.md); опции — [docs/FEATURES.ru.md](docs/FEATURES.ru.md);
 полные заметки и пакеты — [выпуски на GitHub](https://github.com/podkop-net/podkop-engine/releases).
 
-## r32 — @DATE@
+## r32 — 2026-12-13
 
 sing-box 1.14.9
 
