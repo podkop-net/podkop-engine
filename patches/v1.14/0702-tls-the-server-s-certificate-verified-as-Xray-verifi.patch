@@ -1,4 +1,4 @@
-From ea269d7c639480b09d6e3736b0410a0a563698c4 Mon Sep 17 00:00:00 2001
+From 67568fee9c13d1f80837423c59d0ff1403ecf721 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 18:34:03 +0300
 Subject: [PATCH 71/83] tls: the server's certificate verified as Xray verifies

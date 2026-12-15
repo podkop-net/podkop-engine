@@ -1,4 +1,4 @@
-From 2eb149ba1ba448b05178809747074ff3a6dcf6d7 Mon Sep 17 00:00:00 2001
+From 37e53ab0efc231045a4157d9dd12ec948fcd33d1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 57/83] detector: what a block detector reads of each server
@@ -8,6 +8,12 @@ of the program that runs the box.
 
 Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   00935b403 detector: what a block detector reads of each server
+
+Since r33: the records close what a group took through some of its members, found by the chain of
+each connection, of one network or both, and with a time, only those that have received nothing
+since (Manager.CloseThrough, for the URL test group of 0410). It replaces CloseSilent, which went by
+the outbound a connection went out through: that also closed what other groups took through the
+same outbound, and missed what went through a member that is a group.
 
 Pdk-Feature: detector
 Pdk-Zone: core
@@ -21,8 +27,8 @@ Pdk-Layer: 04
  common/tls/detect_outcome.go                  | 158 +++++
  common/tls/detect_outcome_test.go             | 578 ++++++++++++++++++
  common/tls/reality_client.go                  |  67 ++
- common/trafficcontrol/detect_flows_test.go    | 433 +++++++++++++
- common/trafficcontrol/manager.go              | 266 ++++++++
+ common/trafficcontrol/detect_flows_test.go    | 522 ++++++++++++++++
+ common/trafficcontrol/manager.go              | 283 +++++++++
  common/trafficcontrol/tracker.go              | 125 +++-
  common/urltest/history_test.go                |  63 ++
  experimental/cachefile/detect_outcome.go      |  48 ++
@@ -31,7 +37,7 @@ Pdk-Layer: 04
  .../group/urltestgroup/urltest_detect_test.go | 188 ++++++
  route/conn.go                                 |   8 +
  route/conn_podkop_test.go                     | 190 ++++++
- 18 files changed, 2296 insertions(+), 3 deletions(-)
+ 18 files changed, 2402 insertions(+), 3 deletions(-)
  create mode 100644 adapter/detect_outcome.go
  create mode 100644 adapter/detect_outcome_test.go
  create mode 100644 common/tls/detect_outcome.go
@@ -1029,10 +1035,10 @@ index 7f81b3b02..c02bef9a7 100644
  
 diff --git a/common/trafficcontrol/detect_flows_test.go b/common/trafficcontrol/detect_flows_test.go
 new file mode 100644
-index 000000000..e6f4edd1f
+index 000000000..9596e7ba1
 --- /dev/null
 +++ b/common/trafficcontrol/detect_flows_test.go
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,522 @@
 +package trafficcontrol
 +
 +import (
@@ -1043,6 +1049,8 @@ index 000000000..e6f4edd1f
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common/bufio"
++	N "github.com/sagernet/sing/common/network"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -1377,31 +1385,118 @@ index 000000000..e6f4edd1f
 +	require.Empty(t, told)
 +}
 +
-+// CloseSilent closes the connections through an outbound that have received nothing since a
-+// time, and leaves those that have, and those of other outbounds.
-+func TestCloseSilent(t *testing.T) {
-+	manager := NewManager()
-+	silent := openFlow(t, manager, C.TypeVLESS, "s", 1000, 100)
-+	never := openFlow(t, manager, C.TypeVLESS, "s", 0, 100)
-+	other := openFlow(t, manager, C.TypeVLESS, "other", 1000, 100)
-+	silent.metadata.stamp.downloaded()
-+	other.metadata.stamp.downloaded()
-+	time.Sleep(20 * time.Millisecond)
-+	since := time.Now()
-+	time.Sleep(20 * time.Millisecond)
-+	active := openFlow(t, manager, C.TypeVLESS, "s", 1000, 100)
-+	active.metadata.stamp.downloaded()
-+	require.True(t, active.metadata.LastDownload().After(since))
-+	require.False(t, silent.metadata.LastDownload().After(since))
-+	// one made before the time that never received anything: as old as it is
-+	require.Equal(t, never.metadata.CreatedAt, never.metadata.LastDownload())
-+	require.Equal(t, 2, manager.CloseSilent("s", since))
-+	var left []string
-+	for _, connection := range manager.Connections() {
-+		left = append(left, connection.Outbound)
++// openThrough makes an open connection of the network whose chain is the tags, from the outbound it
++// went out through to the one its rule named, as TrackerMetadata.Chain names them.
++func openThrough(t *testing.T, manager *Manager, network string, tags ...string) Tracker {
++	t.Helper()
++	chain := make([]adapter.Outbound, len(tags))
++	for i, tag := range tags {
++		chain[len(tags)-1-i] = &detectTestOutbound{outboundType: C.TypeVLESS, tag: tag}
 +	}
-+	require.ElementsMatch(t, []string{"s", "other"}, left)
-+	require.Zero(t, manager.CloseSilent("s", since))
++	metadata := adapter.InboundContext{Network: network, OutboundChain: chain}
++	if network == N.NetworkUDP {
++		conn, err := net.ListenPacket("udp", "127.0.0.1:0")
++		require.NoError(t, err)
++		t.Cleanup(func() { conn.Close() })
++		return manager.RoutedPacketConnection(context.Background(), bufio.NewPacketConn(conn), metadata, nil, chain[0]).(Tracker)
++	}
++	client, server := net.Pipe()
++	t.Cleanup(func() {
++		client.Close()
++		server.Close()
++	})
++	return manager.RoutedConnection(context.Background(), client, metadata, nil, chain[0]).(Tracker)
++}
++
++// received marks the connection as having received something now.
++func received(tracker Tracker) {
++	metadata := tracker.Metadata()
++	if metadata.stamp != nil {
++		metadata.stamp.downloaded()
++	} else {
++		metadata.lastPacket.Store(detectClock())
++	}
++}
++
++func openIDs(manager *Manager) []string {
++	var ids []string
++	for _, connection := range manager.Connections() {
++		ids = append(ids, connection.ID.String())
++	}
++	return ids
++}
++
++func idsOf(trackers ...Tracker) []string {
++	ids := make([]string, len(trackers))
++	for i, tracker := range trackers {
++		ids[i] = tracker.Metadata().ID.String()
++	}
++	return ids
++}
++
++// CloseThrough finds the connections a group took through a member by the chain: the member is the
++// tag right before the group's, whether it is the outbound they went out through or a group of its
++// own; those of another group through the same server are not. Of the network asked, any when none.
++func TestCloseThroughChain(t *testing.T) {
++	for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++		t.Run(network, func(t *testing.T) {
++			manager := NewManager()
++			direct := openThrough(t, manager, network, "s", "G", "rule")
++			nested := openThrough(t, manager, network, "s", "tier", "G", "rule")
++			nestedOther := openThrough(t, manager, network, "x", "tier", "G", "rule")
++			otherGroup := openThrough(t, manager, network, "s", "H", "rule")
++			otherMember := openThrough(t, manager, network, "y", "G", "rule")
++			pinned := openThrough(t, manager, network, "s", "rule")
++			// s is a member of G, not of the tier's group: through the tier the member is the tier
++			require.Equal(t, 1, manager.CloseThrough("G", []string{"s"}, "", time.Time{}))
++			require.ElementsMatch(t, idsOf(nested, nestedOther, otherGroup, otherMember, pinned), openIDs(manager))
++			require.Equal(t, 2, manager.CloseThrough("G", []string{"tier"}, network, time.Time{}))
++			require.ElementsMatch(t, idsOf(otherGroup, otherMember, pinned), openIDs(manager))
++			require.Zero(t, manager.CloseThrough("G", []string{"s", "tier"}, "", time.Time{}))
++			require.Equal(t, 1, manager.CloseThrough("G", []string{"s", "y"}, "", time.Time{}))
++			require.ElementsMatch(t, idsOf(otherGroup, pinned), openIDs(manager))
++			require.NotContains(t, openIDs(manager), idsOf(direct)[0])
++		})
++	}
++}
++
++// Of the network asked only.
++func TestCloseThroughNetwork(t *testing.T) {
++	manager := NewManager()
++	tcp := openThrough(t, manager, N.NetworkTCP, "s", "G")
++	udp := openThrough(t, manager, N.NetworkUDP, "s", "G")
++	require.Equal(t, 1, manager.CloseThrough("G", []string{"s"}, N.NetworkUDP, time.Time{}))
++	require.ElementsMatch(t, idsOf(tcp), openIDs(manager))
++	require.Equal(t, 1, manager.CloseThrough("G", []string{"s"}, N.NetworkTCP, time.Time{}))
++	require.Empty(t, openIDs(manager))
++	require.NotContains(t, openIDs(manager), idsOf(udp)[0])
++}
++
++// With a time, those that have received nothing since: TCP by its stamp, UDP by its last packet, and
++// one that never received anything as old as it is; without, all of them.
++func TestCloseThroughSilent(t *testing.T) {
++	for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++		t.Run(network, func(t *testing.T) {
++			manager := NewManager()
++			silent := openThrough(t, manager, network, "s", "G")
++			never := openThrough(t, manager, network, "s", "G")
++			received(silent)
++			time.Sleep(20 * time.Millisecond)
++			since := time.Now()
++			time.Sleep(20 * time.Millisecond)
++			active := openThrough(t, manager, network, "s", "G")
++			received(active)
++			fresh := openThrough(t, manager, network, "s", "G")
++			require.True(t, active.Metadata().LastDownload().After(since))
++			require.False(t, silent.Metadata().LastDownload().After(since))
++			require.Equal(t, never.Metadata().CreatedAt, never.Metadata().LastDownload())
++			require.Equal(t, 2, manager.CloseThrough("G", []string{"s"}, "", since))
++			require.ElementsMatch(t, idsOf(active, fresh), openIDs(manager))
++			require.Zero(t, manager.CloseThrough("G", []string{"s"}, "", since))
++			require.Equal(t, 2, manager.CloseThrough("G", []string{"s"}, "", time.Time{}))
++			require.Empty(t, openIDs(manager))
++		})
++	}
 +}
 +
 +// A connection whose client ended the stream first, and whose server does not end it within
@@ -1467,7 +1562,7 @@ index 000000000..e6f4edd1f
 +	}
 +}
 diff --git a/common/trafficcontrol/manager.go b/common/trafficcontrol/manager.go
-index 34eb216b2..86985daf2 100644
+index 34eb216b2..ffa99bc1f 100644
 --- a/common/trafficcontrol/manager.go
 +++ b/common/trafficcontrol/manager.go
 @@ -1,11 +1,13 @@
@@ -1581,7 +1676,7 @@ index 34eb216b2..86985daf2 100644
  	m.eventSubscriber.Emit(ConnectionEvent{
  		Type:     ConnectionEventClosed,
  		ID:       metadata.ID,
-@@ -175,6 +252,195 @@ func (m *Manager) CloseAllConnections() {
+@@ -175,6 +252,212 @@ func (m *Manager) CloseAllConnections() {
  	})
  }
  
@@ -1727,22 +1822,39 @@ index 34eb216b2..86985daf2 100644
 +	return copied, true
 +}
 +
-+// CloseSilent closes the open connections through the outbound that have received nothing
-+// since the time, and returns how many (podkop-engine): for a group that has left an outbound
-+// that stopped answering. A connection that still receives is left alone.
-+func (m *Manager) CloseSilent(outbound string, since time.Time) int {
-+	var silent []Tracker
++// CloseThrough closes the open connections a group took through one of the members, and returns
++// how many (podkop-engine): for a group that has left a member that stopped answering, or come back
++// from its fallbacks. The chain of a connection names its outbounds from the one it went out through
++// to the one its rule named, so the member a group took it through is the tag right before the
++// group's own. That holds for any member: a server, a direct outbound, or a group whose connections
++// go out through any of its own members, and the connections another group took through the same
++// server are not those of this one. network is that of the connections, any when empty. With a
++// time, only those that have received nothing since are closed (one that never did counts from when
++// it was made); without, all of them.
++func (m *Manager) CloseThrough(group string, members []string, network string, silentSince time.Time) int {
++	var closing []Tracker
 +	m.connections.Range(func(_ uuid.UUID, tracker Tracker) bool {
 +		metadata := tracker.Metadata()
-+		if metadata.Outbound == outbound && !metadata.LastDownload().After(since) {
-+			silent = append(silent, tracker)
++		if (network == "" || metadata.Metadata.Network == network) && metadata.through(group, members) &&
++			(silentSince.IsZero() || !metadata.LastDownload().After(silentSince)) {
++			closing = append(closing, tracker)
 +		}
 +		return true
 +	})
-+	for _, tracker := range silent {
++	for _, tracker := range closing {
 +		tracker.Close()
 +	}
-+	return len(silent)
++	return len(closing)
++}
++
++// through tells whether the connection went through the group by one of the members.
++func (m *TrackerMetadata) through(group string, members []string) bool {
++	for i := 1; i < len(m.Chain); i++ {
++		if m.Chain[i] == group && slices.Contains(members, m.Chain[i-1]) {
++			return true
++		}
++	}
++	return false
 +}
 +
 +// DetectFlows returns what the block detector reads of the closed TCP connections, by outbound

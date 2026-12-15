@@ -385,6 +385,25 @@ an outage of the line that the system does not report (the link is up, the netwo
 not). The fallback itself stays: the engine cannot tell such an outage from servers that are all
 down.
 
+Since r33 the group also closes the connections it left where they should not stay; a new choice
+moves only the connections made after it. The same rules hold for every kind of member (a server, a
+`direct` outbound, a group used as a member) and for TCP and UDP alike; `block` and `dns` members are
+passed over. They need the records of connections, which the Clash API keeps.
+
+- When the group leaves a member whose test failed, what is still open through that member and has
+  received nothing since it stopped answering is closed. A connection that still receives is left
+  alone. Before, a `direct` member and a group were passed over: the UDP flow of a tunnel, which its
+  keepalive keeps open, stayed on a dead `direct` member while the group was on its fallback.
+- When the choice comes up the order of the group, back from the fallbacks to the `outbounds`, or
+  from a fallback to one before it in the list, what is open through the fallbacks after the new
+  choice is closed at the end of the next round, whether it receives or not, unless the choice went
+  down again in between; only the network whose choice moved. With an `interval` of 1m that is about
+  1 minute after the move. Before, such a connection stayed on the fallback for as long as it lived.
+- Only what this group took through the member is closed, found by the chain of outbounds of each
+  connection: the connections other groups took through the same outbound stay.
+- A group that carries connections is not idle: its rounds go on past `idle_timeout` while a
+  connection made through it is open.
+
 ### Download check
 
 A server behind a DPI that freezes connections after about 16 KB passes a URL test of a few hundred

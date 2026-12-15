@@ -1,4 +1,4 @@
-From 8344d780361b4fe313e7e194d7af0c5a56dc55fa Mon Sep 17 00:00:00 2001
+From 04d2fe2f9f30a7afd935001e547fb634d39ce131 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:05 +0300
 Subject: [PATCH 65/83] go.mod: quic-go of the podkop-engine fork, Chrome's

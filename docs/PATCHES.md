@@ -510,6 +510,20 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   of up to 16 KiB (a Shadowsocks chunk), that moment is seen up to a piece late, and a download
   throttled to 16 KB/s measured 20 KB/s on the stand and was not held. The member in use is tested
   as before: on a suspicion, or taken frozen.
+- r33: what the group closes (`urltest_close.go`), the same for every kind of member (a server, a
+  direct outbound, a group) and for TCP and UDP; block and DNS members are passed over. The
+  connections are found by their chain in the records of 0421: the member is the outbound right
+  before the group (`Manager.CloseThrough`), so those of a member that is a group are found and those
+  other groups took through the same outbound are left. A member the group left after its test
+  failed: what is open through it and has received nothing since 15 s before the failure is closed
+  (`closeSilent`, which r31 ran for servers only: direct members and groups were passed over, and it
+  went by the outbound a connection went out through). A move of the choice up the order of the group
+  (the outbounds, then the fallbacks in list order), back to an outbound or to a fallback before the
+  one it was on: what is open through the fallbacks after the new choice, of the network that moved,
+  is closed at the end of the round after (the first round that began half an interval after the
+  move at least, not while it runs), unless the choice went down again (`closeReturned`). A group
+  with a connection of its own open is not idle (`loopCheck`, `retryBlock`): a lasting connection
+  alone let the rounds stop `idle_timeout` after it was made.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -618,6 +632,9 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   the server, whether its client was waiting or not (a download writes nothing while it waits and
   leaves no cut), and `Manager.OnBandEnd` tells who listens; `DetectFlowsOf`; `CloseSilent` and
   `TrackerMetadata.LastDownload` (a packet connection too), for a group that has left an outbound.
+  Since r33 `CloseThrough(group, members, network, silentSince)` replaces `CloseSilent`: it finds the
+  connections a group took through some of its members by their chain, of one network or both, and,
+  with a time, only those that have received nothing since.
   A connection whose client ended the stream first and whose server's end did not follow within 3 s
   is kept there as given up (`adapter.LocalEOFMarker`, a hook in `route/conn.go`): through a server
   that cuts connections on the way it stays open for minutes, and its close told nothing in time.

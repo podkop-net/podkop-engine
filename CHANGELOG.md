@@ -8,6 +8,11 @@ previous release and what it means for a user; a line is named only where a chan
 line. What each patch does: [docs/PATCHES.md](docs/PATCHES.md); the options: [docs/FEATURES.md](docs/FEATURES.md);
 full notes and packages: [GitHub releases](https://github.com/podkop-net/podkop-engine/releases).
 
+## r33 — not released
+
+- **urltest:** what a group leaves behind is closed, the same way for every kind of member (a server, Directly, an interface, a row of several servers) and for TCP and UDP. When the group leaves a member that stopped answering, the connections through it that have received nothing since are closed and made again through the new choice; before, a direct member and a group were passed over, so a tunnel's UDP flow, kept open by its keepalive, stayed on a dead Directly for hours while the group was on its fallback. When the group comes back up its order, from the fallbacks to its main members or from one fallback to a better one, what is still open through the worse fallbacks is closed at the end of the next round, about one check interval later, so a tunnel moves back too; a member that comes back and falls again before that round moves nothing. Only the connections this group took through the member are closed, not those of other rules through the same outbound. A group whose only traffic is one lasting connection keeps testing its members. On a VM with a check interval of 30 s, both flows moved to the fallback 24–26 s after the main way was cut and back 42–45 s after it was freed, for each kind of member; with r32 the flows through Directly and an interface stayed on the dead way, and none came back from a fallback.
+- **embedding:** `trafficcontrol.Manager.CloseThrough(group, members, network, silentSince)` replaces `CloseSilent(outbound, since)`.
+
 ## r32 — 2026-12-13
 
 sing-box 1.14.9

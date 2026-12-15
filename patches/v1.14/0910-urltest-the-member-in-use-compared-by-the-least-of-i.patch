@@ -1,4 +1,4 @@
-From 2cd24788c2cf1ccf97a9630f7ba221d072ab9b4a Mon Sep 17 00:00:00 2001
+From bc08220f6363aff33853c18bf2263fd15fb52326 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 6 Dec 2026 12:29:25 +0300
 Subject: [PATCH 83/83] urltest: the member in use compared by the least of its
@@ -280,10 +280,10 @@ index a441bf7a1..6ebcd2a54 100644
  	storage.StoreURLTestFailure("failed", at)
  	storage.UpdateURLTestHistory(map[string]*adapter.URLTestHistory{"passed": {Time: at, Delay: 20}}, []string{"deleted"})
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index 503693ae8..e56e3a129 100644
+index b7a42ce58..d1081dbf2 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
-@@ -576,8 +576,9 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -582,8 +582,9 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  }
  
  // selectAmong is Select without the members that skip says to pass over. The fastest of the
@@ -295,7 +295,7 @@ index 503693ae8..e56e3a129 100644
  func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history *adapter.URLTestHistory) bool) (adapter.Outbound, bool) {
  	var minDelay uint16
  	var minOutbound adapter.Outbound
-@@ -595,7 +596,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+@@ -601,7 +602,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
  		tag := group.RealTag(selected, network)
  		if history := g.history.LoadURLTestHistory(tag); history != nil && (skip == nil || !skip(tag, history)) {
  			minOutbound = selected
@@ -304,7 +304,7 @@ index 503693ae8..e56e3a129 100644
  		}
  	}
  	for _, detour := range g.outbounds {
-@@ -654,6 +655,38 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+@@ -660,6 +661,38 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
  	return minOutbound, true
  }
  
@@ -343,7 +343,7 @@ index 503693ae8..e56e3a129 100644
  func (g *URLTestGroup) isFallback(detour adapter.Outbound) bool {
  	return len(g.fallbacks) > 0 && common.Contains(g.fallbacks, detour)
  }
-@@ -931,7 +964,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+@@ -940,7 +973,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
  					}
  					delay := testResult.delay
  					if plan.keep > 0 {

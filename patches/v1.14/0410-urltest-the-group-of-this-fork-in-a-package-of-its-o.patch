@@ -1,4 +1,4 @@
-From e927f5206b136b2a0ade03129e9155b9aef1e8bc Mon Sep 17 00:00:00 2001
+From 15d10b914fd572a26d99f14b2221d856c2d2dfcf Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 46/83] urltest: the group of this fork, in a package of its
@@ -67,6 +67,28 @@ Since r31:
   use is one the download test holds, the members that are down do not rest
   between tests: they are what the group waits for.
 
+Since r33:
+- What the group closes it finds by the way each connection took through it
+  (urltest_close.go): the member is the outbound right before the group in the
+  chain of the connection (trafficcontrol.CloseThrough). So the connections of
+  a member that is a group are found, and those other groups took through the
+  same outbound are left alone. The rules below hold for every kind of member,
+  a server, a direct outbound (Directly, an interface) and a group, and for TCP
+  and UDP alike; only block and DNS members are passed over.
+- A member the group left after it stopped answering: what is open through it
+  and has received nothing since is closed (closeSilent). Direct members and
+  groups were passed over, so the UDP flow of a tunnel stayed on a dead
+  Directly while the group was on its fallback (podkop-experimental issue #10).
+- A move up the order of the group, from a fallback to an outbound or to a
+  fallback before it in the list: what is open through the fallbacks after the
+  new choice is closed at the end of the round after, the first round that
+  began half an interval after the move at least, if the choice has not gone
+  down again; only the network that moved (closeReturned). Before, it stayed on
+  the fallback for as long as it lived.
+- A group that carries connections is not idle: a lasting connection alone let
+  its rounds stop idle_timeout after it was made, and nothing then saw its
+  member die or the outbounds come back.
+
 Pdk-Feature: urltest
 Pdk-Zone: groups
 Pdk-Layer: 04
@@ -89,19 +111,21 @@ Pdk-Layer: 04
  protocol/group/selector_release_test.go       |   34 +
  protocol/group/urltestgroup/swap.go           |   28 +-
  protocol/group/urltestgroup/swap_test.go      |    8 +-
- protocol/group/urltestgroup/urltest.go        | 1070 +++++++++++++++++
+ protocol/group/urltestgroup/urltest.go        | 1082 +++++++++++++++++
  .../group/urltestgroup/urltest_balance.go     |  427 +++++++
  .../group/urltestgroup/urltest_box_test.go    |   98 ++
  protocol/group/urltestgroup/urltest_choice.go |   83 ++
  .../group/urltestgroup/urltest_choice_test.go |   87 ++
+ protocol/group/urltestgroup/urltest_close.go  |  173 +++
+ .../group/urltestgroup/urltest_close_test.go  |  497 ++++++++
  protocol/group/urltestgroup/urltest_dead.go   |  116 ++
  .../group/urltestgroup/urltest_dead_test.go   |  133 ++
  .../group/urltestgroup/urltest_download.go    |  397 ++++++
  .../urltestgroup/urltest_download_test.go     |  611 ++++++++++
  .../group/urltestgroup/urltest_failure.go     |  461 +++++++
- .../urltestgroup/urltest_failure_test.go      |  492 ++++++++
- .../urltestgroup/urltest_fallback_test.go     |  386 ++++++
- protocol/group/urltestgroup/urltest_fallen.go |  202 ++++
+ .../urltestgroup/urltest_failure_test.go      |  493 ++++++++
+ .../urltestgroup/urltest_fallback_test.go     |  387 ++++++
+ protocol/group/urltestgroup/urltest_fallen.go |  202 +++
  .../group/urltestgroup/urltest_fallen_test.go |  227 ++++
  protocol/group/urltestgroup/urltest_first.go  |   58 +
  .../group/urltestgroup/urltest_first_test.go  |  400 ++++++
@@ -112,7 +136,7 @@ Pdk-Layer: 04
  .../group/urltestgroup/urltest_member_test.go |  112 ++
  .../urltestgroup/urltest_network_test.go      |  427 +++++++
  protocol/group/urltestgroup/urltest_probe.go  |  297 +++++
- .../group/urltestgroup/urltest_probe_test.go  |  402 +++++++
+ .../group/urltestgroup/urltest_probe_test.go  |  402 ++++++
  .../group/urltestgroup/urltest_r20_test.go    |  231 ++++
  .../urltestgroup/urltest_references_test.go   |   69 ++
  .../group/urltestgroup/urltest_response.go    |  451 +++++++
@@ -120,14 +144,14 @@ Pdk-Layer: 04
  protocol/group/urltestgroup/urltest_rest.go   |   94 ++
  .../group/urltestgroup/urltest_rest_test.go   |  387 ++++++
  .../urltestgroup/urltest_review2_test.go      |  245 ++++
- .../group/urltestgroup/urltest_stalled.go     |  267 ++++
- .../urltestgroup/urltest_stalled_test.go      |  192 +++
+ .../group/urltestgroup/urltest_stalled.go     |  229 ++++
+ .../urltestgroup/urltest_stalled_test.go      |  195 +++
  .../urltestgroup/urltest_started_test.go      |   29 +
  .../group/urltestgroup/urltest_switch_test.go |  151 +++
  protocol/group/urltestgroup/urltest_use.go    |   59 +
  .../group/urltestgroup/urltest_use_test.go    |  325 +++++
  route/network.go                              |    9 +
- 56 files changed, 12187 insertions(+), 30 deletions(-)
+ 58 files changed, 12836 insertions(+), 30 deletions(-)
  create mode 100644 common/urltest/download.go
  create mode 100644 common/urltest/download_test.go
  create mode 100644 common/urltest/history_detail.go
@@ -142,6 +166,8 @@ Pdk-Layer: 04
  create mode 100644 protocol/group/urltestgroup/urltest_box_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_choice.go
  create mode 100644 protocol/group/urltestgroup/urltest_choice_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_close.go
+ create mode 100644 protocol/group/urltestgroup/urltest_close_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_dead.go
  create mode 100644 protocol/group/urltestgroup/urltest_dead_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_download.go
@@ -1947,10 +1973,10 @@ index 0d1370526..f555bfd6d 100644
  	next.group.PostStart()
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
 new file mode 100644
-index 000000000..b66f5052a
+index 000000000..e3aff3ebd
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest.go
-@@ -0,0 +1,1070 @@
+@@ -0,0 +1,1082 @@
 +package urltestgroup
 +
 +import (
@@ -2104,6 +2130,7 @@ index 000000000..b66f5052a
 +		if err != nil {
 +			return err
 +		}
++		group.tag = s.Tag()
 +		group.links = s.links
 +		group.mode, group.loss = s.mode, s.loss
 +		if s.mode == modeBalance {
@@ -2367,6 +2394,11 @@ index 000000000..b66f5052a
 +	flows       *trafficcontrol.Manager
 +	flowsRemove func()
 +	stalled     stalledWatch
++	// the tag of the group, by which the records name the connections it took (urltest_close.go),
++	// and when the choice for TCP and for UDP came up the order of the group while what is open
++	// through the fallbacks after it is not closed yet (under updateAccess)
++	tag                      string
++	returnedTCP, returnedUDP time.Time
 +	// the tests of the outbounds while the choice is a fallback because none answers
 +	// (urltest_fallen.go)
 +	fallen fallenWatch
@@ -2595,7 +2627,10 @@ index 000000000..b66f5052a
 +}
 +
 +// loopCheck runs a round an interval, and one at once for a group that was idle, until it is idle
-+// again.
++// again: no connection for idle_timeout, and none open (podkop-engine). A connection that lasts,
++// a tunnel's UDP flow above all, touches the group once, when it is made: alone, it let the group
++// fall idle after idle_timeout, and nothing tested its members then. A member that died under it
++// was never left, nor was a fallback it was on when the outbounds came back (urltest_close.go).
 +func (g *URLTestGroup) loopCheck(ticker *time.Ticker, closeChan <-chan struct{}, idle bool) {
 +	if idle {
 +		g.CheckOutbounds(g.ctx, false)
@@ -2606,7 +2641,7 @@ index 000000000..b66f5052a
 +			return
 +		case <-ticker.C:
 +		}
-+		if time.Since(g.lastActive.Load()) > g.idleTimeout {
++		if time.Since(g.lastActive.Load()) > g.idleTimeout && !g.carrying() {
 +			g.access.Lock()
 +			if g.ticker == ticker {
 +				g.ticker.Stop()
@@ -2934,6 +2969,7 @@ index 000000000..b66f5052a
 +		if current := g.selectedOutboundTCP.Load(); current == nil || (exists && outbound != current) {
 +			if current != nil {
 +				updated = true
++				g.noteReturn(&g.returnedTCP, current, outbound)
 +				if g.isFallback(outbound) {
 +					g.logger.Warn("switched from outbound ", current.Tag(), " to fallback ", outbound.Tag())
 +					if !g.isFallback(current) {
@@ -2951,6 +2987,7 @@ index 000000000..b66f5052a
 +		if current := g.selectedOutboundUDP.Load(); current == nil || (exists && outbound != current) {
 +			if current != nil {
 +				updated = true
++				g.noteReturn(&g.returnedUDP, current, outbound)
 +			}
 +			g.selectedOutboundUDP.Store(outbound)
 +			selected = true
@@ -2970,6 +3007,7 @@ index 000000000..b66f5052a
 +	g.retryBlock()
 +	g.closeUnanswered()
 +	g.closeSilent()
++	g.closeReturned()
 +}
 +
 +// blockRetryFirst is how soon a round follows a selection that left a block fallback chosen
@@ -3008,7 +3046,7 @@ index 000000000..b66f5052a
 +		}
 +		// an idle group is tested again when a dial comes (Touch), a paused network when it
 +		// is back (watchPause); the retries then start over from the first delay
-+		resting := g.closed.Load() || g.ctx.Err() != nil || g.networkPaused() || time.Since(g.lastActive.Load()) > g.idleTimeout
++		resting := g.closed.Load() || g.ctx.Err() != nil || g.networkPaused() || (time.Since(g.lastActive.Load()) > g.idleTimeout && !g.carrying())
 +		if resting {
 +			g.blockRetry = 0
 +		}
@@ -3739,6 +3777,688 @@ index 000000000..548ef7dbd
 +	conn.Close()
 +	require.Equal(t, dialsB+1, b.dials.Load())
 +	require.Equal(t, dialsA, a.dials.Load())
++}
+diff --git a/protocol/group/urltestgroup/urltest_close.go b/protocol/group/urltestgroup/urltest_close.go
+new file mode 100644
+index 000000000..5f7bde7b6
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_close.go
+@@ -0,0 +1,173 @@
++package urltestgroup
++
++import (
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/protocol/group"
++	"github.com/sagernet/sing/common"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// What the group closes (podkop-engine).
++//
++// A connection goes through the member that was the choice when it was made, for as long as
++// it lives. A new choice moves only the connections that come after it. interrupt_exist_connections
++// closes them all at every change, and podkop does not set it on the group. Two changes leave
++// connections where they should not stay, whatever the member is: a server, a direct outbound
++// (Directly, an interface of the router), or a group (a tier of fallbacks). The same two rules hold
++// for all of them, for TCP and for UDP.
++//
++// The group left a member that stopped answering (closeSilent). What is open through the member
++// and has received nothing since it stopped answering would hang until its own timeouts: some 15
++// minutes for TCP, and for as long as the device sends for UDP, which the keepalive of a tunnel
++// makes forever. In issue #10 of podkop-experimental an AmneziaWG tunnel stayed on a dead Directly
++// for 11 hours while the group was on its fallback. Those connections are closed, and the device
++// makes them again through the new choice. A connection that still receives is left alone: where only new connections are
++// blocked, the old ones work. A direct member under the whitelists of an operator is such a case:
++// its check URL is blocked while other hosts still answer. The look is made again each time the
++// member is found down, at every round while it stays down. So a connection that last received
++// within silentMargin of one failure is closed at the next, when it has received nothing since.
++//
++// The group came back up its order (closeReturned): from its fallbacks to an outbound, or from a
++// fallback to one before it in the list. The outbounds come before every fallback, and the
++// fallbacks come in the order of the list. What is open through a member after the choice stays
++// there for as long as it lives, and the keepalive of a tunnel makes that forever: on a worse way,
++// by the order of the group. When the choice for a network has come up the order, the connections
++// of that network open through the fallbacks after it are closed at the end of the round after,
++// whether they receive or not, if the choice has not gone down again: that round has tested the
++// member again. Back on an outbound, that is all the fallbacks; on a fallback, those after it. The
++// round after is the first that began half an interval after the move at least. The group's rounds
++// are an interval apart, so it is the next of them, an interval after the round that made the
++// move, every time; the age of the move set against a whole interval would make it that round or
++// the one after by a few milliseconds either way. A round that begins sooner, asked for at once
++// (by a probe, the API), does not count: a member that has just come back is not one that stays.
++// A choice that comes up and goes down again before the round after closes nothing, so a member
++// that flaps does not move the connections back and forth with it. The choice for UDP may stay
++// on a fallback when the outbound has no UDP: only the network that came up is closed. For TCP
++// the cost is one reconnection of what was open through the worse member. UDP loses nothing: the
++// next datagram makes a new flow through the choice.
++//
++// Both find the connections in the records of the box (common/trafficcontrol), when it keeps them.
++// It does with the Clash API, which podkop always has. They go by the chain of a connection: the
++// member the group took it through is the outbound right before the group in it. Matching by the
++// outbound a connection went out through would close those that other groups took through the same
++// outbound: podkop's direct outbound is a fallback tier of every rule that has one, and an interface
++// is the member of every rule that goes through it. It would also miss what went through a member
++// that is a group by its other servers.
++//
++// Both close only connections made by the router. The connections the box makes itself (DNS
++// through the group, a detour) are closed at every change of the choice already, by the interrupt
++// group. A group that carries connections is not idle (loopCheck): its rounds go on, so that the
++// two changes are seen while only a lasting connection goes through it.
++
++// closeSilent closes what is open through the members the group has left after they lost their
++// test result, and has received nothing since they stopped answering. Once for each time a member
++// is found down. When every member is down the selection stays, and so do its connections.
++func (g *URLTestGroup) closeSilent() {
++	if g.flows == nil || g.tag == "" {
++		return
++	}
++	selectedTCP, selectedUDP := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
++	for _, member := range g.members {
++		if member == selectedTCP || member == selectedUDP || !carriesConnections(member) {
++			continue
++		}
++		tag := group.RealTag(member, N.NetworkTCP)
++		if tag == "" || g.alive(tag) {
++			continue
++		}
++		failedAt, failed := g.history.LoadURLTestFailure(tag)
++		if !failed {
++			continue
++		}
++		state := g.state(tag)
++		if handled, done := state.silentClosed.load(); done && !failedAt.After(handled) {
++			continue
++		}
++		state.silentClosed.store(failedAt)
++		through := member.Tag()
++		go func() {
++			// a close may wait: not under the lock of the selection
++			if closed := g.flows.CloseThrough(g.tag, []string{through}, "", failedAt.Add(-g.stalled.margin)); closed > 0 {
++				g.logger.Info("outbound ", through, " is down: closed ", closed, " connections through it that have received nothing since")
++			}
++		}()
++	}
++}
++
++// carriesConnections tells whether a connection can stay open through the member: none does
++// through block, which refuses it, or through the DNS outbound, which answers it at once.
++func carriesConnections(member adapter.Outbound) bool {
++	switch member.Type() {
++	case C.TypeBlock, C.TypeDNS:
++		return false
++	}
++	return true
++}
++
++// rank is the place of a member in the order of the group: 0 for an outbound, as the outbounds
++// all come before the fallbacks, and from 1 on for the fallbacks, in the order of the list.
++func (g *URLTestGroup) rank(member adapter.Outbound) int {
++	for index, fallback := range g.fallbacks {
++		if fallback == member {
++			return index + 1
++		}
++	}
++	return 0
++}
++
++// noteReturn notes a change of the choice for a network from one member to another, under
++// updateAccess: when it comes up the order of the group, and that it went down again. A change
++// between two outbounds, of the same rank, leaves the note as it is.
++func (g *URLTestGroup) noteReturn(returned *time.Time, from, to adapter.Outbound) {
++	fromRank, toRank := g.rank(from), g.rank(to)
++	switch {
++	case toRank > fromRank:
++		*returned = time.Time{}
++	case toRank < fromRank:
++		*returned = time.Now()
++	}
++}
++
++// closeReturned closes what is open through the fallbacks after the choice, of each network whose
++// choice came up the order half an interval at least before the last round began, and has not
++// gone down since. Under updateAccess. Not while a round runs: it has not tested the member yet.
++func (g *URLTestGroup) closeReturned() {
++	if g.flows == nil || g.tag == "" || len(g.fallbacks) == 0 || g.checking.Load() {
++		return
++	}
++	began := g.epoch.Add(time.Duration(g.lastRound.Load()))
++	for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++		returned, selected := &g.returnedTCP, g.selectedOutboundTCP.Load()
++		if network == N.NetworkUDP {
++			returned, selected = &g.returnedUDP, g.selectedOutboundUDP.Load()
++		}
++		if returned.IsZero() || began.Sub(*returned) < g.interval/2 {
++			continue
++		}
++		*returned = time.Time{}
++		if selected == nil {
++			continue
++		}
++		after := g.fallbacks[g.rank(selected):]
++		if len(after) == 0 {
++			continue
++		}
++		fallbacks := common.Map(after, adapter.Outbound.Tag)
++		to := selected.Tag()
++		go func() {
++			if closed := g.flows.CloseThrough(g.tag, fallbacks, network, time.Time{}); closed > 0 {
++				g.logger.Info("back on ", to, " for ", network, ": closed ", closed, " connections through the fallbacks after it")
++			}
++		}()
++	}
++}
++
++// carrying tells whether connections the group dialed are open.
++func (g *URLTestGroup) carrying() bool {
++	g.useAccess.Lock()
++	defer g.useAccess.Unlock()
++	return len(g.uses) > 0
++}
+diff --git a/protocol/group/urltestgroup/urltest_close_test.go b/protocol/group/urltestgroup/urltest_close_test.go
+new file mode 100644
+index 000000000..cbf9b9b4e
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_close_test.go
+@@ -0,0 +1,497 @@
++package urltestgroup
++
++import (
++	"context"
++	"io"
++	"net"
++	"net/url"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// testGroupTag is the tag of the groups of the tests, by which the records name the connections
++// they took (URLTestGroup.tag).
++const testGroupTag = "group"
++
++// chainOutbound stands for an outbound of a chain in the records of a connection, of which they
++// read the tag and, for the last, the type.
++type chainOutbound struct {
++	adapter.Outbound
++	tag string
++}
++
++func (o chainOutbound) Tag() string  { return o.tag }
++func (o chainOutbound) Type() string { return "test" }
++
++// record makes an open connection of the network in the records of the box: routed by a rule to
++// the group, which took it through the member, out through leaf (the member itself, or a server
++// of a member that is a group).
++func record(t *testing.T, flows *trafficcontrol.Manager, network, groupTag, member, leaf string) trafficcontrol.Tracker {
++	t.Helper()
++	chain := []adapter.Outbound{chainOutbound{tag: "rule-" + groupTag}, chainOutbound{tag: groupTag}, chainOutbound{tag: member}}
++	if leaf != member {
++		chain = append(chain, chainOutbound{tag: leaf})
++	}
++	metadata := adapter.InboundContext{Network: network, OutboundChain: chain}
++	if network == N.NetworkUDP {
++		conn, err := net.ListenPacket("udp", "127.0.0.1:0")
++		require.NoError(t, err)
++		t.Cleanup(func() { conn.Close() })
++		return flows.RoutedPacketConnection(context.Background(), bufio.NewPacketConn(conn), metadata, nil, chain[0]).(trafficcontrol.Tracker)
++	}
++	near, far := net.Pipe()
++	t.Cleanup(func() {
++		near.Close()
++		far.Close()
++	})
++	go io.Copy(io.Discard, far)
++	return flows.RoutedConnection(context.Background(), near, metadata, nil, chain[0]).(trafficcontrol.Tracker)
++}
++
++// receive makes the connection receive something now: what is written to the device is what
++// came from the outbound.
++func receive(t *testing.T, tracker trafficcontrol.Tracker) {
++	t.Helper()
++	switch conn := tracker.(type) {
++	case net.Conn:
++		_, err := conn.Write([]byte("data"))
++		require.NoError(t, err)
++	case N.PacketConn:
++		// to the socket itself, which nothing reads
++		local := M.SocksaddrFromNet(conn.LocalAddr())
++		require.NoError(t, conn.WritePacket(buf.As([]byte("data")), local))
++	default:
++		t.Fatalf("%T", tracker)
++	}
++}
++
++func openOnes(flows *trafficcontrol.Manager) []string {
++	var ids []string
++	for _, connection := range flows.Connections() {
++		ids = append(ids, connection.ID.String())
++	}
++	return ids
++}
++
++func ids(trackers []trafficcontrol.Tracker) []string {
++	result := make([]string, len(trackers))
++	for i, tracker := range trackers {
++		result[i] = tracker.Metadata().ID.String()
++	}
++	return result
++}
++
++// waitOpen waits until the open connections of the records are those.
++func waitOpen(t *testing.T, flows *trafficcontrol.Manager, open []trafficcontrol.Tracker, message string) {
++	t.Helper()
++	same := func() bool {
++		want, have := ids(open), openOnes(flows)
++		slices.Sort(want)
++		slices.Sort(have)
++		return slices.Equal(want, have)
++	}
++	require.Eventually(t, same, 5*time.Second, 5*time.Millisecond, message)
++	require.ElementsMatch(t, ids(open), openOnes(flows), message)
++}
++
++// testRoundLength is how long a round of the tests' groups takes, as one of a stand's does.
++const testRoundLength = 2 * time.Second
++
++// roundAfterReturn begins the round after the returns of the group from its fallbacks, as the
++// group's ticks bring it: an interval after the round that came back began, so the returns, noted at
++// the end of that round, are a round's length less than an interval old; and a round begins now.
++// The test groups run no rounds of their own; the selection that follows (settle) is the end of
++// that round.
++func roundAfterReturn(group *URLTestGroup) {
++	group.updateAccess.Lock()
++	defer group.updateAccess.Unlock()
++	for _, returned := range []*time.Time{&group.returnedTCP, &group.returnedUDP} {
++		if !returned.IsZero() {
++			*returned = returned.Add(-(group.interval - testRoundLength))
++		}
++	}
++	group.lastRound.Store(int64(time.Since(group.epoch)))
++}
++
++// memberKind makes a member of a kind with a tag: its leaves are the outbounds its connections go
++// out through, the first the one it uses now (its real tag).
++type memberKind struct {
++	name   string
++	member func(tag string) (adapter.Outbound, []string)
++}
++
++// memberKinds are the kinds a member of podkop's groups is: a server, its own direct outbound
++// (Directly with fallbacks), an interface of the router (a direct outbound too, which every rule
++// through the interface shares), and a group (a tier of fallbacks of several servers).
++var memberKinds = []memberKind{
++	{"proxy", func(tag string) (adapter.Outbound, []string) {
++		return newTestMember(C.TypeVLESS, tag, dialWorking), []string{tag}
++	}},
++	{"direct", func(tag string) (adapter.Outbound, []string) {
++		return newTestMember(C.TypeDirect, tag, dialWorking), []string{tag}
++	}},
++	{"interface", func(tag string) (adapter.Outbound, []string) {
++		return newTestMember(C.TypeDirect, tag, dialWorking), []string{tag}
++	}},
++	{"group", func(tag string) (adapter.Outbound, []string) {
++		inner := newTestMember(C.TypeVLESS, tag+"-1", dialWorking)
++		return &testGroup{testMember: newTestMember(C.TypeURLTest, tag, inner.dial), member: inner}, []string{tag + "-1", tag + "-2"}
++	}},
++}
++
++var networks = []string{N.NetworkTCP, N.NetworkUDP}
++
++// The group leaves a member that stopped answering: what is open through it and has received
++// nothing since is closed, whatever the member is, TCP and UDP alike, by any server of a member
++// that is a group. A connection that still receives stays; so do the connections of the member
++// the group goes to, and those another group took through the same outbound. Before, only a
++// server's were closed (a direct member, an interface and a group were passed over), and those
++// of another group through the same server with them.
++func TestCloseLeftMemberOfAnyKind(t *testing.T) {
++	for _, kind := range memberKinds {
++		t.Run(kind.name, func(t *testing.T) {
++			link, _ := testURL(t, 0)
++			member, leaves := kind.member("m")
++			f := newTestMember(C.TypeVLESS, "f", dialWorking)
++			_, group := newTestFallbackGroup(t, link, "", []adapter.Outbound{member}, members(f), map[string]uint16{leaves[0]: 10, "f": 20})
++			t.Cleanup(func() { group.Close() })
++			flows := watchTestFlows(group)
++			require.Equal(t, "m", group.selectedOutboundTCP.Load().Tag())
++			var kept []trafficcontrol.Tracker
++			for _, network := range networks {
++				for _, leaf := range leaves {
++					receive(t, record(t, flows, network, testGroupTag, "m", leaf))
++				}
++				record(t, flows, network, testGroupTag, "m", leaves[0]) // received nothing ever
++				kept = append(kept,
++					record(t, flows, network, "other", "m", leaves[0]),
++					record(t, flows, network, testGroupTag, "f", "f"))
++			}
++			// it stops answering: the test that finds it takes its time (silentMargin here)
++			time.Sleep(150 * time.Millisecond)
++			for _, network := range networks {
++				active := record(t, flows, network, testGroupTag, "m", leaves[0])
++				receive(t, active)
++				kept = append(kept, active)
++			}
++			group.history.StoreURLTestFailure(leaves[0], time.Now())
++			settle(t, group)
++			tcp, udp := selectedTags(group)
++			require.Equal(t, [2]string{"f", "f"}, [2]string{tcp, udp})
++			waitOpen(t, flows, kept, "the silent connections of the member left stay open, or others were closed")
++		})
++	}
++}
++
++// The same when the member left is a fallback the group goes on from to the next one: podkop's
++// direct outbound, a tier of every rule that has it, closes for this group only.
++func TestCloseLeftFallbackTier(t *testing.T) {
++	link, _ := testURL(t, 0)
++	a := newTestMember(C.TypeVLESS, "a", dialWorking)
++	direct := newTestMember(C.TypeDirect, "direct-out", dialWorking)
++	f := newTestMember(C.TypeVLESS, "f", dialWorking)
++	_, group := newTestFallbackGroup(t, link, "", members(a), members(direct, f), map[string]uint16{"direct-out": 10, "f": 20})
++	t.Cleanup(func() { group.Close() })
++	flows := watchTestFlows(group)
++	require.Equal(t, "direct-out", group.selectedOutboundTCP.Load().Tag())
++	var kept []trafficcontrol.Tracker
++	for _, network := range networks {
++		receive(t, record(t, flows, network, testGroupTag, "direct-out", "direct-out"))
++		kept = append(kept, record(t, flows, network, "other", "direct-out", "direct-out"))
++	}
++	time.Sleep(150 * time.Millisecond)
++	group.history.StoreURLTestFailure("direct-out", time.Now())
++	settle(t, group)
++	require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
++	waitOpen(t, flows, kept, "")
++}
++
++// The group comes back from its fallbacks to an outbound: at the end of the round after, when it is
++// on it still, what is open through the fallbacks is closed, receiving or not, whatever the
++// fallback is, TCP and UDP alike, by any server of a fallback that is a group. Not before: an
++// outbound that comes back is not one that stays. The connections another group took through the same outbound stay,
++// and so do those through the outbound the group came back to. Before, all of them stayed for as
++// long as they lived.
++func TestCloseReturnedFromFallbackOfAnyKind(t *testing.T) {
++	for _, kind := range memberKinds {
++		t.Run(kind.name, func(t *testing.T) {
++			link, _ := testURL(t, 0)
++			a := newTestMember(C.TypeVLESS, "a", dialWorking)
++			fallback, leaves := kind.member("f")
++			_, group := newTestFallbackGroup(t, link, "", members(a), []adapter.Outbound{fallback}, map[string]uint16{"a": 10, leaves[0]: 20})
++			t.Cleanup(func() { group.Close() })
++			flows := watchTestFlows(group)
++			group.history.StoreURLTestFailure("a", time.Now())
++			settle(t, group)
++			tcp, udp := selectedTags(group)
++			require.Equal(t, [2]string{"f", "f"}, [2]string{tcp, udp})
++			var kept, all []trafficcontrol.Tracker
++			for _, network := range networks {
++				for _, leaf := range leaves {
++					through := record(t, flows, network, testGroupTag, "f", leaf)
++					receive(t, through)
++					all = append(all, through)
++				}
++				all = append(all, record(t, flows, network, testGroupTag, "f", leaves[0]))
++				other := record(t, flows, network, "other", "f", leaves[0])
++				kept = append(kept, other)
++				all = append(all, other)
++			}
++			setResult(group, "a", 10)
++			settle(t, group)
++			tcp, udp = selectedTags(group)
++			require.Equal(t, [2]string{"a", "a"}, [2]string{tcp, udp})
++			for _, network := range networks {
++				through := record(t, flows, network, testGroupTag, "a", "a")
++				kept = append(kept, through)
++				all = append(all, through)
++			}
++			// before the round after: a selection closes nothing
++			settle(t, group)
++			time.Sleep(50 * time.Millisecond)
++			require.ElementsMatch(t, ids(all), openOnes(flows), "closed before the round after the return")
++			roundAfterReturn(group)
++			settle(t, group)
++			waitOpen(t, flows, kept, "the connections of the fallback stay after the round after the return, or others were closed")
++			// once: they are not looked for again
++			again := record(t, flows, N.NetworkUDP, testGroupTag, "f", leaves[0])
++			roundAfterReturn(group)
++			settle(t, group)
++			time.Sleep(50 * time.Millisecond)
++			require.Contains(t, openOnes(flows), again.Metadata().ID.String())
++		})
++	}
++}
++
++// The fallbacks are closed at the end of the round after the return: the first that began half an
++// interval after it at least, the next of the group's rounds. Not at a round that began sooner, asked
++// for at once: an outbound that has just come back is not one that stays. Not at a selection while
++// the round after still runs: it has not tested the outbound yet.
++func TestCloseReturnedAtTheRoundAfter(t *testing.T) {
++	link, _ := testURL(t, 0)
++	a := newTestMember(C.TypeVLESS, "a", dialWorking)
++	f := newTestMember(C.TypeVLESS, "f", dialWorking)
++	_, group := newTestFallbackGroup(t, link, "", members(a), members(f), map[string]uint16{"a": 10, "f": 20})
++	t.Cleanup(func() { group.Close() })
++	flows := watchTestFlows(group)
++	group.history.StoreURLTestFailure("a", time.Now())
++	settle(t, group)
++	through := record(t, flows, N.NetworkTCP, testGroupTag, "f", "f")
++	setResult(group, "a", 10)
++	settle(t, group)
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++	// a round that began right after the return, and ended
++	group.lastRound.Store(int64(time.Since(group.epoch)))
++	settle(t, group)
++	time.Sleep(50 * time.Millisecond)
++	require.Contains(t, openOnes(flows), through.Metadata().ID.String(), "closed at a round that began right after the return")
++	// the round after begins; a selection while it runs
++	roundAfterReturn(group)
++	group.checking.Store(true)
++	settle(t, group)
++	time.Sleep(50 * time.Millisecond)
++	require.Contains(t, openOnes(flows), through.Metadata().ID.String(), "closed while the round after the return ran")
++	// it ends
++	group.checking.Store(false)
++	settle(t, group)
++	waitOpen(t, flows, nil, "the fallback's connection stays after the round after the return")
++}
++
++// The group comes up the order of its fallbacks: from a fallback to one before it in the list,
++// its outbound still down. At the end of the round after, what is open through the fallbacks after
++// the choice is closed, receiving or not, whatever that fallback is, TCP and UDP alike. What is
++// open through the choice stays, and so do the connections another group took through the same
++// outbound. When the group then comes back to its outbound, what is open through the fallback
++// before is closed too.
++func TestCloseUpTheFallbacksOfAnyKind(t *testing.T) {
++	for _, kind := range memberKinds {
++		t.Run(kind.name, func(t *testing.T) {
++			link, _ := testURL(t, 0)
++			a := newTestMember(C.TypeVLESS, "a", dialWorking)
++			f1 := newTestMember(C.TypeVLESS, "f1", dialWorking)
++			f2, leaves := kind.member("f2")
++			_, group := newTestFallbackGroup(t, link, "", members(a), []adapter.Outbound{f1, f2}, map[string]uint16{leaves[0]: 20})
++			t.Cleanup(func() { group.Close() })
++			flows := watchTestFlows(group)
++			tcp, udp := selectedTags(group)
++			require.Equal(t, [2]string{"f2", "f2"}, [2]string{tcp, udp})
++			var lower, kept []trafficcontrol.Tracker
++			for _, network := range networks {
++				for _, leaf := range leaves {
++					through := record(t, flows, network, testGroupTag, "f2", leaf)
++					receive(t, through)
++					lower = append(lower, through)
++				}
++				kept = append(kept, record(t, flows, network, "other", "f2", leaves[0]))
++			}
++			setResult(group, "f1", 10)
++			settle(t, group)
++			tcp, udp = selectedTags(group)
++			require.Equal(t, [2]string{"f1", "f1"}, [2]string{tcp, udp})
++			var upper []trafficcontrol.Tracker
++			for _, network := range networks {
++				upper = append(upper, record(t, flows, network, testGroupTag, "f1", "f1"))
++			}
++			// before the round after: a selection closes nothing
++			settle(t, group)
++			time.Sleep(50 * time.Millisecond)
++			all := append(append(slices.Clone(lower), kept...), upper...)
++			require.ElementsMatch(t, ids(all), openOnes(flows), "closed before the round after the move")
++			roundAfterReturn(group)
++			settle(t, group)
++			waitOpen(t, flows, append(slices.Clone(kept), upper...), "the connections of the fallback after the choice stay after the round after the move, or others were closed")
++			// back on the outbound: what is open through the fallback before is closed as well
++			setResult(group, "a", 10)
++			settle(t, group)
++			require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++			roundAfterReturn(group)
++			settle(t, group)
++			waitOpen(t, flows, kept, "the connections of the first fallback stay after the round after the return, or others were closed")
++		})
++	}
++}
++
++// An outbound that comes back and falls again before the round after moves nothing: the connections
++// through the fallback stay, then and later. When it comes back to stay, they are closed at the end
++// of the round after.
++func TestCloseReturnedThatFallsAgainKeeps(t *testing.T) {
++	link, _ := testURL(t, 0)
++	a := newTestMember(C.TypeVLESS, "a", dialWorking)
++	f := newTestMember(C.TypeVLESS, "f", dialWorking)
++	_, group := newTestFallbackGroup(t, link, "", members(a), members(f), map[string]uint16{"a": 10, "f": 20})
++	t.Cleanup(func() { group.Close() })
++	flows := watchTestFlows(group)
++	group.history.StoreURLTestFailure("a", time.Now())
++	settle(t, group)
++	var through []trafficcontrol.Tracker
++	for _, network := range networks {
++		conn := record(t, flows, network, testGroupTag, "f", "f")
++		receive(t, conn)
++		through = append(through, conn)
++	}
++	setResult(group, "a", 10)
++	settle(t, group)
++	require.Equal(t, "a", group.selectedOutboundTCP.Load().Tag())
++	group.history.StoreURLTestFailure("a", time.Now())
++	settle(t, group)
++	require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
++	roundAfterReturn(group)
++	settle(t, group)
++	time.Sleep(50 * time.Millisecond)
++	require.ElementsMatch(t, ids(through), openOnes(flows), "a return that did not hold closed the fallback's connections")
++
++	setResult(group, "a", 10)
++	settle(t, group)
++	roundAfterReturn(group)
++	settle(t, group)
++	waitOpen(t, flows, nil, "")
++}
++
++// The choice comes back for TCP only: the outbound has no UDP, and the choice for UDP stays on the
++// fallback. What is open through the fallback for TCP is closed at the end of the round after; for
++// UDP it stays, where the choice still is.
++func TestCloseReturnedOfTheNetworkThatCameBack(t *testing.T) {
++	link, _ := testURL(t, 0)
++	a := &testMember{Adapter: outbound.NewAdapter(C.TypeVLESS, "a", []string{N.NetworkTCP}, nil), dial: dialWorking}
++	f := newTestMember(C.TypeVLESS, "f", dialWorking)
++	_, group := newTestFallbackGroup(t, link, "", members(a), members(f), map[string]uint16{"a": 10, "f": 20})
++	t.Cleanup(func() { group.Close() })
++	flows := watchTestFlows(group)
++	tcp, udp := selectedTags(group)
++	require.Equal(t, [2]string{"a", "f"}, [2]string{tcp, udp})
++	group.history.StoreURLTestFailure("a", time.Now())
++	settle(t, group)
++	require.Equal(t, "f", group.selectedOutboundTCP.Load().Tag())
++	overTCP := record(t, flows, N.NetworkTCP, testGroupTag, "f", "f")
++	overUDP := record(t, flows, N.NetworkUDP, testGroupTag, "f", "f")
++	receive(t, overTCP)
++	receive(t, overUDP)
++	setResult(group, "a", 10)
++	settle(t, group)
++	tcp, udp = selectedTags(group)
++	require.Equal(t, [2]string{"a", "f"}, [2]string{tcp, udp})
++	roundAfterReturn(group)
++	settle(t, group)
++	waitOpen(t, flows, []trafficcontrol.Tracker{overUDP}, "")
++}
++
++// Issue #10: a rule of Directly with a fallback carries a tunnel, one UDP flow, which its keepalive
++// keeps open. The direct way dies, and the flow, which has received nothing since, is closed: the
++// device makes it again, through the fallback. The direct way comes back, and at the end of the
++// round after the flow through the fallback is closed: the device makes it again, directly.
++func TestCloseTunnelFollowsTheGroup(t *testing.T) {
++	link, _ := testURL(t, 0)
++	direct := newTestMember(C.TypeDirect, "Tunnel-direct-out", dialWorking)
++	f := newTestMember(C.TypeVLESS, "f", dialWorking)
++	_, group := newTestFallbackGroup(t, link, "", members(direct), members(f), map[string]uint16{"Tunnel-direct-out": 5, "f": 50})
++	t.Cleanup(func() { group.Close() })
++	flows := watchTestFlows(group)
++	tunnel := record(t, flows, N.NetworkUDP, testGroupTag, direct.Tag(), direct.Tag())
++	receive(t, tunnel)
++	time.Sleep(150 * time.Millisecond)
++	// it goes on sending; nothing comes back, and the test of the direct way fails
++	group.history.StoreURLTestFailure(direct.Tag(), time.Now())
++	settle(t, group)
++	require.Equal(t, "f", group.selectedOutboundUDP.Load().Tag())
++	waitOpen(t, flows, nil, "the tunnel stays on the dead direct way")
++
++	tunnel = record(t, flows, N.NetworkUDP, testGroupTag, "f", "f")
++	receive(t, tunnel)
++	setResult(group, direct.Tag(), 5)
++	settle(t, group)
++	require.Equal(t, direct.Tag(), group.selectedOutboundUDP.Load().Tag())
++	roundAfterReturn(group)
++	settle(t, group)
++	waitOpen(t, flows, nil, "the tunnel stays on the fallback")
++}
++
++// A group whose one connection lasts goes on testing its members. Before, it was idle once its
++// idle_timeout had passed since the connection was made, and its rounds stopped: a member that died
++// under the connection was not left, nor a fallback it was on when the outbounds came back. Closed,
++// the group is idle again after its idle_timeout.
++func TestCarryingGroupIsNotIdle(t *testing.T) {
++	const interval = 300 * time.Millisecond
++	link, tests := testURL(t, 0)
++	target, err := url.Parse(link)
++	require.NoError(t, err)
++	a := newTestMember(C.TypeVLESS, "a", dialWorking)
++	urlTest, group := newTestURLTest(t, link, a)
++	t.Cleanup(func() { group.Close() })
++	group.interval, group.idleTimeout = interval, interval
++	group.watchPause(&testPause{})
++	group.PostStart()
++	require.Eventually(t, func() bool { return tests.Load() >= 1 }, 5*time.Second, time.Millisecond)
++	ticking := func() bool {
++		group.access.Lock()
++		defer group.access.Unlock()
++		return group.ticker != nil
++	}
++	conn, err := urlTest.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr(target.Host))
++	require.NoError(t, err)
++	require.True(t, group.carrying())
++	time.Sleep(4 * interval)
++	before := tests.Load()
++	time.Sleep(4 * interval)
++	require.True(t, ticking(), "the ticker of a group that carries a connection stopped")
++	require.GreaterOrEqual(t, tests.Load()-before, int32(2), "no rounds while a connection is open")
++
++	require.NoError(t, conn.Close())
++	require.False(t, group.carrying())
++	time.Sleep(4 * interval)
++	require.False(t, ticking(), "the ticker did not stop once nothing was open")
++	before = tests.Load()
++	time.Sleep(3 * interval)
++	require.Equal(t, before, tests.Load(), "rounds of an idle group")
 +}
 diff --git a/protocol/group/urltestgroup/urltest_dead.go b/protocol/group/urltestgroup/urltest_dead.go
 new file mode 100644
@@ -5490,10 +6210,10 @@ index 000000000..5c9952c26
 +}
 diff --git a/protocol/group/urltestgroup/urltest_failure_test.go b/protocol/group/urltestgroup/urltest_failure_test.go
 new file mode 100644
-index 000000000..28186d1be
+index 000000000..285775e9c
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_failure_test.go
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,493 @@
 +package urltestgroup
 +
 +import (
@@ -5533,6 +6253,7 @@ index 000000000..28186d1be
 +	}
 +	group, err := NewURLTestGroup(ctx, nil, log.NewNOPFactory().Logger(), outbounds, nil, link, "", time.Minute, 50, 0, false)
 +	require.NoError(t, err)
++	group.tag = testGroupTag
 +	settle(t, group)
 +	require.Equal(t, members[0].Tag(), group.selectedOutboundTCP.Load().Tag())
 +	return &URLTest{group: group, logger: log.NewNOPFactory().NewLogger("urltest")}, group
@@ -5988,10 +6709,10 @@ index 000000000..28186d1be
 +var _ io.Writer = (*handshakeConn)(nil)
 diff --git a/protocol/group/urltestgroup/urltest_fallback_test.go b/protocol/group/urltestgroup/urltest_fallback_test.go
 new file mode 100644
-index 000000000..729cdd42b
+index 000000000..788a89638
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_fallback_test.go
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,387 @@
 +package urltestgroup
 +
 +import (
@@ -6029,6 +6750,7 @@ index 000000000..729cdd42b
 +	}
 +	group, err := NewURLTestGroup(ctx, manager, log.NewNOPFactory().Logger(), outbounds, fallbacks, link, downloadLink, time.Minute, 50, 0, false)
 +	require.NoError(t, err)
++	group.tag = testGroupTag
 +	// the results are those of a round (roundDone)
 +	group.roundDone.Store(true)
 +	settle(t, group)
@@ -11843,10 +12565,10 @@ index 000000000..abeb0048a
 +}
 diff --git a/protocol/group/urltestgroup/urltest_stalled.go b/protocol/group/urltestgroup/urltest_stalled.go
 new file mode 100644
-index 000000000..a1f96fa70
+index 000000000..5390c741d
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_stalled.go
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,229 @@
 +package urltestgroup
 +
 +import (
@@ -11897,10 +12619,7 @@ index 000000000..a1f96fa70
 +// its whole time limit, while the ends it could not judge stayed in the window.
 +//
 +// And when the group has left a member that stopped answering, what is still open through
-+// it and has received nothing since is closed (closeSilent): those connections would hang
-+// until their own timeouts, some 15 minutes for TCP, and for as long as the device sends for
-+// UDP, while the applications reconnect through the new member at once. A connection that
-+// still receives is left alone: where only new connections are blocked, the old ones work.
++// it and has received nothing since is closed (closeSilent, urltest_close.go).
 +
 +const (
 +	stalledUpload    int64 = 64 << 10
@@ -12079,47 +12798,12 @@ index 000000000..a1f96fa70
 +		return done && result.At.After(now)
 +	})
 +}
-+
-+// closeSilent closes what is still open through the members the group has left after they
-+// lost their test result, and that has received nothing since they stopped answering. Once
-+// for each time a member is found down. When every member is down the selection stays, and
-+// so do its connections.
-+func (g *URLTestGroup) closeSilent() {
-+	if g.flows == nil {
-+		return
-+	}
-+	selectedTCP, selectedUDP := g.selectedOutboundTCP.Load(), g.selectedOutboundUDP.Load()
-+	for _, member := range g.members {
-+		if member == selectedTCP || member == selectedUDP || !watchResponses(member) {
-+			continue
-+		}
-+		tag := group.RealTag(member, N.NetworkTCP)
-+		if g.alive(tag) {
-+			continue
-+		}
-+		failedAt, failed := g.history.LoadURLTestFailure(tag)
-+		if !failed {
-+			continue
-+		}
-+		state := g.state(tag)
-+		if handled, done := state.silentClosed.load(); done && !failedAt.After(handled) {
-+			continue
-+		}
-+		state.silentClosed.store(failedAt)
-+		go func() {
-+			// a close may wait: not under the lock of the selection
-+			if closed := g.flows.CloseSilent(tag, failedAt.Add(-g.stalled.margin)); closed > 0 {
-+				g.logger.Info("outbound ", tag, " is down: closed ", closed, " connections through it that have received nothing since")
-+			}
-+		}()
-+	}
-+}
 diff --git a/protocol/group/urltestgroup/urltest_stalled_test.go b/protocol/group/urltestgroup/urltest_stalled_test.go
 new file mode 100644
-index 000000000..13a8fd6f6
+index 000000000..51e21de7c
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_stalled_test.go
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,195 @@
 +package urltestgroup
 +
 +import (
@@ -12132,6 +12816,7 @@ index 000000000..13a8fd6f6
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/trafficcontrol"
 +	C "github.com/sagernet/sing-box/constant"
++	N "github.com/sagernet/sing/common/network"
 +
 +	"github.com/stretchr/testify/require"
 +)
@@ -12146,7 +12831,9 @@ index 000000000..13a8fd6f6
 +		far.Close()
 +	})
 +	go io.Copy(io.Discard, far)
-+	conn := flows.RoutedConnection(context.Background(), near, adapter.InboundContext{OutboundChain: []adapter.Outbound{member}}, nil, member)
++	// routed through the group under test (testGroupTag), which took it through member
++	chain := []adapter.Outbound{chainOutbound{tag: testGroupTag}, member}
++	conn := flows.RoutedConnection(context.Background(), near, adapter.InboundContext{Network: N.NetworkTCP, OutboundChain: chain}, nil, chain[0])
 +	if received > 0 {
 +		_, err := conn.Write(make([]byte, received))
 +		require.NoError(t, err)

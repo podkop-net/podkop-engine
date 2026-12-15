@@ -1,4 +1,4 @@
-From d441614e705b53b340eea4cf857962812323aa8d Mon Sep 17 00:00:00 2001
+From bfaeb20823f4998ef4e7cce984bed853090d1f3b Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 00:57:07 +0300
 Subject: [PATCH 78/83] urltest: a verdict of the UDP of each member, and a
@@ -595,7 +595,7 @@ index 0f81dc359..778464bb8 100644
  
  func (c *usePacketConn) Upstream() any {
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index b66f5052a..503693ae8 100644
+index e3aff3ebd..b7a42ce58 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
 @@ -57,6 +57,7 @@ type URLTest struct {
@@ -617,15 +617,15 @@ index b66f5052a..503693ae8 100644
  	if options.DownloadURL == nil && outbound.downloadLink != "" {
  		err = checkDownloadLink("SING_BOX_URLTEST_DOWNLOAD_URL", outbound.downloadLink)
  		if err != nil {
-@@ -152,6 +157,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
- 			return err
+@@ -153,6 +158,7 @@ func (s *URLTest) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  		}
+ 		group.tag = s.Tag()
  		group.links = s.links
 +		group.udpServers = s.udpServers
  		group.mode, group.loss = s.mode, s.loss
  		if s.mode == modeBalance {
  			group.balance.Store(newBalancer())
-@@ -338,7 +344,11 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
+@@ -339,7 +345,11 @@ func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (ne
  	s.group.fallenBy(ctx, outbound)
  	conn, err := outbound.ListenPacket(ctx, destination)
  	if err == nil {
@@ -638,7 +638,7 @@ index b66f5052a..503693ae8 100644
  	}
  	if release != nil {
  		release()
-@@ -417,6 +427,12 @@ type URLTestGroup struct {
+@@ -423,6 +433,12 @@ type URLTestGroup struct {
  	// the tests of the outbounds while the choice is a fallback because none answers
  	// (urltest_fallen.go)
  	fallen fallenWatch
@@ -651,7 +651,7 @@ index b66f5052a..503693ae8 100644
  	// cancel ends the rounds, the selection and the tests of the group at its close, and
  	// closed tells it was closed: set under access, so that Touch starts no ticker after
  	// (podkop-engine)
-@@ -474,6 +490,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
+@@ -480,6 +496,7 @@ func NewURLTestGroup(ctx context.Context, outboundManager adapter.OutboundManage
  		epoch:                        time.Now(),
  		downloadLink:                 downloadLink,
  		downloadTimeout:              downloadTestTimeout,
@@ -659,7 +659,7 @@ index b66f5052a..503693ae8 100644
  		uses:                         make(map[adapter.Outbound]int),
  		mode:                         modeFastest,
  	}
-@@ -706,6 +723,8 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
+@@ -715,6 +732,8 @@ func (g *URLTestGroup) urlTest(ctx context.Context, force bool) (map[string]uint
  	g.lossRound()
  	// the open connections of the members in use that wait (urltest_stalled.go)
  	g.checkStalled("")

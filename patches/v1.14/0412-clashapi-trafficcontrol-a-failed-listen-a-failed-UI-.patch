@@ -1,4 +1,4 @@
-From 454b8e99b42056a157a3d03a7b2f2007f39e5f44 Mon Sep 17 00:00:00 2001
+From ee414f30639208444e32e3dd4e8e24f2e42429fa Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
 Subject: [PATCH 48/83] clashapi, trafficcontrol: a failed listen, a failed UI,
