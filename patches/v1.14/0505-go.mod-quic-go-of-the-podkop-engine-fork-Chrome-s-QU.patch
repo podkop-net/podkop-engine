@@ -1,7 +1,7 @@
 From 786993a787298d9f4bc570dc151e44e12224b47f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:05 +0300
-Subject: [PATCH 65/84] go.mod: quic-go of the podkop-engine fork, Chrome's
+Subject: [PATCH 65/86] go.mod: quic-go of the podkop-engine fork, Chrome's
  QUIC suites in the order of the CPU
 
 The ClientHello of the Chrome QUIC parrot (hysteria2, xhttp over HTTP/3) offered AES-GCM first on

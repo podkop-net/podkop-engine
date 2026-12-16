@@ -1,0 +1,648 @@
+From 2527c64e0bd8721636266fb072a7fc83fb7782fa Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 16 Dec 2026 13:45:32 +0300
+Subject: [PATCH 85/86] tls: a uTLS ClientHello without public-key work that is
+ thrown away
+
+Three things a uTLS hello did on every connection and discarded:
+
+- The GREASE ECH extension (the Chrome family, Firefox 148) took its
+  encapsulated key from a whole HPKE sender setup against a dummy public key:
+  a key pair, a key exchange and the key schedule, for the 32 bytes of the
+  sender's public key. The key now comes from a key generation alone, set
+  before uTLS fills the extension in, as BoringSSL makes its GREASE key.
+- Firefox 148: the preset made an X25519 key for the X25519 key share, and the
+  key of the hybrid share replaced it after. The specification now carries
+  uTLS's reuse mark (ReuseHybridAndClassicalKeyShares), so one key is made.
+- The hello without X25519MLKEM768 (the fingerprint fallback) was made with
+  the group first, keys and all, and rebuilt without it. The group and its
+  key share now leave the specification before the keys are made.
+
+The hello on the wire keeps its form: every field but the GREASE ECH
+extension is the same byte for byte from the same random source
+(TestNewUClientHelloUnchanged), and that extension keeps its layout with a
+fresh curve point as the key (TestGREASEECHKeyFilled).
+
+The rebuilt hellos complete a handshake with the keys they announce
+(TestNewUClientHandshake): TLS 1.3 against the standard library's server for
+Chrome, Firefox, Safari and Edge, with the hybrid share, with the X25519 share
+alone (for Firefox the key it shares with the hybrid one), and as the fallback
+hello without X25519MLKEM768, built the way its callers build it.
+
+Measured on a Filogic 820 (2026-12-16): the GREASE setup alone is 1.2 ms of
+the 15.3 ms the engine spends on a REALITY connection.
+
+Pdk-Feature: utls-hello-keys
+Pdk-Zone: protocols
+Pdk-Layer: 09
+---
+ common/tls/hello_watch_linux_test.go |   2 +-
+ common/tls/reality_client.go         |   2 +-
+ common/tls/utls_cipher_order_test.go |   2 +-
+ common/tls/utls_client.go            |   2 +-
+ common/tls/utls_fallback_test.go     |   2 +-
+ common/tls/utls_handshake_test.go    | 137 +++++++++++++++++++
+ common/tls/utls_spec.go              | 112 +++++++++++-----
+ common/tls/utls_spec_test.go         | 189 ++++++++++++++++++++++++++-
+ 8 files changed, 406 insertions(+), 42 deletions(-)
+ create mode 100644 common/tls/utls_handshake_test.go
+
+diff --git a/common/tls/hello_watch_linux_test.go b/common/tls/hello_watch_linux_test.go
+index 29f3d0cd4..af2670458 100644
+--- a/common/tls/hello_watch_linux_test.go
++++ b/common/tls/hello_watch_linux_test.go
+@@ -220,7 +220,7 @@ func cipherSuitesLength(t *testing.T, fingerprint string) uint16 {
+ 	t.Helper()
+ 	id, err := uTLSClientHelloID(fingerprint)
+ 	require.NoError(t, err)
+-	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, id, false)
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, id, false, false)
+ 	require.NoError(t, err)
+ 	require.NoError(t, uConn.BuildHandshakeState())
+ 	// the handshake header, the version, the random, the session ID with its length
+diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
+index debbed2f2..b23b13755 100644
+--- a/common/tls/reality_client.go
++++ b/common/tls/reality_client.go
+@@ -315,7 +315,7 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	uConn, err := newUClient(conn, uConfig, e.uClient.id, e.uClient.chachaFirstReality)
++	uConn, err := newUClient(conn, uConfig, e.uClient.id, e.uClient.chachaFirstReality, e.uClient.noMLKEM)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/common/tls/utls_cipher_order_test.go b/common/tls/utls_cipher_order_test.go
+index e4e578394..f57717025 100644
+--- a/common/tls/utls_cipher_order_test.go
++++ b/common/tls/utls_cipher_order_test.go
+@@ -88,7 +88,7 @@ func buildHello(t *testing.T, name string, chachaFirst bool) []byte {
+ 	id, err := uTLSClientHelloID(name)
+ 	require.NoError(t, err, name)
+ 	cryptotest.SetGlobalRandom(t, 20261205)
+-	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.com", NextProtos: []string{"h2", "http/1.1"}}, id, chachaFirst)
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.com", NextProtos: []string{"h2", "http/1.1"}}, id, chachaFirst, false)
+ 	require.NoError(t, err, name)
+ 	require.NoError(t, uConn.BuildHandshakeState(), name)
+ 	return uConn.HandshakeState.Hello.Raw
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index a6a7bbc7c..5c878ee28 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -106,7 +106,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	uConn, err := newUClient(conn, c.config.Clone(), c.id, c.chachaFirst)
++	uConn, err := newUClient(conn, c.config.Clone(), c.id, c.chachaFirst, c.noMLKEM)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
+index 3404de52f..3a949817c 100644
+--- a/common/tls/utls_fallback_test.go
++++ b/common/tls/utls_fallback_test.go
+@@ -859,7 +859,7 @@ func TestUTLSFallbackCache(t *testing.T) {
+ // The ClientHello without the X25519MLKEM768 key share: the group is gone from the supported
+ // groups and the key shares, X25519 stays, and the ClientHello fits a segment.
+ func TestDropMLKEM(t *testing.T) {
+-	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, utls.HelloChrome_Auto, false)
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, utls.HelloChrome_Auto, false, false)
+ 	require.NoError(t, err)
+ 	require.NoError(t, uConn.BuildHandshakeState())
+ 	groups := func() (shares []utls.CurveID, supported []utls.CurveID) {
+diff --git a/common/tls/utls_handshake_test.go b/common/tls/utls_handshake_test.go
+new file mode 100644
+index 000000000..6ad7af6bd
+--- /dev/null
++++ b/common/tls/utls_handshake_test.go
+@@ -0,0 +1,137 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	stdtls "crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"io"
++	"math/big"
++	"net"
++	"testing"
++	"time"
++
++	utls "github.com/metacubex/utls"
++	"github.com/stretchr/testify/require"
++)
++
++// The hellos whose keys are made another way than before complete a TLS 1.3 handshake with
++// the keys they announce, against the standard library's server: with the hybrid share, with
++// the X25519 share alone (for Firefox the key it shares with the hybrid one), and as the
++// fallback hello without X25519MLKEM768, built the way its callers build it.
++func TestNewUClientHandshake(t *testing.T) {
++	certificate := handshakeCertificate(t)
++	for _, name := range []string{"chrome", "firefox", "safari", "edge"} {
++		id, err := uTLSClientHelloID(name)
++		require.NoError(t, err, name)
++		for _, test := range []struct {
++			label   string
++			noMLKEM bool
++			group   stdtls.CurveID
++		}{
++			{"hybrid", false, stdtls.X25519MLKEM768},
++			{"x25519", false, stdtls.X25519},
++			{"fallback", true, stdtls.X25519},
++		} {
++			t.Run(name+"/"+test.label, func(t *testing.T) {
++				spec, err := utls.UTLSIdToSpec(id)
++				if err == nil && test.group == stdtls.X25519MLKEM768 && !offersGroup(&spec, utls.X25519MLKEM768) && id != helloFirefox148 && id != helloSafari26_3 {
++					t.Skip("the fingerprint has no hybrid share")
++				}
++				listener, err := net.Listen("tcp", "127.0.0.1:0")
++				require.NoError(t, err)
++				defer listener.Close()
++				serverConfig := &stdtls.Config{
++					Certificates:     []stdtls.Certificate{certificate},
++					MinVersion:       stdtls.VersionTLS13,
++					CurvePreferences: []stdtls.CurveID{test.group},
++				}
++				type result struct {
++					group stdtls.CurveID
++					err   error
++				}
++				done := make(chan result, 1)
++				go func() {
++					conn, err := listener.Accept()
++					if err != nil {
++						done <- result{err: err}
++						return
++					}
++					defer conn.Close()
++					conn.SetDeadline(time.Now().Add(10 * time.Second))
++					server := stdtls.Server(conn, serverConfig)
++					err = server.Handshake()
++					if err != nil {
++						done <- result{err: err}
++						return
++					}
++					buffer := make([]byte, 4)
++					_, err = io.ReadFull(server, buffer)
++					if err == nil {
++						_, err = server.Write(buffer)
++					}
++					done <- result{group: server.ConnectionState().CurveID, err: err}
++				}()
++				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++				defer cancel()
++				conn, err := net.Dial("tcp", listener.Addr().String())
++				require.NoError(t, err)
++				defer conn.Close()
++				conn.SetDeadline(time.Now().Add(10 * time.Second))
++				uConn, err := newUClient(conn, &utls.Config{ServerName: "example.org", InsecureSkipVerify: true}, id, false, test.noMLKEM)
++				require.NoError(t, err)
++				require.NoError(t, uConn.BuildHandshakeState())
++				if test.noMLKEM {
++					// as the callers do (reality_client.go, utls_client.go)
++					dropMLKEM(uConn)
++					require.NoError(t, uConn.BuildHandshakeState())
++				}
++				require.NoError(t, uConn.HandshakeContext(ctx))
++				_, err = uConn.Write([]byte("ping"))
++				require.NoError(t, err)
++				echo := make([]byte, 4)
++				_, err = io.ReadFull(uConn, echo)
++				require.NoError(t, err)
++				require.Equal(t, "ping", string(echo))
++				served := <-done
++				require.NoError(t, served.err)
++				require.Equal(t, test.group, served.group)
++			})
++		}
++	}
++}
++
++func offersGroup(spec *utls.ClientHelloSpec, group utls.CurveID) bool {
++	for _, extension := range spec.Extensions {
++		if curves, isCurves := extension.(*utls.SupportedCurvesExtension); isCurves {
++			for _, curve := range curves.Curves {
++				if curve == group {
++					return true
++				}
++			}
++		}
++	}
++	return false
++}
++
++func handshakeCertificate(t *testing.T) stdtls.Certificate {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: "example.org"},
++		DNSNames:     []string{"example.org"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++		KeyUsage:     x509.KeyUsageDigitalSignature,
++		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	require.NoError(t, err)
++	return stdtls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++}
+diff --git a/common/tls/utls_spec.go b/common/tls/utls_spec.go
+index e2862a257..5a6d5a9ff 100644
+--- a/common/tls/utls_spec.go
++++ b/common/tls/utls_spec.go
+@@ -3,6 +3,8 @@
+ package tls
+ 
+ import (
++	"crypto/ecdh"
++	"crypto/rand"
+ 	"net"
+ 	"slices"
+ 
+@@ -20,8 +22,13 @@ var (
+ )
+ 
+ // newUClient makes the uTLS connection of a fingerprint. chachaFirst: a fingerprint of the
+-// Chrome family is the one of a CPU without AES hardware (utls.cipher_order).
+-func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chachaFirst bool) (*utls.UConn, error) {
++// Chrome family is the one of a CPU without AES hardware (utls.cipher_order). noMLKEM: the
++// hello goes without the X25519MLKEM768 group and key share (a candidate of the fingerprint
++// fallback); they leave the specification before its keys are made, so no ML-KEM-768 key
++// and no X25519 key of the hybrid share are generated to be thrown away. A fingerprint
++// without a specification keeps them here: its callers drop them after the first build
++// (dropMLKEM), as before.
++func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chachaFirst bool, noMLKEM bool) (*utls.UConn, error) {
+ 	var spec *utls.ClientHelloSpec
+ 	switch {
+ 	case id == helloFirefox148:
+@@ -51,17 +58,77 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chach
+ 			orderWithoutAESHardware(spec)
+ 		}
+ 	}
++	if noMLKEM {
++		dropMLKEMFromSpec(spec)
++	}
+ 	uConn := utls.UClient(conn, config, utls.HelloCustom)
+ 	err := uConn.ApplyPreset(spec)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if id == helloFirefox148 {
+-		reuseHybridX25519KeyShare(uConn)
++	err = fillGREASEECHKey(uConn.Extensions)
++	if err != nil {
++		return nil, err
+ 	}
+ 	return uConn, nil
+ }
+ 
++// fillGREASEECHKey gives the GREASE ECH extension of a hello (the Chrome family, Firefox 148)
++// its encapsulated key before uTLS fills the extension in. Left empty, uTLS takes the key
++// from a whole HPKE sender setup against a fixed dummy public key: a key pair, a key exchange
++// and the key schedule, of which only the sender's public key reaches the wire (measured on
++// a Filogic 820, 2026-12-16: 1.2 ms of the 15.3 ms the engine spends on a REALITY
++// connection). The encapsulated key of DHKEM(X25519) is that public key, so a fresh key
++// pair gives the same field: a point of the curve, new on every connection, as BoringSSL
++// makes it for its own GREASE. It is made after ApplyPreset, so what the preset draws (the
++// key shares, the random, the session ID, the order of Chrome's extensions) is drawn as
++// before.
++func fillGREASEECHKey(extensions []utls.TLSExtension) error {
++	for _, extension := range extensions {
++		grease, isGREASE := extension.(*utls.GREASEEncryptedClientHelloExtension)
++		if !isGREASE || len(grease.EncapsulatedKey) > 0 {
++			continue
++		}
++		key, err := ecdh.X25519().GenerateKey(rand.Reader)
++		if err != nil {
++			return err
++		}
++		grease.EncapsulatedKey = key.PublicKey().Bytes()
++	}
++	return nil
++}
++
++// dropMLKEMFromSpec is dropMLKEM for a specification whose keys are not made yet. An X25519
++// key share marked to reuse the hybrid's X25519 key (Firefox) gets a key of its own.
++func dropMLKEMFromSpec(spec *utls.ClientHelloSpec) {
++	for _, extension := range spec.Extensions {
++		switch ext := extension.(type) {
++		case *utls.SupportedCurvesExtension:
++			ext.Curves = slices.DeleteFunc(ext.Curves, func(curveID utls.CurveID) bool {
++				return curveID == utls.X25519MLKEM768
++			})
++		case *utls.KeyShareExtension:
++			var hybrid bool
++			ext.KeyShares = slices.DeleteFunc(ext.KeyShares, func(share utls.KeyShare) bool {
++				if share.Group == utls.X25519MLKEM768 {
++					hybrid = true
++					return true
++				}
++				return false
++			})
++			if !hybrid {
++				continue
++			}
++			for i := range ext.KeyShares {
++				// the reuse mark of uTLS is one byte of data (ReuseHybridAndClassicalKeyShares)
++				if ext.KeyShares[i].Group == utls.X25519 && len(ext.KeyShares[i].Data) == 1 {
++					ext.KeyShares[i].Data = nil
++				}
++			}
++		}
++	}
++}
++
+ // randomizedSpec is the "randomized" Client Hello of this process, as uTLS builds it from
+ // the seed, with the X25519MLKEM768 key share sent exactly when the group is offered (as
+ // proposed in refraction-networking/utls#415). uTLS draws the two independently: a group
+@@ -100,28 +167,9 @@ func randomizedSpec(id utls.ClientHelloID, nextProtos []string) (*utls.ClientHel
+ 	return &spec, nil
+ }
+ 
+-// reuseHybridX25519KeyShare makes the X25519 key share reuse the X25519 part of
+-// X25519MLKEM768, as Firefox does (refraction-networking/utls ReuseHybridAndClassicalKeyShares).
+-func reuseHybridX25519KeyShare(uConn *utls.UConn) {
+-	keys := uConn.HandshakeState.State13.KeyShareKeys
+-	if keys == nil || keys.MlkemEcdhe == nil {
+-		return
+-	}
+-	for _, extension := range uConn.Extensions {
+-		keyShares, isKeyShares := extension.(*utls.KeyShareExtension)
+-		if !isKeyShares {
+-			continue
+-		}
+-		for i := range keyShares.KeyShares {
+-			if keyShares.KeyShares[i].Group == utls.X25519 {
+-				keyShares.KeyShares[i].Data = keys.MlkemEcdhe.PublicKey().Bytes()
+-				keys.Ecdhe = keys.MlkemEcdhe
+-				return
+-			}
+-		}
+-	}
+-}
+-
++// firefox148Spec: the X25519 key share reuses the X25519 key of X25519MLKEM768, as Firefox
++// does. uTLS makes one key for both from the mark of ReuseHybridAndClassicalKeyShares; until
++// podkop-engine r32 the preset made a key for each and the second was replaced after.
+ func firefox148Spec() *utls.ClientHelloSpec {
+ 	return &utls.ClientHelloSpec{
+ 		TLSVersMin: utls.VersionTLS12,
+@@ -169,11 +217,13 @@ func firefox148Spec() *utls.ClientHelloSpec {
+ 				utls.ECDSAWithSHA1,
+ 			}},
+ 			&utls.SCTExtension{},
+-			&utls.KeyShareExtension{KeyShares: []utls.KeyShare{
+-				{Group: utls.X25519MLKEM768},
+-				{Group: utls.X25519}, // reuses the hybrid's X25519 key, see reuseHybridX25519KeyShare
+-				{Group: utls.CurveP256},
+-			}},
++			&utls.KeyShareExtension{KeyShares: append(
++				utls.ReuseHybridAndClassicalKeyShares(
++					utls.KeyShare{Group: utls.X25519MLKEM768},
++					utls.KeyShare{Group: utls.X25519},
++				),
++				utls.KeyShare{Group: utls.CurveP256},
++			)},
+ 			&utls.SupportedVersionsExtension{Versions: []uint16{
+ 				utls.VersionTLS13,
+ 				utls.VersionTLS12,
+diff --git a/common/tls/utls_spec_test.go b/common/tls/utls_spec_test.go
+index 435569d3e..8c6ef8e4c 100644
+--- a/common/tls/utls_spec_test.go
++++ b/common/tls/utls_spec_test.go
+@@ -4,6 +4,7 @@ package tls
+ 
+ import (
+ 	"bytes"
++	"encoding/binary"
+ 	"net"
+ 	"runtime"
+ 	"testing"
+@@ -15,9 +16,13 @@ import (
+ 
+ var specFingerprints = []string{"chrome", "edge", "ios", "qq", "360", "android"}
+ 
+-// A hello built from the specification of a fingerprint is, byte for byte, the hello uTLS
+-// builds from the fingerprint's ID: the same random stream gives the same bytes, the
+-// shuffled extension order of Chrome included.
++// A hello built from the specification of a fingerprint is the hello uTLS builds from the
++// fingerprint's ID: the same random stream gives the same bytes, the shuffled extension
++// order of Chrome included. One extension is compared by its form: GREASE ECH. Its key comes
++// from a key generation of ours instead of uTLS's HPKE setup (fillGREASEECHKey), drawn after
++// the preset, so the random bytes of this one extension differ (the key, the configuration
++// ID, the choice of the cipher suite and of the payload's length, the payload) and nothing
++// else does.
+ func TestNewUClientHelloUnchanged(t *testing.T) {
+ 	// a key share made from a caller's random source reads, at random, one byte more of it
+ 	// (the Go version of the module keeps that behavior): two hellos by ID then differ
+@@ -35,7 +40,7 @@ func TestNewUClientHelloUnchanged(t *testing.T) {
+ 			return utls.UClient(conn, config, id)
+ 		}
+ 		makeBySpec := func(conn net.Conn, config *utls.Config) *utls.UConn {
+-			uConn, err := newUClient(conn, config, id, false)
++			uConn, err := newUClient(conn, config, id, false, false)
+ 			require.NoError(t, err, name)
+ 			return uConn
+ 		}
+@@ -45,7 +50,179 @@ func TestNewUClientHelloUnchanged(t *testing.T) {
+ 			again := build(makeByID)
+ 			require.True(t, bytes.Equal(byID, again), "%s: the test is not deterministic, two hellos by ID differ: %d and %d bytes, first difference at byte %d", name, len(byID), len(again), firstDifference(byID, again))
+ 			bySpec := build(makeBySpec)
+-			require.True(t, bytes.Equal(byID, bySpec), "%s: the hello differs: %d bytes by ID, %d by specification, first difference at byte %d", name, len(byID), len(bySpec), firstDifference(byID, bySpec))
++			requireSameHello(t, name, byID, bySpec)
++		}
++	}
++}
++
++// helloHead is what stands in a ClientHello message before its extensions, without the
++// length of the message (parseHello of utls_cipher_order_test.go gives the extensions).
++func helloHead(t *testing.T, name string, raw []byte) []byte {
++	require.Greater(t, len(raw), 4+2+32+1, name)
++	at := 4 + 2 + 32
++	at += 1 + int(raw[at])                           // session ID
++	at += 2 + int(binary.BigEndian.Uint16(raw[at:])) // cipher suites
++	at += 1 + int(raw[at])                           // compression methods
++	return raw[4:at]
++}
++
++// greaseECH checks the form of a GREASE ECH extension (an outer ECH of draft-ietf-tls-esni:
++// type, KDF, AEAD, configuration ID, a 32-byte encapsulated key, the payload) and returns
++// its key and the payload's length.
++func greaseECH(t *testing.T, name string, data []byte) (key []byte, payload int) {
++	require.Greater(t, len(data), 1+2+2+1+2+32+2, name)
++	require.Equal(t, byte(0), data[0], "%s: ECH type outer", name)
++	require.Equal(t, uint16(1), binary.BigEndian.Uint16(data[1:]), "%s: HKDF-SHA256", name)
++	require.Contains(t, []uint16{1, 3}, binary.BigEndian.Uint16(data[3:]), "%s: AES-128-GCM or ChaCha20-Poly1305", name)
++	require.Equal(t, uint16(32), binary.BigEndian.Uint16(data[6:]), "%s: the encapsulated key of DHKEM(X25519)", name)
++	key = data[8:40]
++	payload = int(binary.BigEndian.Uint16(data[40:]))
++	require.Equal(t, len(data)-42, payload, name)
++	return
++}
++
++func requireSameHello(t *testing.T, name string, byID []byte, bySpec []byte) {
++	headByID, headBySpec := helloHead(t, name, byID), helloHead(t, name, bySpec)
++	_, extensionsByID := parseHello(t, byID)
++	_, extensionsBySpec := parseHello(t, bySpec)
++	require.True(t, bytes.Equal(headByID, headBySpec), "%s: the hello differs before its extensions, first at byte %d", name, 4+firstDifference(headByID, headBySpec))
++	require.Equal(t, len(extensionsByID), len(extensionsBySpec), name)
++	for i, extension := range extensionsByID {
++		require.Equal(t, extension.kind, extensionsBySpec[i].kind, "%s: extension %d", name, i)
++		if extension.kind == extensionECH {
++			keyByID, payloadByID := greaseECH(t, name, extension.data)
++			keyBySpec, payloadBySpec := greaseECH(t, name, extensionsBySpec[i].data)
++			require.False(t, bytes.Equal(keyByID, keyBySpec), "%s: the GREASE ECH key is uTLS's own: fillGREASEECHKey did not act", name)
++			// both lengths are of the fingerprint's list (uTLS adds the AEAD's tag)
++			require.Zero(t, (payloadByID-payloadBySpec)%32, name)
++			continue
++		}
++		require.True(t, bytes.Equal(extension.data, extensionsBySpec[i].data), "%s: extension %d (type %#x) differs", name, i, extension.kind)
++	}
++}
++
++func extensionOf[T utls.TLSExtension](uConn *utls.UConn) (found T, ok bool) {
++	for _, extension := range uConn.Extensions {
++		if typed, isTyped := extension.(T); isTyped {
++			return typed, true
++		}
++	}
++	return
++}
++
++// The GREASE ECH key is filled before uTLS would make it with an HPKE setup: 32 bytes, new
++// on every connection, and the hello carries it.
++func TestGREASEECHKeyFilled(t *testing.T) {
++	for _, name := range []string{"chrome", "firefox", "chrome_pq"} {
++		id, err := uTLSClientHelloID(name)
++		require.NoError(t, err, name)
++		var keys [][]byte
++		for range 3 {
++			uConn, err := newUClient(nil, &utls.Config{ServerName: "example.com"}, id, false, false)
++			require.NoError(t, err, name)
++			grease, has := extensionOf[*utls.GREASEEncryptedClientHelloExtension](uConn)
++			require.True(t, has, "%s: no GREASE ECH extension", name)
++			require.Len(t, grease.EncapsulatedKey, 32, name)
++			require.NotEqual(t, make([]byte, 32), grease.EncapsulatedKey, name)
++			key := bytes.Clone(grease.EncapsulatedKey)
++			require.NoError(t, uConn.BuildHandshakeState(), name)
++			_, extensions := parseHello(t, uConn.HandshakeState.Hello.Raw)
++			var sent []byte
++			for _, extension := range extensions {
++				if extension.kind == extensionECH {
++					sent, _ = greaseECH(t, name, extension.data)
++				}
++			}
++			require.Equal(t, key, sent, "%s: the hello does not carry the filled key", name)
++			for _, earlier := range keys {
++				require.NotEqual(t, earlier, key, "%s: a GREASE ECH key came twice", name)
++			}
++			keys = append(keys, key)
++		}
++	}
++}
++
++// Firefox sends one X25519 key twice: in the X25519MLKEM768 key share and in the X25519 one.
++// uTLS makes it once from the mark in the specification.
++func TestFirefoxKeyShareReuse(t *testing.T) {
++	uConn, err := newUClient(nil, &utls.Config{ServerName: "example.com"}, helloFirefox148, false, false)
++	require.NoError(t, err)
++	require.NoError(t, uConn.BuildHandshakeState())
++	keyShares, has := extensionOf[*utls.KeyShareExtension](uConn)
++	require.True(t, has)
++	require.Len(t, keyShares.KeyShares, 3)
++	hybrid, classical := keyShares.KeyShares[0], keyShares.KeyShares[1]
++	require.Equal(t, utls.X25519MLKEM768, hybrid.Group)
++	require.Equal(t, utls.X25519, classical.Group)
++	require.Equal(t, utls.CurveP256, keyShares.KeyShares[2].Group)
++	require.Len(t, hybrid.Data, 1184+32)
++	require.Len(t, classical.Data, 32)
++	require.Equal(t, hybrid.Data[1184:], classical.Data, "the X25519 key share is not the hybrid's X25519 key")
++	keys := uConn.HandshakeState.State13.KeyShareKeys
++	require.NotNil(t, keys)
++	require.NotNil(t, keys.Mlkem)
++	require.NotNil(t, keys.MlkemEcdhe)
++	require.Same(t, keys.MlkemEcdhe, keys.Ecdhe)
++	require.Equal(t, classical.Data, keys.Ecdhe.PublicKey().Bytes())
++}
++
++// The hello without X25519MLKEM768 made from the specification: no ML-KEM key and no X25519
++// key of the hybrid share are generated, the X25519 key share has a key of its own (Firefox:
++// its reuse mark is gone), and the hello has the form of the one made the old way, by
++// dropping the group from a built hello (dropMLKEM), which callers still run and which now
++// changes nothing.
++func TestNewUClientWithoutMLKEM(t *testing.T) {
++	for _, name := range []string{"chrome", "firefox", "safari", "edge", "ios"} {
++		id, err := uTLSClientHelloID(name)
++		require.NoError(t, err, name)
++		cryptotest.SetGlobalRandom(t, 20261216)
++		uConn, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, id, false, true)
++		require.NoError(t, err, name)
++		require.NoError(t, uConn.BuildHandshakeState(), name)
++		keys := uConn.HandshakeState.State13.KeyShareKeys
++		require.NotNil(t, keys, name)
++		require.Nil(t, keys.Mlkem, "%s: an ML-KEM key was generated", name)
++		require.Nil(t, keys.MlkemEcdhe, "%s: the hybrid share's X25519 key was generated", name)
++		require.NotNil(t, keys.Ecdhe, name)
++		curves, has := extensionOf[*utls.SupportedCurvesExtension](uConn)
++		require.True(t, has, name)
++		require.NotContains(t, curves.Curves, utls.X25519MLKEM768, name)
++		keyShares, has := extensionOf[*utls.KeyShareExtension](uConn)
++		require.True(t, has, name)
++		var classical []byte
++		for _, share := range keyShares.KeyShares {
++			require.NotEqual(t, utls.X25519MLKEM768, share.Group, name)
++			if share.Group == utls.X25519 {
++				classical = share.Data
++			}
++		}
++		require.Len(t, classical, 32, name)
++		require.Equal(t, classical, keys.Ecdhe.PublicKey().Bytes(), name)
++		fromSpec := bytes.Clone(uConn.HandshakeState.Hello.Raw)
++		require.Less(t, len(fromSpec), 800, name)
++		dropMLKEM(uConn)
++		require.NoError(t, uConn.BuildHandshakeState(), name)
++		require.True(t, bytes.Equal(fromSpec, uConn.HandshakeState.Hello.Raw), "%s: dropMLKEM changed a hello made without the group", name)
++
++		cryptotest.SetGlobalRandom(t, 20261216)
++		old, err := newUClient(nil, &utls.Config{ServerName: "example.org"}, id, false, false)
++		require.NoError(t, err, name)
++		require.NoError(t, old.BuildHandshakeState(), name)
++		dropMLKEM(old)
++		require.NoError(t, old.BuildHandshakeState(), name)
++		require.Equal(t, len(helloHead(t, name, old.HandshakeState.Hello.Raw)), len(helloHead(t, name, fromSpec)), name)
++		_, extensionsOld := parseHello(t, old.HandshakeState.Hello.Raw)
++		_, extensionsNew := parseHello(t, fromSpec)
++		require.Equal(t, len(extensionsOld), len(extensionsNew), name)
++		for i, extension := range extensionsOld {
++			require.Equal(t, extension.kind, extensionsNew[i].kind, "%s: extension %d", name, i)
++			if extension.kind == extensionECH {
++				_, payloadOld := greaseECH(t, name, extension.data)
++				_, payloadNew := greaseECH(t, name, extensionsNew[i].data)
++				require.Zero(t, (payloadOld-payloadNew)%32, name)
++				continue
++			}
++			require.Equal(t, len(extension.data), len(extensionsNew[i].data), "%s: extension %d (type %#x)", name, i, extension.kind)
+ 		}
+ 	}
+ }
+@@ -89,7 +266,7 @@ func TestNewUClientSpecReleased(t *testing.T) {
+ 			return utls.UClient(nil, config, id)
+ 		})
+ 		bySpec := held(name, func(config *utls.Config) *utls.UConn {
+-			uConn, err := newUClient(nil, config, id, false)
++			uConn, err := newUClient(nil, config, id, false, false)
+ 			require.NoError(t, err, name)
+ 			return uConn
+ 		})
+-- 
+2.53.0
+

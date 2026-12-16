@@ -1,7 +1,7 @@
 From 15f3e05710d4409d2d18c4b625661c235bbe28a6 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 30/84] hysteria, hysteria2, tuic: a uTLS fingerprint is
+Subject: [PATCH 30/86] hysteria, hysteria2, tuic: a uTLS fingerprint is
  dropped with a warning
 
 A uTLS fingerprint on a QUIC protocol is dropped with a warning.

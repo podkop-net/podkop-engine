@@ -1,7 +1,7 @@
 From ed884418af131a12ea09c8318d2474849959377c Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 12:52:33 +0300
-Subject: [PATCH 82/84] route: the connections idle longest closed when the
+Subject: [PATCH 82/86] route: the connections idle longest closed when the
  system runs short of memory
 
 Nothing limited the connections the box relays, and each costs memory: of

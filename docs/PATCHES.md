@@ -1,7 +1,7 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.9` plus the 84 patches of `patches/v1.14`: the branch
+nothing else. The 1.14 line is `v1.14.9` plus the 86 patches of `patches/v1.14`: the branch
 `podkop-engine-1.14` of podkop-net/sing-box at `2cd24788c2cf1ccf97a9630f7ba221d072ab9b4a`
 (`SB_1_14_FORK_COMMIT` in `versions.env`, release r32), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
@@ -29,7 +29,7 @@ layer × 100 + place in the layer.
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
-| 09 | 0901–0911 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP, the memory guard, the least delay of the member in use; 0911 since r33: a name that is not resolved is a failure to connect; same form as 05 |
+| 09 | 0901–0913 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work, 0913 the text of an answer's records for the log; same form as 05 |
 
 Every patch ends with three trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its
 hooks in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`,
@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.9 — 84 patches
+## 1.14.9 — 86 patches
 
 ### Layer 00: build
 
@@ -1151,6 +1151,55 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   not make: the lookup of an ECH configuration (`common/tls/ech.go`) and the protocols that resolve
   their peers themselves (a Hysteria2 realm, WireGuard, Tailscale, OpenVPN, OpenConnect).
 
+#### 0912 tls: a uTLS ClientHello without public-key work that is thrown away
+`utls-hello-keys` · since r33 · [patch](../patches/v1.14/0912-tls-a-uTLS-ClientHello-without-public-key-work-that-.patch)
+- Three pieces of public-key work a uTLS hello did on every connection and discarded. The GREASE
+  ECH extension (the Chrome family, Firefox 148) took its encapsulated key from a whole HPKE sender
+  setup against a dummy public key: a key pair, a key exchange and the key schedule, for the 32
+  bytes of the sender's public key. Firefox 148's preset made an X25519 key for the X25519 key
+  share, and the key of the hybrid share replaced it after. The hello without X25519MLKEM768 (the
+  fingerprint fallback of 0414) was made with the group first, keys and all, and rebuilt without it.
+- `common/tls/utls_spec.go`: the GREASE key comes from a key generation alone, set before uTLS
+  fills the extension in, as BoringSSL makes its GREASE key; Firefox's specification carries uTLS's
+  reuse mark (`ReuseHybridAndClassicalKeyShares`), so one key is made for both shares; the group and
+  its key share leave the specification before the keys are made.
+- The hello on the wire keeps its form. From the same random source every field but the GREASE ECH
+  extension is the same byte for byte as the hello uTLS itself makes (`TestNewUClientHelloUnchanged`),
+  and that extension keeps its layout with a fresh curve point as the key
+  (`TestGREASEECHKeyFilled`); Firefox's X25519 share is the X25519 half of its hybrid share
+  (`TestFirefoxKeyShareReuse`); the fallback hello has no ML-KEM group and no ML-KEM key was made
+  (`TestNewUClientWithoutMLKEM`); the rebuilt hellos complete a TLS 1.3 handshake against the
+  standard library's server with the keys they announce, for Chrome, Firefox, Safari and Edge, with
+  the hybrid share, with X25519 alone and as the fallback hello (`TestNewUClientHandshake`).
+- Measured, the building of a hello on an aarch64 server (one CPU, 6 runs of 3000 hellos; not a
+  router, the ratio is the result): Chrome 796 → 623 µs, Firefox 816 → 488 µs, the fallback hellos
+  of Chrome and Firefox 801 → 376 µs and 822 → 396 µs. On a Filogic 820 the GREASE setup alone was
+  1.2 ms of the 15.3 ms the engine spends on a REALITY connection.
+- On a stand (x86_64, containers; the `sing-box` of the r33 `podkop-engine` package with r32's
+  beside it as the control): the release gate, the REALITY servers of thirteen Xray-core versions
+  from 24.11.21 to 26.11.9 in front of two targets, gives r33 what it gives r32 (442 checks). With
+  the fingerprint fallback on, where Xray-core 24.11.21 and 25.4.30 stand in front of a target
+  that prefers X25519MLKEM768 and the configured hello cannot pass, the candidate that passes is
+  the hello without the group, for chrome, firefox and safari, as with r32 (the engine's log:
+  `chrome without X25519MLKEM768 is answered; it is used`). Against nginx with OpenSSL 3.5 told to
+  take one key exchange group only, 24 cases of four fingerprints, r33 does what r32 does: the
+  hybrid share is taken (X25519MLKEM768), the X25519 share is taken (Firefox's is the key it
+  shares with the hybrid one), and a server that takes only P-256 gets a new key after its
+  HelloRetryRequest. One case fails with both engines and is not of this patch: Firefox's hello
+  carries a P-256 key share, uTLS keeps the private key of the first classical share only, and a
+  server that chooses P-256 ends in `tls: invalid server key share`.
+
+#### 0913 dns: the text of an answer's records for the log built only when it is logged
+`dns-record-line` · since r33 · [patch](../patches/v1.14/0913-dns-the-text-of-an-answer-s-records-for-the-log-buil.patch)
+- Every answer is logged record by record at info: cached, optimistic, exchanged, refreshed and
+  rejected ones (`dns/client_log.go`). The text of each record was built (the record as a string,
+  then `FormatQuestion` over it) before the logger saw the level, so a level above info paid for it
+  on every answer and dropped it, on cache hits too.
+- `dns.RecordLine` (`dns/question_line.go`) holds the record and formats it when a logger does, as
+  `QuestionLine` of 0502 does for the question. The lines keep their text (`TestRecordLine`).
+- One cached answer of five records at warn (aarch64, `BenchmarkCachedAnswerLog`): 5.75 µs, 1784
+  bytes and 57 allocations before; 0.70 µs, 368 bytes and 13 allocations after.
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -1239,3 +1288,5 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `memory-guard` | 0909 | the connections idle longest closed when memory runs short |
 | `urltest-least` | 0910 | the member in use compared by the least of its recent delays |
 | `dialer-unresolved` | 0911 | a name that is not resolved is a failure to connect, without the response code of its lookup |
+| `utls-hello-keys` | 0912 | a uTLS ClientHello without public-key work that is thrown away |
+| `dns-record-line` | 0913 | the text of an answer's records for the log built only when it is logged |

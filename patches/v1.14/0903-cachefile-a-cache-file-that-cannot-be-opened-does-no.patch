@@ -1,7 +1,7 @@
 From 7ab4fafc95e8838fad72759cf028e4402392eb31 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:35:54 +0300
-Subject: [PATCH 76/84] cachefile: a cache file that cannot be opened does not
+Subject: [PATCH 76/86] cachefile: a cache file that cannot be opened does not
  fail the start, and the cache moves to the temporary directory when its
  storage cannot take writes; a start with nothing to clean writes nothing
 

@@ -1,7 +1,7 @@
 From 80fe183d5d0a40e915f20a661b74bab7df0fbe0d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 00:57:07 +0300
-Subject: [PATCH 78/84] urltest: a verdict of the UDP of each member, and a
+Subject: [PATCH 78/86] urltest: a verdict of the UDP of each member, and a
  choice for UDP that passes over a member whose UDP does not get through
 
 The members of a group are tested over TCP, and the choice for UDP was the
