@@ -1,7 +1,7 @@
-From 7b78c18934a3230a2b44e8b030afcbf6596ba356 Mon Sep 17 00:00:00 2001
+From 618ce6708edb0427588c9fcf066b00cd9bedc1d8 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 52/83] vmess: the security auto is not zero under TLS
+Subject: [PATCH 52/84] vmess: the security auto is not zero under TLS
 
 The security auto of VMess is not zero under TLS.
 

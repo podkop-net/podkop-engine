@@ -1,7 +1,7 @@
-From f38e5e7a14cebdf5f16feaf37dae298a0c20b1a9 Mon Sep 17 00:00:00 2001
+From 8a94816502e71c1003a91985411575511340a33c Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 43/83] sniff: bounded, panic-safe, buffers given back
+Subject: [PATCH 43/84] sniff: bounded, panic-safe, buffers given back
 
 The CRYPTO frames of a QUIC Initial are bounded, the TLS server handshake stops once the ClientHello
 is captured, a panicking sniffer fails its connection (its stack logged once a minute), a datagram

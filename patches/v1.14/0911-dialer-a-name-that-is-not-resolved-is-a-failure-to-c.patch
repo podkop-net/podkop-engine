@@ -1,0 +1,382 @@
+From 73d4d69c73c99adcba9fd6d0befeeb6eb756b666 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 16 Dec 2026 13:30:54 +0300
+Subject: [PATCH 84/84] dialer: a name that is not resolved is a failure to
+ connect, without the response code of its lookup
+
+A lookup that got a reply with a response code (NXDOMAIN, SERVFAIL, REFUSED) fails with that code as
+its error, dns.RcodeError, and the resolving dialer returned it. The DNS client takes an error of a
+DNS server that carries a response code for the server's reply to the question it was asked
+(exchangeToTransport: upstream's lines, the same in 1.14.9), and so do the group, the provider
+fallback and the rule of the silent server of this fork. So when the resolver of names replied
+NXDOMAIN for the name of a DoH or DoT server, every question sent to that server was answered
+NXDOMAIN, a final answer for the asker, and neither the servers behind it nor the provider's DNS
+were asked. A filter in the LAN or at the provider that blocks the names of public DoH servers is
+enough for it.
+
+The dialer now returns such an error with its text and without the code: for the caller of a dialer
+the name was not resolved, which is a failure to connect. The server by name then fails as one that
+cannot be reached does, and what stands behind it answers. An error of a lookup that is no reply (a
+deadline, a cancel, a failure that was logged, a server that is not waited for) is returned as it
+was. dns.RcodeError gets the method Rcode, by which the dialer tells such an error: the package dns
+imports the dialer.
+
+On a stand (an OpenWrt 24.10.8 container on aarch64, the backend of podkop-exp with its DNS list, a
+closed network of DNS servers; podkop-exp lab/runs/2026-12-16-bootstrap-matrix, runs m4, m4c and
+m4r, the release in m2), with a resolver of names that replies NXDOMAIN for the name of the DoH
+server:
+- a UDP server of the list as that resolver: r32 answered 0 of 6 questions of a device (NXDOMAIN in
+  1 ms); with the patch 6 of 6, the first after 2 ms, by that UDP server, and the log has "server
+  dns-server-1 failed 2 times in a row (lookup a.dns.bsm.example: NXDOMAIN), set aside until it
+  answers again";
+- the provider's DNS as that resolver, one server by name and two: 0 of 6 each with r32; 6 of 6
+  each, the first after 4 ms, by the provider's DNS (the fallback of the server, the safety net of
+  the group);
+- a third server in the list that answers 10 s of every 20: 0 of 31 with r32, 31 of 31;
+- the resolver turns honest after 20 s: r32 answered 81 of 91 questions (none of the first 20 s);
+  91 of 91, by the UDP server until the probe of the server by name, 33 s after the start, then by
+  the server by name;
+- podkop-exp 0.8.26 as released, whose only resolver of names is 77.88.8.8, with 77.88.8.8 replying
+  so: 0 of 6 with r32 (its engine); 6 of 6 with this engine, by the provider's DNS, or by the
+  list's UDP server.
+
+Not covered: a response code that reaches the exchange of a DNS server by another way than its
+dialer: the lookup of an ECH configuration (common/tls/ech.go), and the protocols that look names
+up themselves (the realm of Hysteria2, WireGuard, Tailscale, OpenVPN, OpenConnect).
+
+Pdk-Feature: dialer-unresolved
+Pdk-Zone: core
+Pdk-Layer: 09
+---
+ common/dialer/resolve.go             |  36 ++++++++-
+ common/dialer/resolve_podkop_test.go | 101 ++++++++++++++++++++++++
+ dns/client_unresolved_test.go        | 112 +++++++++++++++++++++++++++
+ dns/rcode.go                         |   6 ++
+ 4 files changed, 251 insertions(+), 4 deletions(-)
+ create mode 100644 common/dialer/resolve_podkop_test.go
+ create mode 100644 dns/client_unresolved_test.go
+
+diff --git a/common/dialer/resolve.go b/common/dialer/resolve.go
+index 3ceea5d7b..951aa03fd 100644
+--- a/common/dialer/resolve.go
++++ b/common/dialer/resolve.go
+@@ -2,6 +2,7 @@ package dialer
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"net"
+ 	"net/netip"
+ 	"sync"
+@@ -73,6 +74,33 @@ type resolveParallelNetworkDialer struct {
+ 	dialer ParallelNetworkDialer
+ }
+ 
++// notResolved is the error of a dial whose destination's name was not resolved (podkop-engine).
++//
++// A lookup that got a reply with a response code (NXDOMAIN, SERVFAIL, REFUSED) fails with
++// that code as its error, dns.RcodeError. The same type is how a DNS server reports such a
++// reply to the DNS client, which takes an error of a server that carries a code for the
++// server's reply to the question it was asked (dns/client.go, exchangeToTransport). So the
++// dialer of a DNS server returned the code of the lookup of the server's own name, and the
++// client answered every question sent to that server with it: with a resolver that says
++// NXDOMAIN for the name of a DoH or DoT server (a filter, a resolver that lies) every name a
++// device asked did not exist, the reply was final, and the servers behind that one were not
++// asked. The same came through a proxy with such a name that a DNS server is reached by.
++//
++// For the caller of a dialer a name that is not resolved is a failure to connect, whatever
++// the reply to the lookup was: the error keeps its text and no longer carries the code. Any
++// other error of a lookup is returned as it is (a deadline, a cancel, a failure that was
++// logged, a server that is not waited for), with what its callers read in it.
++func notResolved(err error) error {
++	var code interface {
++		error
++		Rcode() int
++	}
++	if errors.As(err, &code) {
++		return E.New(err.Error())
++	}
++	return err
++}
++
+ func (d *resolveDialer) initialize() error {
+ 	d.initOnce.Do(d.initServer)
+ 	return d.initErr
+@@ -101,7 +129,7 @@ func (d *resolveDialer) DialContext(ctx context.Context, network string, destina
+ 	ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+ 	addresses, err := d.router.Lookup(probesock.Without(ctx), destination.Fqdn, d.queryOptions)
+ 	if err != nil {
+-		return nil, err
++		return nil, notResolved(err)
+ 	}
+ 	if d.parallel {
+ 		return N.DialParallel(ctx, d.dialer, network, destination, addresses, addresses[0].Is6(), d.fallbackDelay)
+@@ -133,7 +161,7 @@ func (d *resolveDialer) ListenPacketWithDestination(ctx context.Context, destina
+ 	ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+ 	addresses, err := d.router.Lookup(probesock.Without(ctx), destination.Fqdn, d.queryOptions)
+ 	if err != nil {
+-		return nil, netip.Addr{}, err
++		return nil, netip.Addr{}, notResolved(err)
+ 	}
+ 	return N.ListenSerial(ctx, d.dialer, destination, addresses)
+ }
+@@ -166,7 +194,7 @@ func (d *resolveParallelNetworkDialer) DialParallelNetwork(ctx context.Context,
+ 		ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+ 		destinationAddresses, err = d.router.Lookup(probesock.Without(ctx), destination.Fqdn, d.queryOptions)
+ 		if err != nil {
+-			return nil, err
++			return nil, notResolved(err)
+ 		}
+ 	}
+ 	if fallbackDelay == 0 {
+@@ -195,7 +223,7 @@ func (d *resolveParallelNetworkDialer) ListenSerialNetworkPacket(ctx context.Con
+ 		ctx = log.ContextWithOverrideLevel(ctx, log.LevelDebug)
+ 		destinationAddresses, err = d.router.Lookup(probesock.Without(ctx), destination.Fqdn, d.queryOptions)
+ 		if err != nil {
+-			return nil, netip.Addr{}, err
++			return nil, netip.Addr{}, notResolved(err)
+ 		}
+ 	}
+ 	return d.dialer.ListenSerialNetworkPacket(ctx, destination, destinationAddresses, strategy)
+diff --git a/common/dialer/resolve_podkop_test.go b/common/dialer/resolve_podkop_test.go
+new file mode 100644
+index 000000000..68ec6f97e
+--- /dev/null
++++ b/common/dialer/resolve_podkop_test.go
+@@ -0,0 +1,101 @@
++package dialer_test
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/netip"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/dns"
++	E "github.com/sagernet/sing/common/exceptions"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++// resolveTestRouter fails every lookup with cause, under the text dns.Router gives it.
++type resolveTestRouter struct {
++	adapter.DNSRouter
++	cause error
++}
++
++func (r *resolveTestRouter) Lookup(ctx context.Context, domain string, options adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	return nil, E.Cause(r.cause, "lookup ", domain)
++}
++
++// resolveTestDialer is the dialer behind the lookup. It is never reached: the name is not
++// resolved.
++type resolveTestDialer struct{}
++
++func (resolveTestDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	return nil, os.ErrInvalid
++}
++
++func (resolveTestDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	return nil, os.ErrInvalid
++}
++
++// resolveTestParallelDialer makes the resolve dialer the one of a dialer with network
++// strategies, which looks the name up in two places of its own.
++type resolveTestParallelDialer struct {
++	resolveTestDialer
++}
++
++func (resolveTestParallelDialer) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr, strategy *C.NetworkStrategy, fallbackDelay time.Duration) (net.Conn, error) {
++	return nil, os.ErrInvalid
++}
++
++func (resolveTestParallelDialer) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, destinationAddresses []netip.Addr, strategy *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
++	return nil, netip.Addr{}, os.ErrInvalid
++}
++
++// resolveTestErrors are the errors of every way to dial or listen through a resolve dialer
++// over inner, with a name whose lookup fails with cause.
++func resolveTestErrors(t *testing.T, inner N.Dialer, cause error) []error {
++	t.Helper()
++	ctx := service.ContextWithDefaultRegistry(context.Background())
++	service.MustRegister[adapter.DNSRouter](ctx, &resolveTestRouter{cause: cause})
++	resolveDialer := dialer.NewResolveDialer(ctx, inner, false, "", adapter.DNSQueryOptions{}, 0)
++	destination := M.ParseSocksaddrHostPort("dns.example", 853)
++	_, dialErr := resolveDialer.DialContext(ctx, N.NetworkTCP, destination)
++	_, listenErr := resolveDialer.ListenPacket(ctx, destination)
++	failures := []error{dialErr, listenErr}
++	parallelDialer, isParallel := resolveDialer.(dialer.ParallelNetworkDialer)
++	_, innerIsParallel := inner.(dialer.ParallelNetworkDialer)
++	require.Equal(t, innerIsParallel, isParallel)
++	if isParallel {
++		_, dialErr = parallelDialer.DialParallelNetwork(ctx, N.NetworkTCP, destination, nil, nil, 0)
++		_, _, listenErr = parallelDialer.ListenSerialNetworkPacket(ctx, destination, nil, nil)
++		failures = append(failures, dialErr, listenErr)
++	}
++	return failures
++}
++
++// A name that is not resolved is a failure to connect: the error of the dialer says what the
++// lookup said and carries no response code, which a DNS client would take for the reply of
++// the DNS server whose dialer this is. What is no reply to the lookup stays as it is.
++func TestResolveDialerNameNotResolved(t *testing.T) {
++	t.Parallel()
++	for _, inner := range []N.Dialer{resolveTestDialer{}, resolveTestParallelDialer{}} {
++		for _, code := range []dns.RcodeError{dns.RcodeNameError, dns.RcodeServerFailure, dns.RcodeRefused} {
++			for index, err := range resolveTestErrors(t, inner, code) {
++				require.EqualError(t, err, "lookup dns.example: "+code.Error(), "%T, call %d", inner, index)
++				var rcodeError dns.RcodeError
++				require.False(t, errors.As(err, &rcodeError), "%T, call %d: the error carries the response code %v", inner, index, rcodeError)
++			}
++		}
++		for _, cause := range []error{context.DeadlineExceeded, context.Canceled, dns.ErrServerSilent, os.ErrDeadlineExceeded} {
++			for index, err := range resolveTestErrors(t, inner, cause) {
++				require.ErrorIs(t, err, cause, "%T, call %d", inner, index)
++			}
++		}
++	}
++}
+diff --git a/dns/client_unresolved_test.go b/dns/client_unresolved_test.go
+new file mode 100644
+index 000000000..a91df92bc
+--- /dev/null
++++ b/dns/client_unresolved_test.go
+@@ -0,0 +1,112 @@
++package dns
++
++import (
++	"context"
++	"net"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
++	C "github.com/sagernet/sing-box/constant"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// unresolvedTestDialer is the dialer behind the lookup of the server's name; it is reached
++// only when the name was resolved.
++type unresolvedTestDialer struct{}
++
++func (unresolvedTestDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	return nil, os.ErrInvalid
++}
++
++func (unresolvedTestDialer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	return nil, os.ErrInvalid
++}
++
++// unresolvedTestServer is a DNS server given by name, dns.example, whose name is asked of a
++// resolver that replies rcode: its exchange fails with what its dialer returns. The router,
++// the client of the lookup and the dialer are the real ones.
++func unresolvedTestServer(t *testing.T, rcode int) func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++	t.Helper()
++	resolver := &fakeDNSTransport{tag: "resolver", rcode: rcode}
++	ctx := service.ContextWithDefaultRegistry(context.Background())
++	service.MustRegister[adapter.DNSRouter](ctx, raceTestRouter(t, resolver))
++	serverDialer := dialer.NewResolveDialer(ctx, unresolvedTestDialer{}, false, "", adapter.DNSQueryOptions{Transport: resolver, Strategy: C.DomainStrategyIPv4Only}, 0)
++	return func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++		conn, err := serverDialer.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddrHostPort("dns.example", 853))
++		if err != nil {
++			return nil, err
++		}
++		conn.Close()
++		return fallbackTestAnswers(ctx, message)
++	}
++}
++
++// The name of a DNS server gets NXDOMAIN (or another response code) from the resolver of
++// names: the server could not be reached, which is a failure of the exchange. It was the
++// reply to the question: every name asked of that server did not exist.
++func TestServerNameNotResolvedIsNoReply(t *testing.T) {
++	t.Parallel()
++	for _, rcode := range []int{mDNS.RcodeNameError, mDNS.RcodeServerFailure, mDNS.RcodeRefused} {
++		client, transport := newSilentTest()
++		transport.serve(unresolvedTestServer(t, rcode))
++		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		query := freshTestQuery()
++		response, err := client.exchangeToTransport(ctx, transport, query)
++		cancel()
++		require.Nil(t, response, "a reply %v for the question, from the lookup of the server's name", response)
++		require.EqualError(t, err, "lookup dns.example: "+mDNS.RcodeToString[rcode])
++		// what an asker is sent for it
++		response, err = FailureResponse(query, response, err)
++		require.NoError(t, err)
++		require.Equal(t, mDNS.RcodeServerFailure, response.Rcode)
++	}
++
++	// a server that itself reports a response code as its error has replied, as before
++	client, transport := newSilentTest()
++	transport.serve(func(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
++		return nil, RcodeNameError
++	})
++	response, err, _ := silentTestExchange(client, transport)
++	require.NoError(t, err)
++	require.Equal(t, mDNS.RcodeNameError, response.Rcode)
++}
++
++// In a group such a server has failed: the next member is asked, and after two failures the
++// server is set aside, with the reply to its name in the line.
++func TestServerNameNotResolvedInGroup(t *testing.T) {
++	t.Parallel()
++	byName, second := newGroupTestMember("by-name", unresolvedTestServer(t, mDNS.RcodeNameError)), newGroupTestMember("second", groupTestAnswer(2, 0))
++	group, output := newGroupTest(t, nil, C.DNSGroupStrategyOrder, false, byName, second)
++	group.timing.probeFirst = time.Minute // no probe of by-name within the test
++	groupTestExpect(t, group, "10.0.0.2")
++	require.Equal(t, uint64(1), group.testMember("by-name").Failures)
++	groupTestExpect(t, group, "10.0.0.2")
++	require.True(t, group.testMember("by-name").SetAside)
++	require.True(t, output.has("server by-name failed 2 times in a row (lookup dns.example: NXDOMAIN), set aside until it answers again"), output.String())
++	groupTestExpect(t, group, "10.0.0.2")
++	require.Equal(t, 2, byName.asked(), "set aside: not asked with the third query")
++}
++
++// A single server with the provider fallback: the provider answers, and the failure counts
++// against the server.
++func TestServerNameNotResolvedWithFallback(t *testing.T) {
++	t.Parallel()
++	transport, state, _ := newFallbackTest(testResolver(t, mDNS.RcodeSuccess))
++	transport.serve(unresolvedTestServer(t, mDNS.RcodeNameError))
++	for failures := 1; failures <= fallbackDownAfter; failures++ {
++		who, err := fallbackTestExchange(transport, state)
++		require.NoError(t, err)
++		require.Equal(t, "provider", who)
++		got := state.testState()
++		require.Equal(t, failures, got.failures)
++		require.Equal(t, failures == fallbackDownAfter, got.down)
++	}
++}
+diff --git a/dns/rcode.go b/dns/rcode.go
+index 417d41fa1..699adf7fa 100644
+--- a/dns/rcode.go
++++ b/dns/rcode.go
+@@ -17,3 +17,9 @@ type RcodeError int
+ func (e RcodeError) Error() string {
+ 	return mDNS.RcodeToString[int(e)]
+ }
++
++// Rcode is the response code. By this method a package that this one imports tells an error
++// with a response code (podkop-engine: common/dialer/resolve.go).
++func (e RcodeError) Rcode() int {
++	return int(e)
++}
+-- 
+2.53.0
+

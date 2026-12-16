@@ -1,7 +1,7 @@
-From 542d40c1822f56b3f76f515822402470818d91af Mon Sep 17 00:00:00 2001
+From d2d3b245fb16821b6d4e14c412f157fe9cbe22d8 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 38/83] rule-set: the download, the start and the update of
+Subject: [PATCH 38/84] rule-set: the download, the start and the update of
  remote rule-sets
 
 A remote rule-set starts empty when its first download fails and retries, its fetch is bounded by

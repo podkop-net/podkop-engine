@@ -1,7 +1,7 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.9` plus the 83 patches of `patches/v1.14`: the branch
+nothing else. The 1.14 line is `v1.14.9` plus the 84 patches of `patches/v1.14`: the branch
 `podkop-engine-1.14` of podkop-net/sing-box at `2cd24788c2cf1ccf97a9630f7ba221d072ab9b4a`
 (`SB_1_14_FORK_COMMIT` in `versions.env`, release r32), the commit podkop-experimental pins in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
@@ -29,7 +29,7 @@ layer × 100 + place in the layer.
 | 06 | 0601–0603 | added in r27: the BitTorrent sniffers and the loss of members over QUIC; same form as 05 |
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
-| 09 | 0901–0909 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP, the memory guard; same form as 05 |
+| 09 | 0901–0911 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the receive window of XHTTP, the memory guard, the least delay of the member in use; 0911 since r33: a name that is not resolved is a failure to connect; same form as 05 |
 
 Every patch ends with three trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its
 hooks in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`,
@@ -50,7 +50,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.9 — 83 patches
+## 1.14.9 — 84 patches
 
 ### Layer 00: build
 
@@ -267,6 +267,24 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
 - DNS server `provider` (no options): the provider's servers netifd knows, as 0404 reads them. Both
   types expose their state to an embedding program (`adapter.DNSGroupTransport`,
   `adapter.DNSProviderTransport`).
+- r33: a step that is not the group's last one (an attempt with another member or the provider's
+  servers after it, and the members asked together when the provider's servers follow) takes no
+  more than half of the time its caller has left (`stepTimeout`); a caller without a deadline and
+  a caller with more than twice the attempt's time change nothing, so a query of a device (10 s)
+  keeps its timeouts. A member that gives no answer in the shortened time is counted as failed, as
+  0404 counts a server that used up its half (`primaryTimeoutWithin`); a member cut by the
+  caller's own deadline before its time is still counted for nothing. The case: the name of a DNS
+  server is looked up inside one attempt of whoever asks that server (3 s in a group, 3.5 s in
+  0404), and a group that resolves such names (`domain_resolver`) gave its first member the same
+  3 s, so both ended together and its second member was never asked; after two such failures the
+  server by name was set aside for 30 s. On a closed stand (an OpenWrt container on arm64) with
+  the first member of the resolving group silent: the first device question answered in 1.51–1.52 s
+  by the server by name and 61 of 61 over two minutes, for three lists; with r32 the first
+  questions lost or 3.0–3.9 s, the server by name from 30–40 s, and no answer for about 25 s (8
+  questions) where nothing else was left (`lab/runs/2026-12-16-bootstrap-matrix`, m4 and m4c).
+- Limit (since r25, more visible with r33): the members asked together after a timeout are raced,
+  the first reply is taken and their order does not decide. On the stand the last member of three
+  answered before the provider's servers, which first read netifd over ubus.
 
 #### 0317 probesock: the TCP of a probe connection, for the loss of a member
 `probesock` · since r24 · hooks: 0215 · [patch](../patches/v1.14/0317-probesock-the-TCP-of-a-probe-connection-for-the-loss.patch)
@@ -1102,6 +1120,37 @@ Each patch holds the call sites of one layer-03 module; the module's entry says 
   loaded round of two, at 5 minutes none. A member that really became slower is kept up to the
   window after its last faster round, plus the lag of the median.
 
+#### 0911 dialer: a name that is not resolved is a failure to connect, without the response code of its lookup
+`dialer-unresolved` · since r33 · [patch](../patches/v1.14/0911-dialer-a-name-that-is-not-resolved-is-a-failure-to-c.patch)
+- `dns.Router.Lookup` fails with `lookup <name>: <code>`, an error that wraps `dns.RcodeError`, and
+  the resolving dialer (`common/dialer/resolve.go`) returned it as the error of the dial. A DNS
+  transport dials its server through that dialer, so the error became the error of the exchange,
+  and the places that turn a response-code error into a reply with that code took it for the
+  server's answer to the query: `dns/client.go` (`exchangeToTransport`, upstream lines, the same in
+  v1.14.9), the group of 0316 (`groupResult`), the fallback of 0404 and the silent state of 0901.
+  A resolver that answers NXDOMAIN for the name of a DoH or DoT server made every query to that
+  server an NXDOMAIN reply: a group did not move on to its next member, the fallback did not ask
+  the provider's servers.
+- The dialer returns a new error with the text of the lookup's error and without its chain
+  (`notResolved`), at its four lookups (`DialContext`, `ListenPacket`, the parallel dials). Only an
+  error that carries a response code is replaced, found through the method `Rcode() int`, which
+  `dns.RcodeError` gets (package dns imports the dialer, so the dialer cannot name the type); a
+  deadline, a cancellation, `dns.ErrServerSilent` and a logged failure are passed on as they are.
+  The text is kept because an embedding program reads it (EMBEDDING.md, `lookup `).
+- Tests: the dialer over a serial and a parallel inner dialer for NXDOMAIN, SERVFAIL and REFUSED
+  and for the errors passed on; a real router, client and resolving dialer in `dns` for a single
+  server (the reply is SERVFAIL, and a server that itself answers NXDOMAIN is still an NXDOMAIN
+  reply), for a group (the next member answers, the server is set aside) and for the fallback (the
+  provider's servers answer).
+- On a closed stand (an OpenWrt container on arm64) with a resolver that answers NXDOMAIN for the
+  name of the list's DoH server: 6 of 6 device questions answered by the list's next server (first
+  2 ms) or, with nothing else in the list, by the provider's servers (first 4 ms); 31 of 31 over a
+  minute with an unstable third server; with r32 0 of 6, 0 of 6 and 0 of 31
+  (`lab/runs/2026-12-16-bootstrap-matrix`, m4 and m4c).
+- Not covered: a response code that reaches a transport from a lookup the resolving dialer does
+  not make: the lookup of an ECH configuration (`common/tls/ech.go`) and the protocols that resolve
+  their peers themselves (a Hysteria2 realm, WireGuard, Tailscale, OpenVPN, OpenConnect).
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -1189,3 +1238,4 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `xhttp-window` | 0908 | the receive window of an XHTTP stream by the memory available |
 | `memory-guard` | 0909 | the connections idle longest closed when memory runs short |
 | `urltest-least` | 0910 | the member in use compared by the least of its recent delays |
+| `dialer-unresolved` | 0911 | a name that is not resolved is a failure to connect, without the response code of its lookup |

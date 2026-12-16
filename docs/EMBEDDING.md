@@ -194,7 +194,7 @@ podkop-exp tells the kind of a failed probe and cleans the errors of a check by 
 |---|---|---|
 | `reality verification failed` | `common/tls` (the text; the type is `tls.ErrRealityVerification` since r29, XHTTP keeps it) | a server whose certificate is not the one REALITY expects; read by its type since r29 |
 | `timeout: no recent network activity`, `timeout: handshake did not complete in time` | quic-go (the errors of the podkop-net fork; XHTTP over HTTP/3 passes on the text, not the type) | a QUIC handshake nothing answers |
-| `lookup ` | the errors of `dns.Router.Lookup` | a name that did not resolve |
+| `lookup ` | the errors of `dns.Router.Lookup`; since r33 (0911) the error of a dial to a name that did not resolve keeps this text and no longer unwraps to `dns.RcodeError` | a name that did not resolve |
 | `outbounds[0].`, `initialize outbound[0]: `, `create client transport: ` | the errors of `box.New` and of the outbounds | cut from the front of the error of a check of one outbound |
 | `unknown field `, `Go struct field ` | the JSON decoder of sing | the option a check refused |
 

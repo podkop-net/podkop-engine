@@ -542,6 +542,10 @@ Since r4 (1.14: r5).
   asked of the provider's DNS (netifd, over ubus); its answers live 60 s at most. Two failures in a
   row (not SERVFAIL) set the server aside, tested by a copy of a query after 30 s, up to every 5
   minutes. A provider that fails twice turns the fallback off for that server for a minute.
+- Since r33 a server given by name whose own name did not resolve has failed, whatever response
+  code that lookup ended with, and the query goes to the provider's DNS. Before, the code of the
+  lookup (NXDOMAIN from a resolver that blocks the name of a public DoH server, for one) was sent
+  to the device as the answer to its own question.
 - The provider's servers: of the device sing-box binds to (`auto_detect_interface`,
   `default_interface`); without binding (since r16), of every uplink with a default route, not a
   tunnel, each asked through its uplink. With mwan3 such a socket needs an `ip rule` before mwan3's
@@ -566,10 +570,19 @@ Two DNS server types (since r21):
   none, the query fails at once.
 - `group` asks its `servers` (not `group`, `fakeip` or `hosts`). `strategy`: `order` (default) in
   list order; `fastest` the fastest by smoothed time first, measuring the others with background
-  copies. NOERROR and NXDOMAIN are answers; other codes move to the next member.
+  copies. NOERROR and NXDOMAIN are answers; other codes move to the next member. A member given by
+  name whose own name did not resolve has failed, whatever the response code of that lookup (since
+  r33; before, an NXDOMAIN for the member's name was passed on as the answer to the query).
 - An attempt waits 4 smoothed times of the member, 1.5 to 3 s (3 s unmeasured); the last one only the
   query's deadline. After a timeout with more than one member left, the rest are asked together
-  (since r25). Two failures in a row set a member aside, tested after 30 s, up to every 5 minutes.
+  (since r25): the first reply is taken, their order does not decide among them. Two failures in a
+  row set a member aside, tested after 30 s, up to every 5 minutes.
+- Since r33 an attempt that is not the last takes no more than half of the time the caller has
+  left, and a member that gives no answer in that time has failed. It matters to a group that
+  resolves the names of other DNS servers (`domain_resolver`): such a lookup runs inside one attempt
+  of the server it is for, 3–3.5 s, and the group now reaches its second member within it (1.5 s
+  with a silent first member; before, the server by name failed and was set aside for 30 s). A
+  query of a device, with 10 s, is not shortened.
 - With the fallback on, a group without `provider`, one of whose members would have the fallback
   alone, asks the provider when every member failed.
 
@@ -718,7 +731,8 @@ Neither package has the API service. `podkop-engine` also has no `sing-box tools
 In short; details in [CHANGELOG.md](../CHANGELOG.md) and [PATCHES.md](PATCHES.md).
 
 - REALITY and uTLS fingerprints as the Xray 26.9.9 client (X25519MLKEM768, version 26.3.27).
-- DNS: a socket per UDP query to a server reached without a proxy; DoH and DoT hold under loss.
+- DNS: a socket per UDP query to a server reached without a proxy; DoH and DoT hold under loss; a
+  DNS server whose own name does not resolve is a server that failed, not an answer (r33).
 - FakeIP: the table lives in memory, `cache.db` is written in the background; after a crash no
   address goes to another domain. Going back to an earlier release or to stock sing-box keeps
   cache.db readable, but the names it knew get new addresses once.
