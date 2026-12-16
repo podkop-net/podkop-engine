@@ -64,7 +64,7 @@ Two packages; install one of them.
 |---|---|---|
 | Inbounds | tproxy, direct, mixed | the same |
 | Outbounds | direct, socks, shadowsocks, trojan, vless, hysteria2, tuic, http, selector, urltest, block | the same, plus vmess, snell, tor (needs the tor package), ssh, shadowtls, anytls, hysteria, naive (NaiveProxy, [not on every architecture](docs/INSTALL.md#naiveproxy)) |
-| Package, r32: x86_64 / aarch64_cortex-a53 / mipsel_24kc | 9.4 / 8.5 / 8.5 MB | 15.8 / 14.5 / 15.6 MB |
+| Package, r33: x86_64 / aarch64_cortex-a53 / mipsel_24kc | 9.4 / 8.5 / 8.5 MB | 15.8 / 14.5 / 15.6 MB |
 
 Not in either package, compared with a full sing-box: other server inbounds, TUN,
 WireGuard and Tailscale inside sing-box (WireGuard and AmneziaWG work in podkop as OpenWrt
