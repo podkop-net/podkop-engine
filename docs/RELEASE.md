@@ -12,13 +12,13 @@
    `FiyeroT <me@fiyero.xyz>` (`git config user.name FiyeroT; git config user.email me@fiyero.xyz`):
    она попадает в `From:` патчей и в коммиты.
    ```sh
-   git checkout -b pe-1.14 v1.14.9
+   git checkout -b pe-1.14 v1.14.10
    git am -3 /path/podkop-engine/patches/v1.14/*.patch     # конфликты — поправить, git am --continue
-   git format-patch v1.14.9 -o /path/podkop-engine/patches/v1.14/   # заменить старые файлы
+   git format-patch v1.14.10 -o /path/podkop-engine/patches/v1.14/   # заменить старые файлы
    ```
    Форк — это тег плюс патчи и ничего больше: ветка `podkop-engine-<ветка>` в podkop-net/sing-box
    продвигается только коммитами, которые становятся патчами этого репозитория. На 1.12 и 1.13
-   новые коммиты форка — новые файлы в конце серии (`git format-patch v1.14.9..<коммит>`); старые
+   новые коммиты форка — новые файлы в конце серии (`git format-patch v1.14.10..<коммит>`); старые
    файлы при этом меняются только в счётчике `[PATCH n/N]`.
    На 1.14 (с r25) серия — один патч на функцию, по слоям (`00xx`–`09xx`, см. [PATCHES.md](PATCHES.md)):
    исправление функции вливается в её патч (`git commit --fixup` и `git rebase --autosquash`),
@@ -38,16 +38,24 @@
    `src/tools/clang/scripts/update.py` naiveproxy той же версии cronet.
    Новая ветка (например 1.15): каталог `patches/v1.15`, строка в `LINES`.
 
-   **Форки библиотек.** sing-vmess, с r26 quic-go и с r27 sing-quic берутся из форков
-   [FiyeroT/sing-vmess](https://github.com/FiyeroT/sing-vmess),
-   [podkop-net/quic-go](https://github.com/podkop-net/quic-go) и
-   [podkop-net/sing-quic](https://github.com/podkop-net/sing-quic): директивы `replace` в `go.mod`,
+   **Форки библиотек.** sing-vmess, с r26 quic-go, с r27 sing-quic, с r34 uTLS и x/crypto берутся
+   из форков [FiyeroT/sing-vmess](https://github.com/FiyeroT/sing-vmess),
+   [podkop-net/quic-go](https://github.com/podkop-net/quic-go),
+   [podkop-net/sing-quic](https://github.com/podkop-net/sing-quic),
+   [podkop-net/utls](https://github.com/podkop-net/utls) и
+   [podkop-net/crypto](https://github.com/podkop-net/crypto): директивы `replace` в `go.mod`,
    патчи `go.mod: …`. Исправление в библиотеке — это коммит в ветке форка (ветка названа по версии sing-box,
-   для которой сделан тег: sing-vmess и quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.9`, с r32),
+   для которой сделан тег: sing-vmess и quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.9`, с r32;
+   uTLS — `pdk-1.14.9`, с r34; x/crypto — по своей версии, `pdk-v0.57.0`, с r34),
    новый тег (sing-vmess: `v0.2.9-pdk.N`, quic-go: `v0.61.0-sing-box-mod.16-pdk.N`, sing-quic:
-   `v0.7.2-pdk.N` — с r32 на upstream a512d1004402, которую берёт sing-box 1.14.9) и новые строки
-   `go.mod` и `go.sum` в sing-box. Тег должен быть опубликован до сборки: SDK берёт модули через
-   прокси Go. `replace` из go.mod зависимости не действует в модуле, который её требует:
+   `v0.7.2-pdk.N` — с r32 на upstream a512d1004402, которую берут sing-box 1.14.9 и 1.14.10; uTLS:
+   `v1.9.0-alpha.1-pdk.N` на metacubex/utls v1.9.0-alpha.1; x/crypto: `v0.57.0-pdk.N` на
+   golang.org/x/crypto v0.57.0) и новые строки `go.mod` и `go.sum` в sing-box. Копия должна быть
+   основана на той версии модуля, которую требует форк: `scripts/check-fork.sh` это проверяет (если
+   форк поднял требование, например x/crypto ради исправления безопасности, нужна новая копия на
+   новой версии, иначе `replace` молча оставит старую). Тег должен быть опубликован до сборки: SDK
+   берёт модули через прокси Go, а прокси и sum.golang.org закрепляют опубликованный тег навсегда.
+   `replace` из go.mod зависимости не действует в модуле, который её требует:
    podkop-experimental повторяет их в своём go.mod, `sdk/check-engine.sh` там это сверяет.
    Ветки `pdk-1.13` и `pdk-1.14` в podkop-net/sing-quic (теги `v0.6.5-pdk13.1` и `v0.7.1-pdk.1`) —
    прежние форки; r27 их не берёт.

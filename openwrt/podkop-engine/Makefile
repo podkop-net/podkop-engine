@@ -1,7 +1,7 @@
-# podkop-engine: sing-box с патчами для podkop (REALITY под Xray-core 26.9+,
-# отпечатки firefox/safari как у Xray, сборка без api/snell).
-# Основан на net/sing-box из openwrt/packages (GPL-2.0). version.mk и patches/
-# кладёт сюда scripts/sdk-build.sh для выбранной ветки sing-box.
+# podkop-engine: sing-box with the patches of podkop (REALITY of Xray-core 26.9+, the uTLS
+# fingerprints of current browsers, a slim build without api/snell; podkop-engine-full has more).
+# Based on net/sing-box of openwrt/packages (GPL-2.0). scripts/sdk-build.sh puts version.mk and
+# patches/ here for the chosen line of sing-box.
 
 # Отличия от net/sing-box: нет +kmod-tun (TUN podkop не использует, у него tproxy,
 # а kmod-nft-tproxy тянет сам podkop) и +kmod-inet-diag (нужен только find_process).
@@ -90,10 +90,10 @@ endef
 define Package/podkop-engine/description
   Unofficial build of sing-box for podkop, not affiliated with the sing-box project.
   Patched REALITY client (X25519MLKEM768 key share, Xray-core 26.9+ servers),
-  Firefox 148 / Safari 26.3 uTLS fingerprints. Only what podkop uses: inbounds
-  tproxy, direct and mixed; outbounds direct, socks, shadowsocks, trojan, vless,
-  hysteria2, tuic, selector and urltest, and http for a local HTTP proxy.
-  Other outbounds: podkop-engine-full.
+  Chrome 155-159 / Firefox 162 / Edge 159 / Safari 26.3 uTLS fingerprints.
+  Only what podkop uses: inbounds tproxy, direct and mixed; outbounds direct,
+  socks, shadowsocks, trojan, vless, hysteria2, tuic, selector and urltest, and
+  http for a local HTTP proxy. Other outbounds: podkop-engine-full.
   Build tags: with_quic,with_utls,with_clash_api,podkop_slim.
 endef
 

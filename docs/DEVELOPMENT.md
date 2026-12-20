@@ -15,14 +15,14 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 | `openwrt/podkop-engine/naive.pkgarchs` | the pkgarchs for which sing-box publishes cronet (NaiveProxy in `podkop-engine-full`) |
 | `scripts/sdk-build.sh` | the build in an OpenWrt SDK image, one or several lines |
 | `scripts/gen-matrix.py` | pkgarch → SDK image, for CI |
-| `scripts/check-fork.sh` | the fork commit equals the upstream tag plus the patches |
+| `scripts/check-fork.sh` | the fork commit equals the upstream tag plus the patches, and each copy a `replace` of the fork's `go.mod` names with a `-pdk.N` version is based on the version the fork requires |
 | `scripts/release.sh` | the release drafts: packages, `SHA256SUMS` and the notes from the CHANGELOG entry |
 | `lab/` | the package test in OpenWrt and the REALITY stand (Xray servers and clients against sing-box) |
 | `.github/workflows/build.yml` | run by hand: build → test → release drafts |
-| `.github/workflows/fork.yml` | `check-fork.sh`, on a push or pull request that changes the patches, `versions.env`, `check-fork.sh` or `fork.yml`, and as the first job of `build.yml` |
+| `.github/workflows/fork.yml` | `check-fork.sh`, on a push or pull request that changes the patches, `versions.env`, `check-fork.sh` or `fork.yml`, and as the first job of `build.yml`; then the fork's own `go test` with the tags of the packages, of podkop-engine-full and the full tags, `-race`, and under qemu-user the big-endian MIPS test of `common/probesock` and x/crypto's ChaCha20 and Poly1305 tests for 32-bit MIPS in each form |
 
 The same Go is used for every build: `lang/golang` of openwrt/packages, pinned in `versions.env`
-(Go 1.26.8). `.ipk` packages are built in the SDK of OpenWrt 24.10, `.apk` in the SDK of 25.12;
+(Go 1.26.12). `.ipk` packages are built in the SDK of OpenWrt 24.10, `.apk` in the SDK of 25.12;
 the `.apk` installs on snapshot too.
 
 ## Build one architecture

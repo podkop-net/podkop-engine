@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r29 (fork `f866c9d89834`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r34 (fork `6b49468b9925`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -18,7 +18,7 @@ patches in [PATCHES.md](PATCHES.md).
 Nothing on this page changes without a release note. A symbol removed or renamed, a signature, a
 meaning, an option, an environment variable, the format of a key, the text of an error that a
 program reads: each change is a line under **embedding:** in the entry of the release in
-[CHANGELOG.md](../CHANGELOG.md) (**встраивание:** in CHANGELOG.ru.md) that names it and says what
+[CHANGELOG.md](../CHANGELOG.md) (the same label, **embedding:**, in CHANGELOG.ru.md) that names it and says what
 an embedding program has to change, and this page changes in the same commit. Additions are noted
 the same way. A patch that would change one of these quietly is cut differently, or waits for a
 release that says so.
@@ -65,6 +65,7 @@ this form.
 | `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseThrough(group string, members []string, network string, silentSince time.Time) int` (r33; `CloseSilent(outbound string, since time.Time) int` until r32), `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
 | `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | not used yet: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
 | `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | not used yet: whether the UDP of a server gets through, as the group found it |
+| `(*urltestgroup.URLTest).TestLinks() []string` | 0920 | r34 | not used: the URLs the group tests with (a copy); the Clash API keeps an `http://` one of them in a delay test of a member |
 
 How the program reaches them, which decides how a change shows up:
 
@@ -102,11 +103,23 @@ How the program reaches them, which decides how a change shows up:
   when nothing was saved (a cache in memory, a new cache file): a program, or its tests, must take
   any address of the range for a FakeIP address (podkop-exp's tests looked for `198.18.` in a range
   of `198.18.0.0/15`). On a CPU without AES hardware the Client Hello of the fingerprints `chrome`
-  and `edge` offers ChaCha20-Poly1305 first to TLS servers, not to REALITY ones (0904;
-  `tls.utls.cipher_order` `aes_first` is the hello of before). A group on a fallback tests its outbounds while connections come to it, and takes one
+  and `edge` offers ChaCha20-Poly1305 first to TLS servers (0904; `tls.utls.cipher_order`
+  `aes_first` is the hello of before), and since r34 to REALITY ones too while the fingerprint
+  fallback follows the dial (0918; `edge159` as well). A group on a fallback tests its outbounds while connections come to it, and takes one
   back within seconds of its first answer, not at the next round. A group compares the member it
   uses by the least of the medians its rounds stored in the last 5 minutes (0910), so the delay a
   program reads of that member (the Clash API, the history) is not always the one compared.
+- **By behaviour**, since r34: with REALITY on a CPU without AES hardware the fingerprint fallback
+  has other candidates (0918). Its ChaCha20-first candidates are named `<fingerprint> (ChaCha20-Poly1305
+  first)` or `<fingerprint> without X25519MLKEM768 (ChaCha20-Poly1305 first)` in its log lines and
+  in the cache file, where a name without the suffix keeps r33's meaning (AES-GCM first); the block
+  detector (`LoadDetectOutcome`) is told the fingerprint without the order, in the forms of before
+  (the configured fingerprint, with or without ` without X25519MLKEM768`, or `firefox`). A URL test
+  group with `udp_test` closes the UDP connections of a member found UDP-down that have received
+  nothing since its test began (0919): a UDP flow a program holds through such a member is closed.
+  The fingerprints `chrome` and `firefox` send other hellos (0915–0917). sing-box 1.14.10 refuses
+  unknown fields in the rule actions `route-options` and `reject` and in the DNS rule action
+  `route-options`: a check of a configuration with one fails with `unknown field …`.
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
@@ -142,7 +155,8 @@ by its `engine.Check`):
 | `tls.spoof` on a REALITY client | 0413 | r13 |
 | `tls.record_fragment` on a REALITY client | 0417 | r24 |
 | urltest `udp_test` | 0905 | r31 |
-| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it) | 0904 | r31 |
+| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34) | 0904, 0918 | r31 |
+| `tls.utls.fingerprint` `edge159` (from a link's `fp=edge159`) | 0915 | r34 |
 | selector `interrupt_exist_connections` (upstream's option; a server chosen by hand takes the open connections) | — | podkop-exp 0.8.25 |
 
 Through the links it reads (and the Xray JSON it turns into links), podkop-exp also relies on the
@@ -167,7 +181,10 @@ podkop-exp sets:
 `experimental.utls_fallback`, which wins over it. `SING_BOX_URLTEST_DOWNLOAD_URL` and
 `SING_BOX_RULESET_RECOVERED_HOOK` belong to the init script of the package and are not used. A
 variable read once at the start cannot be set by the program itself with `os.Setenv`: it goes into
-the environment of the process.
+the environment of the process. `XCRYPTO_CHACHA20_MIPS` (since r34, `r1` or `go`), read once at the
+start by the x/crypto copy on mipsle (0921), is not set either: the form of ChaCha20 is taken from
+the `isa` line of `/proc/cpuinfo`, and the variable is there for a CPU whose kernel names its release
+wrongly, and for checks. The form taken is not logged.
 
 ## Formats and texts
 
@@ -205,9 +222,9 @@ inbound connection`).
 
 ### The version
 
-The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.9-pdk-r33`); podkop-exp
+The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.10-pdk-r34`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.9-pdk-26274d072bb7`) and reads both up to `-pdk-`.
+(`1.14.10-pdk-6b49468b9925`) and reads both up to `-pdk-`.
 
 ## Clash API
 
@@ -218,7 +235,12 @@ round of the URL test of the fork's group: 0410, 0603), `PUT /proxies/{name}` an
 `POST /upgrade/ui`, with `Authorization: Bearer <secret>`. What these answer for the urltest group
 of the fork (`fallbacks`, `mode`, `loss`, `balance` in `/proxies`) is part of this contract; since r29
 `/proxies` has no `balance` for a group in mode balance that is not in use (an empty list: in use, and
-no member in it).
+no member in it). Since r34 (0920) `GET /proxies/{name}/delay` keeps an `http://` URL that a URL test
+group holding the outbound, itself or through a group in it, tests with, and `GET /group/{name}/delay`
+of a group that is no URL test group does so for each member; any other `http://` URL is still
+replaced by the engine's default URL (upstream), so a member that no URL test group holds is tested
+with the default. The result of such a test goes into the history of the member, and every URL test
+group that holds it acts on it.
 
 ## Build profile
 
@@ -234,8 +256,17 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 - **GODEBUG** `multipathtcp=0,tlssha1=1`: the package sets `runtime.godebugDefault` with `-X`,
   podkop-exp has a `godebug` block in its `go.mod`.
 - **The `replace` lines** of the fork's `go.mod` (sing-vmess, quic-go and sing-quic of
-  podkop-net/FiyeroT): a replace counts only in the main module, so the program repeats each one;
-  podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
+  podkop-net/FiyeroT; since r34 also uTLS, `github.com/metacubex/utls =>
+  github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2` (0914), and x/crypto, `golang.org/x/crypto =>
+  github.com/podkop-net/crypto v0.57.0-pdk.3` (0921)): a replace counts only in the main module, so
+  the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
+  Without the uTLS line the program builds stock uTLS, whose `firefox` fails against a server that
+  picks its P-256 key share and whose `safari` fails against a server that sends OCSP and SCT in
+  BoringSSL's order; without the x/crypto line 32-bit MIPS keeps the stock ChaCha20 and Poly1305,
+  and `XCRYPTO_CHACHA20_MIPS` means nothing. Each copy is based on the version of its module the
+  fork requires (`scripts/check-fork.sh` checks it: the fork requires x/crypto v0.57.0 since r34,
+  v0.55.0 before). A replace without a version on its left replaces every version: a program whose
+  own requirement of x/crypto rises above v0.57.0 still links the copy until a new one is made.
 - **Go** 1.26.12, the `lang/golang` of openwrt/packages (`versions.env`).
 - The versions of `sing`, `sing-tun`, `nftables` and `netlink` the program requires end up shared
   with the engine (minimal version selection takes the higher one); nothing checks them.

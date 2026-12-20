@@ -19,8 +19,11 @@ Who uses it:
 ## What it adds to sing-box
 
 - **Current Xray servers.** REALITY sends the X25519MLKEM768 key share and the client behaves as
-  Xray 26.9.9. The uTLS fingerprints match Xray's (`firefox` = Firefox 148, `safari` = Safari
-  26.3), and `randomized` is consistent.
+  Xray 26.9.9. The uTLS fingerprints send the hellos of current browsers (`chrome` = Chrome
+  155–159, `firefox` = Firefox 162, `edge159` = Edge 159, `safari` = Safari 26.3), with Chrome's
+  extension order drawn as Chrome draws it, and `randomized` is consistent. On a CPU without AES the
+  fingerprints of the Chrome family put ChaCha20-Poly1305 first, as the browser does there (with
+  REALITY while the fingerprint fallback is on).
 - **Answers to DPI.** The fingerprint fallback (off by default; podkop-exp turns it on) tries other
   ClientHellos when one gets no answer, and remembers the one that works. `tls.spoof` (upstream's forged ClientHello) also works with
   REALITY, and so do `fragment` and `record_fragment`.
@@ -85,11 +88,11 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Versions
 
-- Tags are `v<sing-box version>-r<revision>`, for example `v1.14.9-r33`. The revision is the
+- Tags are `v<sing-box version>-r<revision>`, for example `v1.14.10-r34`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.9, 86 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.10, 94 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
-- `sing-box version` prints `1.14.9-pdk-r33` and a `Features:` line with what this build adds.
+- `sing-box version` prints `1.14.10-pdk-r34` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch
   `podkop-engine-1.14` of [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
 - Built with Go 1.26.12 from openwrt/packages, `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
@@ -98,16 +101,18 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 ## Compatibility with servers
 
 The client behaves as Xray-core 26.9.9: it works with Xray servers 25.5.16 and newer. With Xray
-24.x–25.4.30, the first ClientHello of the fingerprint fallback (without X25519MLKEM768) is
-accepted; without the fallback, such a server refuses the connection when its cover site chooses
-X25519MLKEM768 (most large sites do). Updating Xray on the server cures it.
+24.x–25.4.30, the ClientHello of the fingerprint fallback without X25519MLKEM768 and with AES-GCM
+first is accepted (on a CPU with AES it is the first one; without AES it comes after the
+ChaCha20-first ones, which such a server refuses); without the fallback, such a server refuses the
+connection when its cover site chooses X25519MLKEM768 (most large sites do). Updating Xray on the
+server cures it.
 
 ## Documentation
 
 | | |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | install, switch packages, upgrade, remove; the failsafe service; NaiveProxy architectures |
-| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r33 |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r34 |
 | [docs/FEATURES.md](docs/FEATURES.md) | the options and tools this build adds, with examples |
 | [docs/PATCHES.md](docs/PATCHES.md) | every patch to sing-box and what it changes |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | measurements against vanilla sing-box |
