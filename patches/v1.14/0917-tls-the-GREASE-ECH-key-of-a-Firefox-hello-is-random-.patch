@@ -1,4 +1,4 @@
-From e54f038e17ba0c10d2fa07c4349bcc1676104d31 Mon Sep 17 00:00:00 2001
+From 01417a2f538936fb52c7d24005c34e7a4f2e88bc Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 17 Dec 2026 22:16:21 +0300
 Subject: [PATCH 90/94] tls: the GREASE ECH key of a Firefox hello is random
@@ -72,10 +72,10 @@ index 1233bf839..6fe89ff48 100644
  		if err != nil {
  			return err
 diff --git a/common/tls/utls_spec_test.go b/common/tls/utls_spec_test.go
-index 0c0961da0..afe898d49 100644
+index 2796ff010..be25babd7 100644
 --- a/common/tls/utls_spec_test.go
 +++ b/common/tls/utls_spec_test.go
-@@ -144,6 +144,34 @@ func TestGREASEECHKeyFilled(t *testing.T) {
+@@ -145,6 +145,34 @@ func TestGREASEECHKeyFilled(t *testing.T) {
  	}
  }
  

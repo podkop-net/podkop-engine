@@ -1,4 +1,4 @@
-From 81fa7f57bded9d71a4d58e1aa551d8e58a513d48 Mon Sep 17 00:00:00 2001
+From dd43b9d798a043d6f8a108f14c2debf458a386cb Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 17 Dec 2026 22:14:59 +0300
 Subject: [PATCH 89/94] tls: the extensions of the hellos of Chrome and Edge in
@@ -19,23 +19,32 @@ patch of uTLS that replaces the shuffle.
 shuffleChromiumExtensions keeps the same extensions in place and shuffles the others with a
 ChaCha8 stream seeded from crypto/rand (math/rand/v2's Shuffle is Fisher-Yates).
 
+The hellos of Chrome 155 and Edge 159 also get BoringSSL's padding (RFC 7685) after the last
+GREASE extension: BoringSSL pads a hello of 256 to 511 bytes to 512 (ssl_add_clienthello_tlsext).
+The specification had none, and the hello of edge159 without its X25519MLKEM768 key share, which
+the fingerprint fallback sends first, was 506 bytes. The extension writes nothing outside that
+window, so the hellos with the key share (over 1,200 bytes) are the same byte for byte.
+
 Tests: TestChromiumExtensionOrderUniform counts the place of every extension in 34,000 hellos
 of chrome and 32,000 of edge159 and allows six standard deviations a count; with
 utls.ShuffleChromeTLSExtensions in the specification (the control) it fails, the
 SCT extension at its own place in 3,803 hellos against 2,000 +- 43.
 TestShuffleChromiumExtensionsKeepsTheFixed: GREASE, padding and pre_shared_key stay.
+TestChromiumHelloPadding: chrome and edge159, server names of 1 to 60 bytes, with and without the
+key share.
 
 Pdk-Feature: utls-browsers
 Pdk-Zone: protocols
 Pdk-Layer: 09
 ---
- common/tls/utls_spec_chromium.go      | 40 ++++++++++++-
- common/tls/utls_spec_chromium_test.go | 85 +++++++++++++++++++++++++++
- 2 files changed, 124 insertions(+), 1 deletion(-)
+ common/tls/utls_spec_chromium.go      |  49 ++++++++-
+ common/tls/utls_spec_chromium_test.go | 137 ++++++++++++++++++++++++++
+ common/tls/utls_spec_test.go          |   9 ++
+ 3 files changed, 193 insertions(+), 2 deletions(-)
  create mode 100644 common/tls/utls_spec_chromium_test.go
 
 diff --git a/common/tls/utls_spec_chromium.go b/common/tls/utls_spec_chromium.go
-index 954d92db5..e235393bb 100644
+index 954d92db5..94d705a2c 100644
 --- a/common/tls/utls_spec_chromium.go
 +++ b/common/tls/utls_spec_chromium.go
 @@ -5,6 +5,7 @@ package tls
@@ -46,10 +55,19 @@ index 954d92db5..e235393bb 100644
  
  	utls "github.com/metacubex/utls"
  )
-@@ -150,6 +151,10 @@ func chromium155Spec(trustAnchors bool) (*utls.ClientHelloSpec, error) {
+@@ -149,7 +150,18 @@ func chromium155Spec(trustAnchors bool) (*utls.ClientHelloSpec, error) {
+ 	if trustAnchors {
  		extensions = append(extensions, trustAnchorsExtension(chrome155TrustAnchorIDs()))
  	}
- 	extensions = append(extensions, utls.BoringGREASEECH(), &utls.UtlsGREASEExtension{})
+-	extensions = append(extensions, utls.BoringGREASEECH(), &utls.UtlsGREASEExtension{})
++	// BoringSSL pads a ClientHello of 256 to 511 bytes to 512 (RFC 7685), with the padding
++	// extension after the last GREASE one (ssl_add_clienthello_tlsext). The hello of Chrome 155
++	// with its X25519MLKEM768 key share is three times as long, and uTLS writes no padding
++	// extension for it: that hello is byte for byte the one before. Without the key share (a
++	// candidate of the fingerprint fallback) edge159 came to 506 bytes with a name of 15 bytes
++	// and an ECH payload of 144 (1728 - 1222, the recording of 2026-12-17), a hello BoringSSL
++	// would have padded.
++	extensions = append(extensions, utls.BoringGREASEECH(), &utls.UtlsGREASEExtension{}, &utls.UtlsPaddingExtension{GetPaddingLen: utls.BoringPaddingStyle})
 +	err = shuffleChromiumExtensions(extensions)
 +	if err != nil {
 +		return nil, err
@@ -57,7 +75,7 @@ index 954d92db5..e235393bb 100644
  	return &utls.ClientHelloSpec{
  		CipherSuites: []uint16{
  			utls.GREASE_PLACEHOLDER,
-@@ -170,6 +175,39 @@ func chromium155Spec(trustAnchors bool) (*utls.ClientHelloSpec, error) {
+@@ -170,6 +182,39 @@ func chromium155Spec(trustAnchors bool) (*utls.ClientHelloSpec, error) {
  			utls.TLS_RSA_WITH_AES_256_CBC_SHA,
  		},
  		CompressionMethods: []uint8{0x0},
@@ -100,10 +118,10 @@ index 954d92db5..e235393bb 100644
 +}
 diff --git a/common/tls/utls_spec_chromium_test.go b/common/tls/utls_spec_chromium_test.go
 new file mode 100644
-index 000000000..e30febceb
+index 000000000..d92dfbe9c
 --- /dev/null
 +++ b/common/tls/utls_spec_chromium_test.go
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,137 @@
 +//go:build with_utls
 +
 +package tls
@@ -111,6 +129,7 @@ index 000000000..e30febceb
 +import (
 +	"fmt"
 +	"math"
++	"strings"
 +	"testing"
 +
 +	utls "github.com/metacubex/utls"
@@ -119,7 +138,8 @@ index 000000000..e30febceb
 +
 +// The extensions of the hellos of chrome and edge159 come in every order with equal chances,
 +// as BoringSSL draws them: each extension that moves stands at each of the places between the
-+// two GREASE extensions in one hello of n (17 extensions with trust_anchors, 16 without). A
++// two GREASE extensions in one hello of n (17 extensions with trust_anchors, 16 without; the
++// padding stays after the last GREASE extension). A
 +// count is binomial; the test allows six standard deviations, which one of the 545 counts of
 +// a fair shuffle exceeds in about one run of a million. The shuffle of uTLS
 +// (utls.ShuffleChromeTLSExtensions) puts the server name first in 11.0% of the hellos instead
@@ -128,7 +148,7 @@ index 000000000..e30febceb
 +	for _, trustAnchors := range []bool{true, false} {
 +		spec, err := chromium155Spec(trustAnchors)
 +		require.NoError(t, err)
-+		places := len(spec.Extensions) - 2
++		places := len(spec.Extensions) - 3
 +		const perPlace = 2000
 +		draws := places * perPlace
 +		counts := make(map[string][]int)
@@ -136,10 +156,11 @@ index 000000000..e30febceb
 +			spec, err := chromium155Spec(trustAnchors)
 +			require.NoError(t, err)
 +			extensions := spec.Extensions
-+			require.Len(t, extensions, places+2)
++			require.Len(t, extensions, places+3)
 +			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[0])
-+			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[len(extensions)-1])
-+			for place, extension := range extensions[1 : len(extensions)-1] {
++			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[len(extensions)-2])
++			require.IsType(t, &utls.UtlsPaddingExtension{}, extensions[len(extensions)-1])
++			for place, extension := range extensions[1 : len(extensions)-2] {
 +				kind := fmt.Sprintf("%T", extension)
 +				if counts[kind] == nil {
 +					counts[kind] = make([]int, places)
@@ -189,6 +210,82 @@ index 000000000..e30febceb
 +	}
 +	require.Len(t, moved, 4, "every extension that may move moved at least once in 200 draws")
 +}
++
++// A hello of 256 to 511 bytes is padded as BoringSSL pads it (RFC 7685): to 512 bytes, with zeros,
++// the padding extension after the last GREASE one. Such a hello is edge159 without its
++// X25519MLKEM768 key share with a short name. The hellos with the key share, and chrome without
++// it (trust_anchors), are longer and have none.
++func TestChromiumHelloPadding(t *testing.T) {
++	const extensionPadding = 0x0015
++	padded := 0
++	for _, id := range []utls.ClientHelloID{helloChrome155, helloEdge159} {
++		for nameLength := 1; nameLength <= 60; nameLength++ {
++			serverName := strings.Repeat("a", nameLength) + ".test"
++			for _, noMLKEM := range []bool{false, true} {
++				// the GREASE ECH payload is drawn among four lengths
++				for range 4 {
++					uConn, err := newUClient(nil, &utls.Config{ServerName: serverName}, id, false, noMLKEM)
++					require.NoError(t, err)
++					require.NoError(t, uConn.BuildHandshakeState())
++					raw := uConn.HandshakeState.Hello.Raw
++					_, extensions := parseHello(t, raw)
++					paddingAt, lastGREASE := -1, -1
++					for index, extension := range extensions {
++						switch {
++						case extension.kind == extensionPadding:
++							paddingAt = index
++						case isGREASE(extension.kind):
++							lastGREASE = index
++						}
++					}
++					unpadded := len(raw)
++					if paddingAt >= 0 {
++						unpadded -= 4 + len(extensions[paddingAt].data)
++					}
++					name := fmt.Sprintf("%s without X25519MLKEM768 %v, %d bytes unpadded", id.Client, noMLKEM, unpadded)
++					if unpadded < 256 || unpadded > 511 {
++						require.Equal(t, -1, paddingAt, name)
++						require.True(t, noMLKEM || unpadded > 1200, name)
++						continue
++					}
++					padded++
++					require.Equal(t, len(extensions)-1, paddingAt, name)
++					require.Equal(t, lastGREASE+1, paddingAt, name)
++					require.Equal(t, max(512, unpadded+5), len(raw), name)
++					require.Equal(t, make([]byte, len(extensions[paddingAt].data)), extensions[paddingAt].data, name)
++				}
++			}
++		}
++	}
++	require.NotZero(t, padded, "no hello in the window")
++}
+diff --git a/common/tls/utls_spec_test.go b/common/tls/utls_spec_test.go
+index 0c0961da0..2796ff010 100644
+--- a/common/tls/utls_spec_test.go
++++ b/common/tls/utls_spec_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"encoding/binary"
+ 	"net"
+ 	"runtime"
++	"slices"
+ 	"testing"
+ 	"testing/cryptotest"
+ 
+@@ -215,6 +216,14 @@ func TestNewUClientWithoutMLKEM(t *testing.T) {
+ 		require.Equal(t, len(helloHead(t, name, old.HandshakeState.Hello.Raw)), len(helloHead(t, name, fromSpec)), name)
+ 		_, extensionsOld := parseHello(t, old.HandshakeState.Hello.Raw)
+ 		_, extensionsNew := parseHello(t, fromSpec)
++		// the padding of a hello of 256 to 511 bytes (edge159) goes by its length, which the
++		// payload of the GREASE ECH extension, drawn for each hello, changes
++		withoutPadding := func(extensions []helloExtension) []helloExtension {
++			return slices.DeleteFunc(extensions, func(extension helloExtension) bool {
++				return extension.kind == 0x0015
++			})
++		}
++		extensionsOld, extensionsNew = withoutPadding(extensionsOld), withoutPadding(extensionsNew)
+ 		require.Equal(t, len(extensionsOld), len(extensionsNew), name)
+ 		for i, extension := range extensionsOld {
+ 			require.Equal(t, extension.kind, extensionsNew[i].kind, "%s: extension %d", name, i)
 -- 
 2.53.0
 

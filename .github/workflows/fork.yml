@@ -136,3 +136,33 @@ jobs:
       - name: go test of common/probesock for big-endian MIPS, under qemu-user
         if: success() || failure()
         run: CGO_ENABLED=0 GOARCH=mips GOMIPS=softfloat go test -ldflags=-checklinkname=0 -count=1 -tags "$PACKAGE" -exec qemu-mips -run '^(TestHtonsBytes|TestCounter|TestSegments|TestReorderWindow)' ./common/probesock/
+
+      # 32-bit MIPS runs code of its own from the fork's copy of x/crypto (go.mod's replace): on
+      # mipsle the assembly of ChaCha20 (two forms, chosen from /proc/cpuinfo) and Poly1305, on mips
+      # Go code. No other step runs it. Its tests under qemu-user: a CPU of release 2 (24Kc) with
+      # both forms of ChaCha20 against the generic code (CHACHA20_TEST_ROTR=1); the same CPU with a
+      # /proc/cpuinfo of release 2 put before the program by qemu's path prefix, where the package
+      # must take the ROTR form by itself; a CPU of release 1 (4Kc); the generic form
+      # (XCRYPTO_CHACHA20_MIPS=go); big-endian MIPS
+      - name: go test of x/crypto's ChaCha20 and Poly1305 for 32-bit MIPS, under qemu-user
+        if: success() || failure()
+        env:
+          XC: golang.org/x/crypto/chacha20 golang.org/x/crypto/chacha20poly1305 golang.org/x/crypto/internal/poly1305 golang.org/x/crypto/poly1305
+        run: |
+          set -eu
+          go list -m golang.org/x/crypto
+          mkdir -p /tmp/r2/proc
+          printf 'cpu model\t\t: MIPS 24Kc V7.4\nisa\t\t\t: mips1 mips2 mips32r1 mips32r2\n' > /tmp/r2/proc/cpuinfo
+          export CGO_ENABLED=0 GOMIPS=softfloat
+          # shellcheck disable=SC2086 # one word for each package
+          QEMU_CPU=24Kc CHACHA20_TEST_ROTR=1 GOARCH=mipsle go test -count=1 -exec qemu-mipsel $XC
+          QEMU_LD_PREFIX=/tmp/r2 QEMU_CPU=24Kc GOARCH=mipsle go test -count=1 -exec qemu-mipsel -v -run '^TestAssemblyForms$' golang.org/x/crypto/chacha20 | tee /tmp/r2.txt
+          grep -q 'form = 1 ' /tmp/r2.txt || { echo "a /proc/cpuinfo of release 2 did not give the ROTR form"; exit 1; }
+          # shellcheck disable=SC2086
+          QEMU_LD_PREFIX=/tmp/r2 QEMU_CPU=24Kc GOARCH=mipsle go test -count=1 -exec qemu-mipsel $XC
+          # shellcheck disable=SC2086
+          QEMU_CPU=4Kc GOARCH=mipsle go test -count=1 -exec qemu-mipsel $XC
+          # shellcheck disable=SC2086
+          XCRYPTO_CHACHA20_MIPS=go QEMU_CPU=24Kc GOARCH=mipsle go test -count=1 -exec qemu-mipsel $XC
+          # shellcheck disable=SC2086
+          QEMU_CPU=24Kc GOARCH=mips go test -count=1 -exec qemu-mips $XC

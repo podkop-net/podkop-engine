@@ -53,6 +53,29 @@ for LINE in "$@"; do
   want=$(G rev-parse "$fc^{tree}")
   if [ "$got" = "$want" ]; then
     echo "$LINE: v$v + $n patches == fork $fc (tree $got)"
+    # a copy of a module (replace A => B <base>-pdk.N) must be based on the version of A the fork
+    # requires: else a later bump of A (a security release) builds and still links the old copy.
+    # A pseudo-version of A names no release to compare with: reported, not checked.
+    G show "$fc:go.mod" > "$tmp/go.mod-$key"
+    if ! awk -v line="$LINE" '
+      $1 == "require" && $2 == "(" { inreq = 1; next }
+      inreq && $1 == ")" { inreq = 0; next }
+      inreq && NF >= 2 { req[$1] = $2; next }
+      $1 == "require" && NF >= 3 { req[$2] = $3; next }
+      $1 == "replace" && $3 == "=>" && $5 ~ /-pdk\.[0-9]+$/ { rep[$2] = $4 " " $5 }
+      END {
+        bad = 0
+        for (a in rep) {
+          split(rep[a], r, " "); base = r[2]; sub(/-pdk\.[0-9]+$/, "", base)
+          if (!(a in req)) { printf "%s: %s is replaced but not required\n", line, a; bad = 1; continue }
+          if (req[a] ~ /[0-9]{14}-[0-9a-f]{12}$/) { printf "%s: %s %s is a pseudo-version: the base of %s not checked\n", line, a, req[a], rep[a]; continue }
+          if (req[a] != base) { printf "%s: %s %s is required, but its copy %s is based on %s\n", line, a, req[a], rep[a], base; bad = 1; continue }
+          printf "%s: %s %s => %s\n", line, a, req[a], rep[a]
+        }
+        exit bad
+      }' "$tmp/go.mod-$key" >&2; then
+      echo "$LINE: a copy in the fork's go.mod is not based on the version the fork requires" >&2; status=1
+    fi
   else
     echo "$LINE: MISMATCH v$v + $n patches gives tree $got, fork $fc has $want" >&2
     if [ -z "$fetch" ]; then G diff --stat "$got" "$want" >&2; fi

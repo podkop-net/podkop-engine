@@ -1,4 +1,4 @@
-From 620def1068b8d5eca29982d367fea08342d61bb7 Mon Sep 17 00:00:00 2001
+From 94d2b5eda969707de9d42c212a1fb34545a049d1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 20 Dec 2026 17:21:06 +0300
 Subject: [PATCH 93/94] clashapi: a delay test keeps an http:// URL that a URL
@@ -13,17 +13,96 @@ it until its next round.
 
 Now the delay test of an outbound keeps an http:// URL when a URL test group that holds the
 outbound, itself or through a group in it, tests with that URL (TestLinks of the group). A
-plain-HTTP URL that no such group names is replaced as before.
+plain-HTTP URL that no such group names is replaced as before. The delay test of a group that
+is no URL test group (a selector) does the same for each member: a member keeps the http:// URL
+that a URL test group holding it tests with, the others are tested with the default URL.
 
 Pdk-Feature: clashapi-delay-link
 Pdk-Zone: groups
 Pdk-Layer: 09
 ---
- experimental/clashapi/proxies.go            | 32 +++++++-
- experimental/clashapi/proxies_delay_test.go | 81 +++++++++++++++++++++
- protocol/group/urltestgroup/urltest.go      |  6 ++
- 3 files changed, 117 insertions(+), 2 deletions(-)
+ experimental/clashapi/api_meta_group.go     |  44 ++++++-
+ experimental/clashapi/proxies.go            |  32 ++++-
+ experimental/clashapi/proxies_delay_test.go | 139 ++++++++++++++++++++
+ protocol/group/urltestgroup/urltest.go      |   6 +
+ 4 files changed, 215 insertions(+), 6 deletions(-)
 
+diff --git a/experimental/clashapi/api_meta_group.go b/experimental/clashapi/api_meta_group.go
+index 299a0804a..ace1bf209 100644
+--- a/experimental/clashapi/api_meta_group.go
++++ b/experimental/clashapi/api_meta_group.go
+@@ -2,9 +2,11 @@ package clashapi
+ 
+ import (
+ 	"context"
++	"maps"
+ 	"net/http"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+@@ -65,9 +67,6 @@ func getGroupDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 
+ 		query := r.URL.Query()
+ 		url := query.Get("url")
+-		if strings.HasPrefix(url, "http://") {
+-			url = ""
+-		}
+ 		timeout, err := strconv.ParseInt(query.Get("timeout"), 10, 32)
+ 		if err != nil {
+ 			render.Status(r, http.StatusBadRequest)
+@@ -86,7 +85,7 @@ func getGroupDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 				itOutbound, _ := server.outbound.Outbound(it)
+ 				return itOutbound
+ 			}))
+-			result = urltestgroup.URLTestOutbounds(ctx, server.outbound, server.urlTestHistory, server.logger, outbounds, url, 0, true, false)
++			result = urlTestMembers(ctx, server, outbounds, url)
+ 		}
+ 
+ 		if err != nil {
+@@ -98,3 +97,40 @@ func getGroupDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 		render.JSON(w, r, result)
+ 	}
+ }
++
++// urlTestMembers tests the members of a group that is not a URL test group with link
++// (podkop-engine). An http:// URL is kept for a member that a URL test group tests with it, as a
++// delay test of the member alone keeps it (testedWith), and the others are tested with the
++// default URL of the engine (upstream 9d32fc9bd): a member that reaches the sites of its group
++// and not the default one is no longer told down by a test of a selector that holds it. Both
++// kinds are tested at once, within the time of the request.
++func urlTestMembers(ctx context.Context, server *Server, outbounds []adapter.Outbound, link string) map[string]uint16 {
++	test := func(outbounds []adapter.Outbound, link string) map[string]uint16 {
++		return urltestgroup.URLTestOutbounds(ctx, server.outbound, server.urlTestHistory, server.logger, outbounds, link, 0, true, false)
++	}
++	if !strings.HasPrefix(link, "http://") {
++		return test(outbounds, link)
++	}
++	var kept, replaced []adapter.Outbound
++	for _, outbound := range outbounds {
++		if testedWith(server.outbound, outbound.Tag(), link) {
++			kept = append(kept, outbound)
++		} else {
++			replaced = append(replaced, outbound)
++		}
++	}
++	if len(kept) == 0 {
++		return test(replaced, "")
++	}
++	var (
++		wait       sync.WaitGroup
++		keptResult map[string]uint16
++	)
++	wait.Go(func() {
++		keptResult = test(kept, link)
++	})
++	result := test(replaced, "")
++	wait.Wait()
++	maps.Copy(result, keptResult)
++	return result
++}
 diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
 index 9c664ea9b..2354341a1 100644
 --- a/experimental/clashapi/proxies.go
@@ -90,10 +169,10 @@ index 9c664ea9b..2354341a1 100644
  		defer cancel()
  
 diff --git a/experimental/clashapi/proxies_delay_test.go b/experimental/clashapi/proxies_delay_test.go
-index a7d12517a..6938f0ff1 100644
+index a7d12517a..21551c08c 100644
 --- a/experimental/clashapi/proxies_delay_test.go
 +++ b/experimental/clashapi/proxies_delay_test.go
-@@ -2,9 +2,11 @@ package clashapi
+@@ -2,15 +2,18 @@ package clashapi
  
  import (
  	"context"
@@ -105,7 +184,14 @@ index a7d12517a..6938f0ff1 100644
  	"syscall"
  	"testing"
  	"time"
-@@ -56,3 +58,82 @@ func TestProxyDelayFailureIsKept(t *testing.T) {
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/common/urltest"
++	"github.com/sagernet/sing-box/log"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 
+ 	"github.com/stretchr/testify/require"
+@@ -56,3 +59,139 @@ func TestProxyDelayFailureIsKept(t *testing.T) {
  	require.True(t, loaded)
  	require.True(t, download.Stopped)
  }
@@ -188,23 +274,80 @@ index a7d12517a..6938f0ff1 100644
 +		}
 +	}
 +}
++
++// delayMember is a member of a group whose delay is tested through the group.
++type delayMember struct {
++	*delayDialOutbound
++}
++
++func (o delayMember) Type() string           { return "socks" }
++func (o delayMember) Dependencies() []string { return nil }
++
++// delaySelector is a group that is not a URL test group.
++type delaySelector struct {
++	adapter.Outbound
++	tag     string
++	members []string
++}
++
++func (g *delaySelector) Tag() string                       { return g.tag }
++func (g *delaySelector) All() []string                     { return g.members }
++func (g *delaySelector) Selected(string) adapter.Outbound  { return nil }
++func (g *delaySelector) AttachConnection(io.Closer) func() { return func() {} }
++
++// The delay test of a group that is not a URL test group keeps an http:// URL for each member
++// that a URL test group of the member tests with, as the test of the member alone does, and
++// tests the other members with the default URL of the engine.
++func TestGroupDelayKeepsTheURLOfEachMember(t *testing.T) {
++	for _, testCase := range []struct {
++		link        string
++		wentS       string
++		wentT       string
++		description string
++	}{
++		{"http://check.test/x", "check.test:80", "www.gstatic.com:443", "the URL of the group of s"},
++		{"http://other.test/", "www.gstatic.com:443", "other.test:80", "the URL of the group of t"},
++		{"http://www.gstatic.com/generate_204", "www.gstatic.com:443", "www.gstatic.com:443", "a URL no group names"},
++		{"https://elsewhere.test/", "elsewhere.test:443", "elsewhere.test:443", "an https:// URL"},
++	} {
++		// members of their own: a test through the same first server waits its turn
++		s := delayMember{&delayDialOutbound{tag: "s", dials: make(chan string, 4)}}
++		u := delayMember{&delayDialOutbound{tag: "t", dials: make(chan string, 4)}}
++		rule := &delayLinkGroup{tag: "rule", members: []string{"s"}, links: []string{"http://check.test/x", "https://site.test/"}}
++		other := &delayLinkGroup{tag: "other", members: []string{"t"}, links: []string{"http://other.test/"}}
++		selector := &delaySelector{tag: "select", members: []string{"s", "t"}}
++		manager := &delayLinkManager{outbounds: []adapter.Outbound{s, u, rule, other, selector}}
++		apiServer := &Server{urlTestHistory: urltest.NewHistoryStorage(), outbound: manager, logger: log.NewNOPFactory().NewLogger("clash-api")}
++		request := httptest.NewRequest(http.MethodGet, "/delay?url="+url.QueryEscape(testCase.link)+"&timeout=3000", nil)
++		request = request.WithContext(context.WithValue(request.Context(), CtxKeyProxy, selector))
++		getGroupDelay(apiServer)(httptest.NewRecorder(), request)
++		for member, went := range map[*delayDialOutbound]string{s.delayDialOutbound: testCase.wentS, u.delayDialOutbound: testCase.wentT} {
++			select {
++			case dialed := <-member.dials:
++				require.Equal(t, went, dialed, "%s: %s", testCase.description, member.tag)
++			default:
++				t.Fatalf("%s: no dial through %s", testCase.description, member.tag)
++			}
++		}
++	}
++}
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index 05d81ef9d..a44c8049a 100644
+index 05d81ef9d..55c95bcf4 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
-@@ -181,6 +181,12 @@ func (s *URLTest) Now() string {
+@@ -180,6 +180,12 @@ func (s *URLTest) Now() string {
+ 	return ""
  }
  
- // All lists the outbounds, then the fallbacks.
 +// TestLinks are the URLs the tests of the group take (podkop-engine): the Clash API keeps one of
 +// them that a delay test of a member names, an http:// one too.
 +func (s *URLTest) TestLinks() []string {
 +	return slices.Clone(s.links)
 +}
 +
+ // All lists the outbounds, then the fallbacks.
  func (s *URLTest) All() []string {
  	return s.all
- }
 -- 
 2.53.0
 

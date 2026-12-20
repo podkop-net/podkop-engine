@@ -1,10 +1,10 @@
-From 35850ac71b193586552f70578cbd4c747d80ff17 Mon Sep 17 00:00:00 2001
+From 6b49468b992535d72451f6fc2ac90fc90165c197 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 20 Dec 2026 18:43:02 +0300
 Subject: [PATCH 94/94] go.mod: x/crypto of the podkop-engine fork, Poly1305
  and ChaCha20 faster on 32-bit MIPS
 
-podkop-net/crypto v0.57.0-pdk.2 is golang.org/x/crypto v0.57.0 with four commits that change
+podkop-net/crypto v0.57.0-pdk.3 is golang.org/x/crypto v0.57.0 with five commits that change
 only mips and mipsle with the gc compiler and without purego; every other target builds
 v0.57.0 as it is:
 
@@ -24,9 +24,15 @@ v0.57.0 as it is:
   shift and gives a wrong key stream, so the CPU's own word decides). On an MT7621 (1004Kc,
   T14): the AEAD seals 13.4 MB/s with the Go code above and 35.1 MB/s with the assembly,
   Poly1305 alone 31.8 -> 144.5 MB/s. Big-endian MIPS keeps the Go code.
+  XCRYPTO_CHACHA20_MIPS=r1 or go takes the form every MIPS32 CPU runs or the generic Go code (a
+  CPU whose kernel names release 2 wrongly, and checks); the rotate form cannot be forced.
+  NOTICE.mipsle carries the MIT text under which the copy takes the two assembly files
+  ("GPL-2.0 OR MIT"), and a test on every target holds the layout the Poly1305 assembly reads.
 
 Each comes with a test against the generic code; x/crypto's own tests of the packages pass
-on mips and mipsle (soft and hard float, both forms of the assembly) and with purego. With the
+on mips and mipsle (soft and hard float, both forms of the assembly, the rotate form also taken
+from a /proc/cpuinfo of release 2) and with purego, and so do the Wycheproof vectors of
+ChaCha20-Poly1305 and XChaCha20-Poly1305 in each form (qemu-user). With the
 REALITY change of this release (ChaCha20-Poly1305 first without AES), an MT7621 router
 downloaded through VLESS REALITY 71-95 % faster at 53-63 % less engine CPU per GB than with
 r33 (T11, the Go code); the assembly took another 14-37 % off the engine's CPU per GB of
@@ -46,7 +52,7 @@ Pdk-Layer: 09
  2 files changed, 133 insertions(+), 36 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index c74c76793..417ff3c8b 100644
+index c74c76793..2c6abeb1e 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -66,14 +66,14 @@ require (
@@ -86,17 +92,17 @@ index c74c76793..417ff3c8b 100644
 +// 32-bit MIPS only: Poly1305 on 26-bit limbs (one 32 x 32 -> 64-bit multiply per product) and a
 +// ChaCha20 quarter round the compiler inlines, and on mipsle the assembly of both from Go CL 585755
 +// (the form of ChaCha20 chosen from the CPU); every other target builds x/crypto v0.57.0 as it is
-+replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.2
++replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3
 diff --git a/go.sum b/go.sum
-index 83fc93242..b851c9ae0 100644
+index 83fc93242..f7c98c03a 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -222,6 +222,8 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
  github.com/pkg/sftp v1.13.10 h1:+5FbKNTe5Z9aspU88DPIKJ9z2KZoaGCu6Sr6kKR/5mU=
  github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1HbeGA=
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-+github.com/podkop-net/crypto v0.57.0-pdk.2 h1:HAKdwKeN0fHKfMgu+qaK3WXZMk7R15BVgTXOkpfI7YM=
-+github.com/podkop-net/crypto v0.57.0-pdk.2/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
++github.com/podkop-net/crypto v0.57.0-pdk.3 h1:PzDeE+NwqRR5gCfpEFGkyybbEQku+Ifr0Pb9XUxFPMg=
++github.com/podkop-net/crypto v0.57.0-pdk.3/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
  github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
  github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
  github.com/podkop-net/sing-quic v0.7.2-pdk.5 h1:DC9DkclC87Yo3a4onBVGUdKYyce8uJ3cD6PHceHsYAw=

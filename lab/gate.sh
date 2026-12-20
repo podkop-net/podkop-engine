@@ -12,6 +12,11 @@
 # Xray-core 25.4.30 and older refuse: FAIL is expected there with either target, PASS from 25.5.16
 # on. That is why the engine sends this hello to a REALITY server only when it is asked for
 # (cipher_order chacha20_first), and by the CPU (auto) to TLS servers only.
+# The fourth pass (since r34): the clients of r34 and later with chacha20_first and the
+# fingerprint fallback on (SING_BOX_UTLS_FALLBACK=1), chrome and edge: what auto does with REALITY
+# on a CPU without AES hardware while the fallback is on, as podkop turns it on. The walk of the
+# fallback ends with the hello of the fingerprint without its key share and AES-GCM first, which
+# every server takes: PASS is expected everywhere, with either target.
 set -u
 LAB=$(cd "$(dirname "$0")" && pwd)
 BIN=$(cd "${1:-$LAB/bin}" && pwd)
@@ -23,12 +28,17 @@ newest_xray=$(cd "$BIN" && ls xray-* | sed 's/^xray-//' | sort -V | tail -1)
 docker build -q -t pe-lab -f "$LAB/Dockerfile" "$LAB" >/dev/null
 docker build -q -t pe-lab-bookworm -f "$LAB/Dockerfile.bookworm" "$LAB" >/dev/null
 
+# the clients of release $1 and later
+since() { for c in $clients; do r=${c##*-r}; case $r in ''|*[!0-9]*) continue;; esac; [ "$r" -ge "$1" ] && printf '%s ' "$c"; done; }
 # the clients that know utls.cipher_order: r31 and later
-ordered=$(for c in $clients; do r=${c##*-r}; case $r in ''|*[!0-9]*) continue;; esac; [ "$r" -ge 31 ] && printf '%s ' "$c"; done)
+ordered=$(since 31)
+# the clients whose fallback walks a ChaCha20-first REALITY hello to AES-GCM: r34 and later
+walking=$(since 34)
 
 bad=0; rows=0
-for pass in plain s1 chacha; do
+for pass in plain s1 chacha walk; do
 [ $pass = chacha ] && [ -z "$ordered" ] && continue
+[ $pass = walk ] && [ -z "$walking" ] && continue
 for img in pe-lab pe-lab-bookworm; do
   if [ $pass = plain ]; then
     echo "##### dest: $img"
@@ -36,6 +46,9 @@ for img in pe-lab pe-lab-bookworm; do
   elif [ $pass = chacha ]; then
     echo "##### dest: $img, cipher order chacha20_first"
     docker run --rm -v "$BIN:/lab/bin:ro" -e SINGBOX_BINS="$ordered" -e FINGERPRINTS="chrome" -e CIPHER_ORDER=chacha20_first "$img" > /tmp/gate-$img.txt
+  elif [ $pass = walk ]; then
+    echo "##### dest: $img, cipher order chacha20_first, fingerprint fallback"
+    docker run --rm -v "$BIN:/lab/bin:ro" -e SINGBOX_BINS="$walking" -e FINGERPRINTS="chrome edge" -e CIPHER_ORDER=chacha20_first -e UTLS_FALLBACK=1 "$img" > /tmp/gate-$img.txt
   else
     echo "##### dest: $img, finalmask $pass"
     docker run --rm -v "$BIN:/lab/bin:ro" -e SINGBOX_BINS="$clients" -e FINGERPRINTS="$FPS" -e FINALMASK=$pass "$img" > /tmp/gate-$img.txt
@@ -44,7 +57,7 @@ for img in pe-lab pe-lab-bookworm; do
   while read -r xv client fp res _; do
     case $res in PASS|FAIL) ;; *) continue;; esac
     rows=$((rows+1)); expect=PASS
-    if [ "$img" = pe-lab ] || [ $pass = chacha ]; then
+    if [ $pass != walk ] && { [ "$img" = pe-lab ] || [ $pass = chacha ]; }; then
       case $xv in 24.*|25.[0-4].*) expect=FAIL;; esac
     fi
     if [ "$res" != "$expect" ]; then
