@@ -1,7 +1,7 @@
-From 2527c64e0bd8721636266fb072a7fc83fb7782fa Mon Sep 17 00:00:00 2001
+From f584907e6dc3824bdca9e04b3ffe638c9170aa9d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Wed, 16 Dec 2026 13:45:32 +0300
-Subject: [PATCH 85/86] tls: a uTLS ClientHello without public-key work that is
+Subject: [PATCH 85/93] tls: a uTLS ClientHello without public-key work that is
  thrown away
 
 Three things a uTLS hello did on every connection and discarded:
@@ -87,7 +87,7 @@ index e4e578394..f57717025 100644
  	require.NoError(t, uConn.BuildHandshakeState(), name)
  	return uConn.HandshakeState.Hello.Raw
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index a6a7bbc7c..5c878ee28 100644
+index 7bff2d8d3..12c071f37 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
 @@ -106,7 +106,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {

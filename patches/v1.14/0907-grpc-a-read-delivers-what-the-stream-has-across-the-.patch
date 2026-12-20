@@ -1,7 +1,7 @@
-From 84696642cc96481f6c6800f668a08a29b56c505a Mon Sep 17 00:00:00 2001
+From 24f7fae4357e1677ecfc590778b10edf06f5aa24 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 09:40:15 +0300
-Subject: [PATCH 80/86] grpc: a read delivers what the stream has, across the
+Subject: [PATCH 80/93] grpc: a read delivers what the stream has, across the
  messages
 
 The client of the gRPC transport read a stream through a buffer of 4 KiB and
@@ -21,17 +21,21 @@ VLESS over TLS, three rounds: the CPU of the process for a GB was 8.9-10.3 s
 through gRPC at 138-155 MB/s (XHTTP on the same HTTP/2 client: 6.0-6.8 s,
 no transport: 1.6-2.3 s); now 3.0-3.2 s at 421-458 MB/s.
 
+A message of no length, the 5 bytes of gRPC without a field, is passed over wherever it falls, as
+upstream's reader does since sing-box 1.14.10 (ce80d4615, "Fix gRPC lite stream reads after empty
+messages"): gunHeader tells it whole with no data.
+
 Pdk-Feature: grpc-read
 Pdk-Zone: protocols
 Pdk-Layer: 09
 ---
- transport/v2raygrpclite/conn.go           | 182 +++++++++++++++++-----
- transport/v2raygrpclite/conn_read_test.go | 157 +++++++++++++++++++
- 2 files changed, 301 insertions(+), 38 deletions(-)
+ transport/v2raygrpclite/conn.go           | 174 ++++++++++++++++----
+ transport/v2raygrpclite/conn_read_test.go | 189 ++++++++++++++++++++++
+ 2 files changed, 332 insertions(+), 31 deletions(-)
  create mode 100644 transport/v2raygrpclite/conn_read_test.go
 
 diff --git a/transport/v2raygrpclite/conn.go b/transport/v2raygrpclite/conn.go
-index 1311f1778..12051d117 100644
+index 17ac247a8..ed921f87f 100644
 --- a/transport/v2raygrpclite/conn.go
 +++ b/transport/v2raygrpclite/conn.go
 @@ -1,7 +1,6 @@
@@ -80,17 +84,10 @@ index 1311f1778..12051d117 100644
  		}
  		c.err = err
  		if err != nil && c.cancel != nil {
-@@ -84,52 +85,153 @@ func (c *GunConn) Read(b []byte) (n int, err error) {
+@@ -84,6 +85,83 @@ func (c *GunConn) Read(b []byte) (n int, err error) {
  	return n, baderror.WrapH2(err)
  }
  
--func (c *GunConn) read(b []byte) (n int, err error) {
--	if c.create != nil {
--		<-c.create
--		if c.err != nil {
--			return 0, c.err
--		}
--	}
 +// The messages of a stream are read through a buffer of this side (podkop-engine).
 +//
 +// A read used to deliver one message, in two steps: what a 4 KiB buffer had taken of it
@@ -110,24 +107,17 @@ index 1311f1778..12051d117 100644
 +	gunHeaderMost = 5 + 1 + binary.MaxVarintLen64
 +	gunReadBuffer = buf.BufferSize
 +)
- 
--	if c.readRemaining > 0 {
--		if uint64(len(b)) > c.readRemaining {
--			b = b[:c.readRemaining]
--		}
--		n, err = c.reader.Read(b)
--		c.readRemaining -= uint64(n)
--		return
++
 +// gunHeader reads the header a message begins with: the length of its data and of the header
-+// itself; whole is false while the header is not all there.
++// itself; whole is false while the header is not all there. A message of no length has no
++// field either: its 5 bytes are the whole of it (upstream's fix ce80d4615, sing-box 1.14.10).
 +func gunHeader(b []byte) (dataLen uint64, headerLen int, whole bool, err error) {
++	if len(b) >= 5 && binary.BigEndian.Uint32(b[1:5]) == 0 {
++		return 0, 5, true, nil
++	}
 +	if len(b) < 7 {
 +		return 0, 0, false, nil
- 	}
--
--	_, err = c.reader.Discard(6)
--	if err != nil {
--		return
++	}
 +	dataLen, n := binary.Uvarint(b[6:])
 +	switch {
 +	case n > 0:
@@ -136,10 +126,9 @@ index 1311f1778..12051d117 100644
 +		return 0, 0, false, E.New("gun: malformed message header")
 +	default:
 +		return 0, 0, false, nil
- 	}
++	}
 +}
- 
--	dataLen, err := binary.ReadUvarint(c.reader)
++
 +// fill reads the stream once into the buffer of what was read ahead, a new one of size when
 +// there is none. It returns an error only when nothing came with it; an error that came with
 +// bytes is kept for the read after them.
@@ -158,38 +147,36 @@ index 1311f1778..12051d117 100644
 +		c.buffered = rest
 +	}
 +	n, err := c.buffered.ReadOnceFrom(c.rawReader)
- 	if err != nil {
--		return
++	if err != nil {
 +		c.readErr = err
- 	}
++	}
 +	if n == 0 {
 +		c.release()
 +		return err
 +	}
 +	return nil
 +}
- 
--	c.readRemaining = dataLen
--	if uint64(len(b)) > dataLen {
--		b = b[:dataLen]
++
 +// release gives the buffer back when all of it was delivered.
 +func (c *GunConn) release() {
 +	if c.buffered != nil && c.buffered.IsEmpty() {
 +		c.buffered.Release()
 +		c.buffered = nil
- 	}
-+}
- 
--	n, err = c.reader.Read(b)
--	c.readRemaining -= uint64(n)
--	return
-+func (c *GunConn) read(b []byte) (n int, err error) {
-+	if c.create != nil {
-+		<-c.create
-+		if c.err != nil {
-+			return 0, c.err
-+		}
 +	}
++}
++
+ func (c *GunConn) read(b []byte) (n int, err error) {
+ 	if c.create != nil {
+ 		<-c.create
+@@ -91,43 +169,73 @@ func (c *GunConn) read(b []byte) (n int, err error) {
+ 			return 0, c.err
+ 		}
+ 	}
+-
+-	for c.readRemaining == 0 {
+-		header, err := c.reader.Peek(5)
+-		if err != nil {
+-			return 0, err
 +	for n < len(b) {
 +		if c.readRemaining == 0 {
 +			// the header of the next message
@@ -216,15 +203,20 @@ index 1311f1778..12051d117 100644
 +			c.release()
 +			c.readRemaining = dataLen
 +			continue
-+		}
+ 		}
+-		if binary.BigEndian.Uint32(header[1:]) == 0 {
+-			c.reader.Discard(5)
 +		if c.buffered != nil {
 +			taken := copy(b[n:], c.buffered.To(int(min(uint64(c.buffered.Len()), c.readRemaining))))
 +			c.buffered.Advance(taken)
 +			c.release()
 +			n += taken
 +			c.readRemaining -= uint64(taken)
-+			continue
-+		}
+ 			continue
+ 		}
+-		_, err = c.reader.Discard(6)
+-		if err != nil {
+-			return 0, err
 +		// Inside a message, nothing read ahead: its next bytes are on their way, the server
 +		// wrote the message whole. One that fills the buffer of the caller goes straight
 +		// into it; a shorter one is read with what follows it.
@@ -240,12 +232,21 @@ index 1311f1778..12051d117 100644
 +			n += read
 +			c.readRemaining -= uint64(read)
 +			return n, err
-+		}
+ 		}
+-		c.readRemaining, err = binary.ReadUvarint(c.reader)
 +		err = c.fill(gunReadBuffer)
-+		if err != nil {
+ 		if err != nil {
+-			return 0, err
 +			return n, err
-+		}
-+	}
+ 		}
+ 	}
+-	if uint64(len(b)) > c.readRemaining {
+-		b = b[:c.readRemaining]
+-	}
+-
+-	n, err = c.reader.Read(b)
+-	c.readRemaining -= uint64(n)
+-	return
 +	return n, nil
  }
  
@@ -265,7 +266,7 @@ index 1311f1778..12051d117 100644
  func (c *GunConn) waitData() error {
  	if c.create != nil {
  		<-c.create
-@@ -140,8 +242,12 @@ func (c *GunConn) waitData() error {
+@@ -138,8 +246,12 @@ func (c *GunConn) waitData() error {
  	if c.readRemaining > 0 {
  		return nil
  	}
@@ -282,10 +283,10 @@ index 1311f1778..12051d117 100644
  func (c *GunConn) Write(b []byte) (n int, err error) {
 diff --git a/transport/v2raygrpclite/conn_read_test.go b/transport/v2raygrpclite/conn_read_test.go
 new file mode 100644
-index 000000000..52b8d6f66
+index 000000000..00f4bbfee
 --- /dev/null
 +++ b/transport/v2raygrpclite/conn_read_test.go
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,189 @@
 +package v2raygrpclite
 +
 +import (
@@ -380,6 +381,36 @@ index 000000000..52b8d6f66
 +	}
 +}
 +
++// A message of no length, 5 bytes without a field, is passed over wherever it falls, as upstream's
++// reader does since sing-box 1.14.10: the data of the messages around it comes out whole.
++func TestGunReadPassesEmptyMessages(t *testing.T) {
++	empty := []byte{0, 0, 0, 0, 0}
++	var stream []byte
++	stream = append(stream, empty...)
++	stream = append(stream, gunMessage([]byte("first"))...)
++	stream = append(stream, empty...)
++	stream = append(stream, empty...)
++	stream = append(stream, gunMessage([]byte("second"))...)
++	stream = append(stream, empty...)
++	for _, most := range []int{1, 2, 4, 5, 6, 0} {
++		for _, room := range []int{1, 3, 64} {
++			conn := newGunConn(&pieceReader{data: stream, random: rand.New(rand.NewSource(int64(most*100 + room))), most: most}, nil, nil)
++			var got []byte
++			buffer := make([]byte, room)
++			for {
++				n, err := conn.read(buffer)
++				got = append(got, buffer[:n]...)
++				if err != nil {
++					require.ErrorIs(t, err, io.EOF)
++					break
++				}
++				require.NotZero(t, n, "a read without data and without an error")
++			}
++			require.Equal(t, "firstsecond", string(got), "pieces of %d, a buffer of %d", most, room)
++		}
++	}
++}
++
 +// A read delivers what the stream has across the messages: a buffer of 32 KiB is filled from
 +// messages of 8 KiB, where a read used to bring 4 KiB. While the connection waits it holds
 +// room for a header only.
@@ -438,7 +469,9 @@ index 000000000..52b8d6f66
 +	}
 +	require.ErrorIs(t, err, io.EOF)
 +
-+	malformed := append([]byte{0, 0, 0, 0, 0, 0x0A}, bytes.Repeat([]byte{0xFF}, 12)...)
++	// a length of its own (a message of no length is an empty message, which has no field), and
++	// then a length of the field that never ends
++	malformed := append([]byte{0, 0, 0, 0, 13, 0x0A}, bytes.Repeat([]byte{0xFF}, 12)...)
 +	conn = newGunConn(&pieceReader{data: malformed}, nil, nil)
 +	_, err = conn.read(buffer)
 +	require.ErrorContains(t, err, "malformed")

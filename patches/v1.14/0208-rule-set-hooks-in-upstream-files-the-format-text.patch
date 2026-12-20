@@ -1,7 +1,7 @@
-From 1411cb9f592e092b9be00d9494c4af411a7cd646 Mon Sep 17 00:00:00 2001
+From afb9d123c81a2ce0285944df5c8907b1fe9b205b Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 12/86] rule-set, hooks in upstream files: the format text
+Subject: [PATCH 12/93] rule-set, hooks in upstream files: the format text
 
 The lines of upstream files that "rule-set: the format text" needs; the feature itself is its patch
 of layer 03, in files of its own.

@@ -1,7 +1,7 @@
-From 20105c670a5df2c712c20c66d51f09f985c2d567 Mon Sep 17 00:00:00 2001
+From 9a6f3b0b56c2712b05ce928061d374fab6a11c4f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:16:35 +0300
-Subject: [PATCH 70/86] finalmask: Xray's fragment mask on the TCP connections
+Subject: [PATCH 70/93] finalmask: Xray's fragment mask on the TCP connections
  of an outbound; fm and pcs in links
 
 The dialer option finalmask {"tcp": [{"type": "fragment", ...}]} puts Xray's fragment mask
@@ -90,7 +90,7 @@ index c5b410ff5..50cf01695 100644
 +	"dialer.finalmask",
  }
 diff --git a/common/dialer/default.go b/common/dialer/default.go
-index e8901b014..d0d1b949a 100644
+index bb951eb56..182e8c5f3 100644
 --- a/common/dialer/default.go
 +++ b/common/dialer/default.go
 @@ -12,6 +12,7 @@ import (

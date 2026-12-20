@@ -1,7 +1,7 @@
-From 311494bf9e1fd98324da82c55dc40aabbbb89ff5 Mon Sep 17 00:00:00 2001
+From e32ecf821328e9736735aa83313d0a4d352d80ba Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 56/86] box: StartWithoutClose leaves a box whose start failed
+Subject: [PATCH 56/93] box: StartWithoutClose leaves a box whose start failed
  to its caller
 
 StartWithoutClose leaves a box whose start failed to its caller.
@@ -17,7 +17,7 @@ Pdk-Layer: 04
  1 file changed, 11 insertions(+)
 
 diff --git a/box.go b/box.go
-index 329a8e31d..0bbe66b70 100644
+index dcf8f988e..c4bb6987f 100644
 --- a/box.go
 +++ b/box.go
 @@ -514,6 +514,17 @@ func (s *Box) PreStart() error {

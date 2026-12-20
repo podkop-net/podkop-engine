@@ -1,7 +1,7 @@
-From 871d17d3c14ff86f0be18a17d0472cb10e1c11a1 Mon Sep 17 00:00:00 2001
+From 2021f027f132a818c47b937a89246e5f662ad51d Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 17/86] box, hooks in upstream files: outbounds replaced while
+Subject: [PATCH 17/93] box, hooks in upstream files: outbounds replaced while
  the box runs
 
 The lines of upstream files that "box: outbounds replaced while the box runs" needs; the feature
@@ -16,7 +16,7 @@ Pdk-Layer: 02
  2 files changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/box.go b/box.go
-index 52a445c38..a851a313c 100644
+index fab4047c4..c5ecc497c 100644
 --- a/box.go
 +++ b/box.go
 @@ -59,6 +59,7 @@ type Box struct {

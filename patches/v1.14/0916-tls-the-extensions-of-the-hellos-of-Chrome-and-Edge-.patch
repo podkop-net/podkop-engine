@@ -1,0 +1,194 @@
+From 81fa7f57bded9d71a4d58e1aa551d8e58a513d48 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 17 Dec 2026 22:14:59 +0300
+Subject: [PATCH 89/93] tls: the extensions of the hellos of Chrome and Edge in
+ an order drawn with equal chances
+
+Chrome and Edge shuffle the extensions of their hello on every connection; BoringSSL draws the
+order with a Fisher-Yates shuffle, every order equally likely. utls.ShuffleChromeTLSExtensions
+keeps the GREASE extensions, the padding and pre_shared_key in place by shuffling the whole
+list and skipping each swap that would move one of them, and the orders it gives are not
+equally likely. Of the 17 extensions of the hello of Chrome 155 that move, the server name,
+which the list holds first after the GREASE, stays first in 11.0% of the hellos against 5.9%
+with Chrome, and 1.89 of them stay where they were against 1.00 (a simulation of 300,000
+draws; the divergence of the server name's place alone is 0.0196 nats: some 350 hellos tell
+the two apart with an error of one in a thousand). Xray-core, stock sing-box and every client
+of uTLS share the bias; the core of JustClash (SaltyMonkey/justclash-core-slim) carries a
+patch of uTLS that replaces the shuffle.
+
+shuffleChromiumExtensions keeps the same extensions in place and shuffles the others with a
+ChaCha8 stream seeded from crypto/rand (math/rand/v2's Shuffle is Fisher-Yates).
+
+Tests: TestChromiumExtensionOrderUniform counts the place of every extension in 34,000 hellos
+of chrome and 32,000 of edge159 and allows six standard deviations a count; with
+utls.ShuffleChromeTLSExtensions in the specification (the control) it fails, the
+SCT extension at its own place in 3,803 hellos against 2,000 +- 43.
+TestShuffleChromiumExtensionsKeepsTheFixed: GREASE, padding and pre_shared_key stay.
+
+Pdk-Feature: utls-browsers
+Pdk-Zone: protocols
+Pdk-Layer: 09
+---
+ common/tls/utls_spec_chromium.go      | 40 ++++++++++++-
+ common/tls/utls_spec_chromium_test.go | 85 +++++++++++++++++++++++++++
+ 2 files changed, 124 insertions(+), 1 deletion(-)
+ create mode 100644 common/tls/utls_spec_chromium_test.go
+
+diff --git a/common/tls/utls_spec_chromium.go b/common/tls/utls_spec_chromium.go
+index 954d92db5..e235393bb 100644
+--- a/common/tls/utls_spec_chromium.go
++++ b/common/tls/utls_spec_chromium.go
+@@ -5,6 +5,7 @@ package tls
+ import (
+ 	"crypto/rand"
+ 	"encoding/binary"
++	mrand "math/rand/v2"
+ 
+ 	utls "github.com/metacubex/utls"
+ )
+@@ -150,6 +151,10 @@ func chromium155Spec(trustAnchors bool) (*utls.ClientHelloSpec, error) {
+ 		extensions = append(extensions, trustAnchorsExtension(chrome155TrustAnchorIDs()))
+ 	}
+ 	extensions = append(extensions, utls.BoringGREASEECH(), &utls.UtlsGREASEExtension{})
++	err = shuffleChromiumExtensions(extensions)
++	if err != nil {
++		return nil, err
++	}
+ 	return &utls.ClientHelloSpec{
+ 		CipherSuites: []uint16{
+ 			utls.GREASE_PLACEHOLDER,
+@@ -170,6 +175,39 @@ func chromium155Spec(trustAnchors bool) (*utls.ClientHelloSpec, error) {
+ 			utls.TLS_RSA_WITH_AES_256_CBC_SHA,
+ 		},
+ 		CompressionMethods: []uint8{0x0},
+-		Extensions:         utls.ShuffleChromeTLSExtensions(extensions),
++		Extensions:         extensions,
+ 	}, nil
+ }
++
++// shuffleChromiumExtensions puts the extensions of a Chromium hello in an order drawn with
++// equal chances among all orders, as BoringSSL does (ssl_setup_extension_permutation, a
++// Fisher-Yates shuffle). What stays in its place is what uTLS keeps in place: the GREASE
++// extensions, the padding, pre_shared_key.
++//
++// utls.ShuffleChromeTLSExtensions keeps the same extensions in place but shuffles the whole
++// list and skips each swap that would move one of them. The orders it gives are not equally
++// likely: of the 17 extensions of the hello of Chrome 155 that move, the server name, which
++// the list holds first after the GREASE, stays first in 11.0% of the hellos against 5.9%, and
++// 1.89 of them stay where they were against 1.00 (a simulation of 300,000 draws). An observer
++// tells such a client from Chrome by its share of hellos with the server name first after
++// some hundreds of them.
++func shuffleChromiumExtensions(extensions []utls.TLSExtension) error {
++	var seed [32]byte
++	_, err := rand.Read(seed[:])
++	if err != nil {
++		return err
++	}
++	movable := make([]int, 0, len(extensions))
++	for index, extension := range extensions {
++		switch extension.(type) {
++		case *utls.UtlsGREASEExtension, *utls.UtlsPaddingExtension, utls.PreSharedKeyExtension:
++		default:
++			movable = append(movable, index)
++		}
++	}
++	mrand.New(mrand.NewChaCha8(seed)).Shuffle(len(movable), func(i, j int) {
++		a, b := movable[i], movable[j]
++		extensions[a], extensions[b] = extensions[b], extensions[a]
++	})
++	return nil
++}
+diff --git a/common/tls/utls_spec_chromium_test.go b/common/tls/utls_spec_chromium_test.go
+new file mode 100644
+index 000000000..e30febceb
+--- /dev/null
++++ b/common/tls/utls_spec_chromium_test.go
+@@ -0,0 +1,85 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"fmt"
++	"math"
++	"testing"
++
++	utls "github.com/metacubex/utls"
++	"github.com/stretchr/testify/require"
++)
++
++// The extensions of the hellos of chrome and edge159 come in every order with equal chances,
++// as BoringSSL draws them: each extension that moves stands at each of the places between the
++// two GREASE extensions in one hello of n (17 extensions with trust_anchors, 16 without). A
++// count is binomial; the test allows six standard deviations, which one of the 545 counts of
++// a fair shuffle exceeds in about one run of a million. The shuffle of uTLS
++// (utls.ShuffleChromeTLSExtensions) puts the server name first in 11.0% of the hellos instead
++// of 5.9%, some forty deviations off.
++func TestChromiumExtensionOrderUniform(t *testing.T) {
++	for _, trustAnchors := range []bool{true, false} {
++		spec, err := chromium155Spec(trustAnchors)
++		require.NoError(t, err)
++		places := len(spec.Extensions) - 2
++		const perPlace = 2000
++		draws := places * perPlace
++		counts := make(map[string][]int)
++		for range draws {
++			spec, err := chromium155Spec(trustAnchors)
++			require.NoError(t, err)
++			extensions := spec.Extensions
++			require.Len(t, extensions, places+2)
++			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[0])
++			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[len(extensions)-1])
++			for place, extension := range extensions[1 : len(extensions)-1] {
++				kind := fmt.Sprintf("%T", extension)
++				if counts[kind] == nil {
++					counts[kind] = make([]int, places)
++				}
++				counts[kind][place]++
++			}
++		}
++		require.Len(t, counts, places, "an extension type twice: the counts would mix")
++		p := 1 / float64(places)
++		deviation := math.Sqrt(float64(draws) * p * (1 - p))
++		for kind, byPlace := range counts {
++			for place, count := range byPlace {
++				require.InDelta(t, perPlace, count, 6*deviation, "trust_anchors %v: %s at place %d of %d", trustAnchors, kind, place+1, places)
++			}
++		}
++	}
++}
++
++// What uTLS keeps in place stays in place: the GREASE extensions, the padding, pre_shared_key;
++// the others move.
++func TestShuffleChromiumExtensionsKeepsTheFixed(t *testing.T) {
++	makeList := func() []utls.TLSExtension {
++		return []utls.TLSExtension{
++			&utls.UtlsGREASEExtension{},
++			&utls.SNIExtension{},
++			&utls.ALPNExtension{},
++			&utls.SCTExtension{},
++			&utls.UtlsGREASEExtension{},
++			&utls.StatusRequestExtension{},
++			&utls.UtlsPaddingExtension{},
++			&utls.UtlsPreSharedKeyExtension{},
++		}
++	}
++	original := makeList()
++	moved := make(map[string]bool)
++	for range 200 {
++		extensions := makeList()
++		require.NoError(t, shuffleChromiumExtensions(extensions))
++		for _, fixed := range []int{0, 4, 6, 7} {
++			require.IsType(t, original[fixed], extensions[fixed], "place %d", fixed)
++		}
++		for _, place := range []int{1, 2, 3, 5} {
++			if fmt.Sprintf("%T", extensions[place]) != fmt.Sprintf("%T", original[place]) {
++				moved[fmt.Sprintf("%T", original[place])] = true
++			}
++		}
++	}
++	require.Len(t, moved, 4, "every extension that may move moved at least once in 200 draws")
++}
+-- 
+2.53.0
+

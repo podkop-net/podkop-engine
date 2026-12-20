@@ -1,7 +1,7 @@
-From 776a462cf14ce97f7e0eb5d212f06d8a84f4a486 Mon Sep 17 00:00:00 2001
+From bbe20287ef60153259c67b8e16d1c13258669bbe Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 58/86] http client: fallback clients, through which a remote
+Subject: [PATCH 58/93] http client: fallback clients, through which a remote
  rule-set repeats a failed download
 
 An HTTP client may name other shared clients as its fallbacks; a remote rule-set whose download

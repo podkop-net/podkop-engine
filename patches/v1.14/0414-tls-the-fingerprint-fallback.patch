@@ -1,7 +1,7 @@
-From f01f31295632919584a55706dfe23ceb273903d5 Mon Sep 17 00:00:00 2001
+From 19012c55060c81c5d2831c7da903340ef71ffd89 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 50/86] tls: the fingerprint fallback
+Subject: [PATCH 50/93] tls: the fingerprint fallback
 
 When a ClientHello of the configured uTLS fingerprint gets no acknowledgment, a dial goes on with
 another one: the hello without X25519MLKEM768 first, then firefox; the choice is kept in the cache
@@ -56,7 +56,7 @@ Pdk-Layer: 04
  create mode 100644 experimental/cachefile/utls_choice.go
 
 diff --git a/box.go b/box.go
-index a851a313c..329a8e31d 100644
+index c5ecc497c..dcf8f988e 100644
 --- a/box.go
 +++ b/box.go
 @@ -144,6 +144,10 @@ func New(options Options) (*Box, error) {
@@ -1457,7 +1457,7 @@ index 81878772d..9903f67dd 100644
  			require.Contains(t, err.Error(), "uTLS fingerprint "+testCase.fingerprint+":")
  			require.Contains(t, err.Error(), "Xray-core v26.9.8")
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 0d69cc663..542560785 100644
+index 7ac276e0f..89276762a 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
 @@ -41,6 +41,10 @@ type UTLSClientConfig struct {
@@ -1480,7 +1480,7 @@ index 0d69cc663..542560785 100644
  	}
  	cloned.SetServerName(cloned.serverName)
  	return cloned
-@@ -177,6 +183,8 @@ func (c *utlsConnWrapper) WriterReplaceable() bool {
+@@ -176,6 +182,8 @@ func (c *utlsConnWrapper) WriterReplaceable() bool {
  type utlsALPNWrapper struct {
  	utlsConnWrapper
  	nextProtocols []string
@@ -1489,7 +1489,7 @@ index 0d69cc663..542560785 100644
  }
  
  func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
-@@ -378,6 +386,7 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+@@ -377,6 +385,7 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
  		recordFragment:        options.RecordFragment,
  		spoof:                 spoof,
  		spoofMethod:           spoofMethod,
@@ -1497,7 +1497,7 @@ index 0d69cc663..542560785 100644
  	}
  	config.SetServerName(serverName)
  	if options.ECH != nil && options.ECH.Enabled {
-@@ -457,3 +466,7 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
+@@ -456,3 +465,7 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
  		return utls.ClientHelloID{}, E.New("unknown uTLS fingerprint: ", name)
  	}
  }

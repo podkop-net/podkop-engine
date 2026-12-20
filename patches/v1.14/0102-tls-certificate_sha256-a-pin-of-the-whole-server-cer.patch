@@ -1,7 +1,7 @@
-From 9df34dc904d2791b76a913fa199e9ecf39404515 Mon Sep 17 00:00:00 2001
+From 48b81122c18c328a38824fec1b71ca04e9756b31 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:00:56 +0300
-Subject: [PATCH 04/86] tls: certificate_sha256, a pin of the whole server
+Subject: [PATCH 04/93] tls: certificate_sha256, a pin of the whole server
  certificate
 
 Upstream e7ad8a875 (sing-box 1.15.0-alpha.13), carried back as it is: certificate_sha256 for
@@ -17,7 +17,7 @@ Pdk-Layer: 01
  common/httpclient/apple_transport_darwin.go   | 113 +++++++----
  common/httpclient/apple_transport_darwin.h    |  10 +-
  common/httpclient/apple_transport_darwin.m    |  12 +-
- .../httpclient/apple_transport_darwin_test.go |  98 +++++++---
+ .../httpclient/apple_transport_darwin_test.go |  66 ++++++-
  common/tls/apple_client_platform.go           |   4 +-
  common/tls/pinned_certificate_test.go         | 175 ++++++++++++++++++
  common/tls/std_client.go                      |  33 ++--
@@ -33,16 +33,16 @@ Pdk-Layer: 01
  docs/configuration/shared/tls.zh.md           |  40 +++-
  docs/schema.json                              |  74 ++++++++
  option/tls.go                                 |   2 +
- 19 files changed, 572 insertions(+), 99 deletions(-)
+ 19 files changed, 553 insertions(+), 86 deletions(-)
  create mode 100644 common/tls/pinned_certificate_test.go
 
 diff --git a/common/httpclient/apple_transport_darwin.go b/common/httpclient/apple_transport_darwin.go
-index 36584f9cf..56b958698 100644
+index 41bdbb6b8..008c36844 100644
 --- a/common/httpclient/apple_transport_darwin.go
 +++ b/common/httpclient/apple_transport_darwin.go
-@@ -48,22 +48,35 @@ var (
- 	}
- )
+@@ -39,22 +39,35 @@ import (
+ 
+ const applePinnedHashSize = sha256.Size
  
 -func verifyApplePinnedPublicKeySHA256(flatHashes []byte, leafCertificate []byte) error {
 +func splitApplePinnedHashes(flatHashes []byte) ([][]byte, error) {
@@ -83,7 +83,7 @@ index 36584f9cf..56b958698 100644
  	if err == nil {
  		return nil
  	}
-@@ -71,14 +84,15 @@ func box_apple_http_verify_public_key_sha256(knownHashValues *C.uint8_t, knownHa
+@@ -62,14 +75,15 @@ func box_apple_http_verify_public_key_sha256(knownHashValues *C.uint8_t, knownHa
  }
  
  type appleSessionConfig struct {
@@ -107,7 +107,7 @@ index 36584f9cf..56b958698 100644
  }
  
  type appleTransportShared struct {
-@@ -184,7 +198,7 @@ func newAppleSessionConfig(ctx context.Context, options option.HTTPClientOptions
+@@ -174,7 +188,7 @@ func newAppleSessionConfig(ctx context.Context, options option.HTTPClientOptions
  		serverName: tlsOptions.ServerName,
  		minVersion: validated.MinVersion,
  		maxVersion: validated.MaxVersion,
@@ -116,7 +116,7 @@ index 36584f9cf..56b958698 100644
  		anchorOnly: validated.Exclusive,
  		store:      validated.Store,
  	}
-@@ -195,21 +209,33 @@ func newAppleSessionConfig(ctx context.Context, options option.HTTPClientOptions
+@@ -185,21 +199,33 @@ func newAppleSessionConfig(ctx context.Context, options option.HTTPClientOptions
  		}
  		config.userAnchors = userAnchors
  	}
@@ -160,7 +160,7 @@ index 36584f9cf..56b958698 100644
  func (c *appleSessionConfig) close() {
  	if c.userAnchors != nil {
  		c.userAnchors.Release()
-@@ -236,10 +262,15 @@ func (s *appleTransportShared) newSession() (*C.box_apple_http_session_t, error)
+@@ -226,10 +252,15 @@ func (s *appleTransportShared) newSession() (*C.box_apple_http_session_t, error)
  	defer C.free(unsafe.Pointer(cProxyUsername))
  	cProxyPassword := C.CString(s.bridge.Password())
  	defer C.free(unsafe.Pointer(cProxyPassword))
@@ -179,7 +179,7 @@ index 36584f9cf..56b958698 100644
  	}
  	anchors := certificate.AcquireAnchors(s.config.userAnchors, s.config.store)
  	var anchorsRef unsafe.Pointer
-@@ -248,17 +279,19 @@ func (s *appleTransportShared) newSession() (*C.box_apple_http_session_t, error)
+@@ -238,17 +269,19 @@ func (s *appleTransportShared) newSession() (*C.box_apple_http_session_t, error)
  		defer anchors.Release()
  	}
  	cConfig := C.box_apple_http_session_config_t{
@@ -290,76 +290,26 @@ index 1e72a3e0a..5c1f67e78 100644
  				delegate.pinnedPublicKeyHashes = [NSData dataWithBytes:config->pinned_public_key_sha256 length:config->pinned_public_key_sha256_len];
  			}
 diff --git a/common/httpclient/apple_transport_darwin_test.go b/common/httpclient/apple_transport_darwin_test.go
-index 13404068c..a1dde8169 100644
+index 6107d96d8..163bc9e5a 100644
 --- a/common/httpclient/apple_transport_darwin_test.go
 +++ b/common/httpclient/apple_transport_darwin_test.go
-@@ -53,12 +53,13 @@ type appleHTTPObservedRequest struct {
+@@ -50,10 +50,11 @@ type appleHTTPObservedRequest struct {
  }
  
  type appleHTTPTestServer struct {
--	server         *httptest.Server
 -	baseURL        string
 -	dialHost       string
--	certificate    stdtls.Certificate
 -	certificatePEM string
 -	publicKeyHash  []byte
-+	server          *httptest.Server
 +	baseURL         string
 +	dialHost        string
-+	certificate     stdtls.Certificate
 +	certificatePEM  string
 +	publicKeyHash   []byte
 +	certificateHash []byte
  }
  
- type appleTestAnchors struct {
-@@ -392,30 +393,36 @@ func TestNewAppleSessionConfig(t *testing.T) {
- 	}
- }
- 
--func TestAppleTransportVerifyPublicKeySHA256(t *testing.T) {
-+func TestAppleTransportVerifyPinnedCertificate(t *testing.T) {
- 	serverCertificate, _ := newAppleHTTPTestCertificate(t, "localhost")
--	goodHash := certificatePublicKeySHA256(t, serverCertificate.Certificate[0])
--	badHash := append([]byte(nil), goodHash...)
-+	goodPublicKeyHash := certificatePublicKeySHA256(t, serverCertificate.Certificate[0])
-+	goodCertificateHash := certificateSHA256(serverCertificate.Certificate[0])
-+	badHash := append([]byte(nil), goodPublicKeyHash...)
- 	badHash[0] ^= 0xff
- 
--	err := verifyApplePinnedPublicKeySHA256(goodHash, serverCertificate.Certificate[0])
-+	err := verifyApplePinnedCertificate(nil, goodPublicKeyHash, serverCertificate.Certificate[0])
- 	if err != nil {
--		t.Fatalf("expected correct pin to succeed: %v", err)
-+		t.Fatalf("expected correct public key pin to succeed: %v", err)
- 	}
- 
--	err = verifyApplePinnedPublicKeySHA256(badHash, serverCertificate.Certificate[0])
-+	err = verifyApplePinnedCertificate(goodCertificateHash, nil, serverCertificate.Certificate[0])
-+	if err != nil {
-+		t.Fatalf("expected correct certificate pin to succeed: %v", err)
-+	}
-+
-+	err = verifyApplePinnedCertificate(badHash, badHash, serverCertificate.Certificate[0])
- 	if err == nil {
- 		t.Fatal("expected incorrect pin to fail")
- 	}
--	if !strings.Contains(err.Error(), "unrecognized remote public key") {
-+	if !strings.Contains(err.Error(), "unrecognized peer certificate") {
- 		t.Fatalf("unexpected pin mismatch error: %v", err)
- 	}
- 
--	err = verifyApplePinnedPublicKeySHA256(goodHash[:applePinnedHashSize-1], serverCertificate.Certificate[0])
-+	err = verifyApplePinnedCertificate(nil, goodPublicKeyHash[:applePinnedHashSize-1], serverCertificate.Certificate[0])
- 	if err == nil {
- 		t.Fatal("expected malformed pin list to fail")
- 	}
--	if !strings.Contains(err.Error(), "invalid pinned public key list") {
-+	if !strings.Contains(err.Error(), "invalid pinned hash list") {
- 		t.Fatalf("unexpected malformed pin error: %v", err)
- 	}
- }
-@@ -589,6 +596,49 @@ func TestAppleTransportPinnedPublicKey(t *testing.T) {
+ func TestAppleTransportRoundTripHTTPS(t *testing.T) {
+@@ -185,6 +186,49 @@ func TestAppleTransportPinnedPublicKey(t *testing.T) {
  	}
  }
  
@@ -409,27 +359,23 @@ index 13404068c..a1dde8169 100644
  func TestAppleTransportGuardrails(t *testing.T) {
  	testCases := []struct {
  		name          string
-@@ -769,12 +819,13 @@ func startAppleHTTPTestServer(t *testing.T, handler http.HandlerFunc) *appleHTTP
+@@ -353,10 +397,11 @@ func startAppleHTTPTestServer(t *testing.T, handler http.HandlerFunc) *appleHTTP
  	baseURL.Host = net.JoinHostPort("localhost", parsedURL.Port())
  
  	return &appleHTTPTestServer{
--		server:         server,
 -		baseURL:        baseURL.String(),
 -		dialHost:       parsedURL.Hostname(),
--		certificate:    serverCertificate,
 -		certificatePEM: serverCertificatePEM,
 -		publicKeyHash:  certificatePublicKeySHA256(t, serverCertificate.Certificate[0]),
-+		server:          server,
 +		baseURL:         baseURL.String(),
 +		dialHost:        parsedURL.Hostname(),
-+		certificate:     serverCertificate,
 +		certificatePEM:  serverCertificatePEM,
 +		publicKeyHash:   certificatePublicKeySHA256(t, serverCertificate.Certificate[0]),
 +		certificateHash: certificateSHA256(serverCertificate.Certificate[0]),
  	}
  }
  
-@@ -881,6 +932,11 @@ func newAppleHTTPTestCertificate(t *testing.T, serverName string) (stdtls.Certif
+@@ -431,6 +476,11 @@ func newAppleHTTPTestCertificate(t *testing.T, serverName string) (stdtls.Certif
  	return certificate, string(certificatePEM)
  }
  
@@ -785,10 +731,10 @@ index 5fc89959f..5b8682ce1 100644
  		timeFunc:                   ntp.TimeFuncFromContext(ctx),
  		store:                      validated.Store,
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 73444b606..53fed5956 100644
+index 69819b1f1..f2f7011c5 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
-@@ -231,13 +231,13 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+@@ -230,13 +230,13 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
  			return nil, E.New("disable_sni is unsupported in reality")
  		}
  	}
@@ -1080,10 +1026,10 @@ index 0db72f43a..80712fe8d 100644
  
  !!! question "自 sing-box 1.13.0 起"
 diff --git a/docs/schema.json b/docs/schema.json
-index 4d890786d..f13048790 100644
+index 31ac0141b..b842559ae 100644
 --- a/docs/schema.json
 +++ b/docs/schema.json
-@@ -8442,6 +8442,43 @@
+@@ -8430,6 +8430,43 @@
              }
            ]
          },
@@ -1127,7 +1073,7 @@ index 4d890786d..f13048790 100644
          "client_certificate_public_key_sha256": {
            "anyOf": [
              {
-@@ -14045,6 +14082,43 @@
+@@ -14021,6 +14058,43 @@
          "certificate_path": {
            "type": "string"
          },

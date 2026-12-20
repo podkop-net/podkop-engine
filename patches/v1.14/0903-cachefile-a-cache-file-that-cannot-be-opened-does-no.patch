@@ -1,7 +1,7 @@
-From 7ab4fafc95e8838fad72759cf028e4402392eb31 Mon Sep 17 00:00:00 2001
+From 6d000d6503175d5d9d7495aa3bbbb14aaab649f2 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:35:54 +0300
-Subject: [PATCH 76/86] cachefile: a cache file that cannot be opened does not
+Subject: [PATCH 76/93] cachefile: a cache file that cannot be opened does not
  fail the start, and the cache moves to the temporary directory when its
  storage cannot take writes; a start with nothing to clean writes nothing
 
@@ -218,7 +218,7 @@ index 7b10b0aba..44c534857 100644
  			}
  		}
 diff --git a/experimental/cachefile/cache.go b/experimental/cachefile/cache.go
-index d641d6fa5..097382776 100644
+index ecb8a7502..212875893 100644
 --- a/experimental/cachefile/cache.go
 +++ b/experimental/cachefile/cache.go
 @@ -61,6 +61,7 @@ type CacheFile struct {
@@ -334,7 +334,7 @@ index d641d6fa5..097382776 100644
  }
  
  func (c *CacheFile) batch(fn func(tx *bbolt.Tx) error) (err error) {
-@@ -306,6 +332,11 @@ func (c *CacheFile) batch(fn func(tx *bbolt.Tx) error) (err error) {
+@@ -305,6 +331,11 @@ func (c *CacheFile) batch(fn func(tx *bbolt.Tx) error) (err error) {
  		c.resetDB(db, panicErr.Reason)
  		return E.New("database corrupted: ", panicErr.Reason)
  	}
@@ -346,7 +346,7 @@ index d641d6fa5..097382776 100644
  	return err
  }
  
-@@ -321,7 +352,12 @@ func (c *CacheFile) update(fn func(tx *bbolt.Tx) error) (err error) {
+@@ -320,7 +351,12 @@ func (c *CacheFile) update(fn func(tx *bbolt.Tx) error) (err error) {
  			err = E.New("database corrupted: ", r)
  		}
  	}()
@@ -360,7 +360,7 @@ index d641d6fa5..097382776 100644
  }
  
  func (c *CacheFile) resetDB(failedDB *bbolt.DB, reason any) {
-@@ -517,6 +553,13 @@ func (c *CacheFile) StoreRuleSetChecked(tag string, at time.Time) error {
+@@ -516,6 +552,13 @@ func (c *CacheFile) StoreRuleSetChecked(tag string, at time.Time) error {
  }
  
  // SaveRuleSet keeps the content of a rule set in a file of its own (rule_set_file.go).

@@ -1,7 +1,7 @@
-From 1066c7b14169d25be8cfcac1ecc454eb7aae55d3 Mon Sep 17 00:00:00 2001
+From d5cbd640d42596d00f34b9b26d8cb9377a69ed05 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 09:19:55 +0300
-Subject: [PATCH 79/86] tproxy: the sockets UDP is written back through are
+Subject: [PATCH 79/93] tproxy: the sockets UDP is written back through are
  kept
 
 A UDP session of a tproxy inbound is one per socket of the device, and what

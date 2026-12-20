@@ -1,7 +1,7 @@
-From 1f4eb775863b75d3a2f0de399d71db70378973ca Mon Sep 17 00:00:00 2001
+From a5339fbbed5bad77df451088dba34c9ca0ab40fa Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 57/86] detector: what a block detector reads of each server
+Subject: [PATCH 57/93] detector: what a block detector reads of each server
 
 What the handshakes, the flows and the download tests of each server came to, for a block detector
 of the program that runs the box.
@@ -136,10 +136,10 @@ index c314a79f1..d84469154 100644
  
  type SavedBinary struct {
 diff --git a/adapter/router.go b/adapter/router.go
-index be6267419..0852ba35c 100644
+index ae9c1dc42..c4287532c 100644
 --- a/adapter/router.go
 +++ b/adapter/router.go
-@@ -105,6 +105,23 @@ func JudgeFlow(router Router, inbound string, inboundType string, network uint8,
+@@ -101,6 +101,23 @@ func JudgeFlow(router Router, metadata InboundContext, network uint8, source net
  	}
  }
  

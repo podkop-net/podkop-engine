@@ -1,7 +1,7 @@
-From ad5e2a284e887259b8a3c6181a34388a234976bd Mon Sep 17 00:00:00 2001
+From cfea5949fd4aeb12f06d31a8dd1822b47ee3afc1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 45/86] transports: the dial and the close of v2ray transports
+Subject: [PATCH 45/93] transports: the dial and the close of v2ray transports
 
 A failed HTTP/2 dial frees the handshake write with its error; QUIC streams and gRPC lite wait for
 data without a buffer; the end of the dial context reaches the upgrade of websocket and httpupgrade;
@@ -583,7 +583,7 @@ index 000000000..0315416bc
 +	}
 +}
 diff --git a/transport/v2raygrpclite/conn.go b/transport/v2raygrpclite/conn.go
-index 38bd6cbd5..1311f1778 100644
+index 06302b31f..17ac247a8 100644
 --- a/transport/v2raygrpclite/conn.go
 +++ b/transport/v2raygrpclite/conn.go
 @@ -11,10 +11,12 @@ import (
@@ -611,7 +611,7 @@ index 38bd6cbd5..1311f1778 100644
  	}
  	close(c.create)
  	c.access.Unlock()
-@@ -114,6 +121,29 @@ func (c *GunConn) read(b []byte) (n int, err error) {
+@@ -112,6 +119,29 @@ func (c *GunConn) read(b []byte) (n int, err error) {
  	return
  }
  

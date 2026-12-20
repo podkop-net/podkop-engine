@@ -1,7 +1,7 @@
-From 2a8717cda2cf156a0b6f3fd69bb20e2cdcdf0ec1 Mon Sep 17 00:00:00 2001
+From 02f6d842147b35ed780ad2c21f33320faa90d949 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 49/86] tlsspoof: the forged ClientHello the way the connection
+Subject: [PATCH 49/93] tlsspoof: the forged ClientHello the way the connection
  goes, REALITY takes it
 
 The forged ClientHello of tls.spoof goes out the way the connection goes and nothing else does;

@@ -1,0 +1,336 @@
+From e76b49da67f98e3493c4521c35bf362bd818a9b9 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sat, 19 Dec 2026 23:54:38 +0300
+Subject: [PATCH 91/93] common/tls: REALITY puts ChaCha20-Poly1305 first on
+ CPUs without AES while the fallback is on
+
+utls.cipher_order auto (the default) put ChaCha20-Poly1305 first only for TLS: a REALITY
+hello kept the AES-GCM-first order of uTLS, because REALITY servers of Xray-core 25.4.30
+and older refuse a connection whose target took ChaCha20-Poly1305. With the fingerprint
+fallback on, the fallback can end with the hello such a server takes, so auto now puts
+ChaCha20-Poly1305 first for REALITY too on a CPU without AES hardware while the fallback
+is on.
+
+The candidates of the fallback for such a hello of the Chrome family are now:
+ 1. the configured fingerprint without its X25519MLKEM768 key share, ChaCha20-Poly1305
+    first (Xray-core v25.5.16 to v26.9.7 take it);
+ 2. the configured fingerprint as it is, ChaCha20-Poly1305 first (since v26.9.8);
+ 3. firefox with the key share (a path whose DPI freezes chrome with the key share);
+ 4. the configured fingerprint without its key share, AES-GCM first: the first candidate
+    of a CPU with AES hardware, which v25.4.30 and older take. With a target that takes
+    X25519MLKEM768 those servers refuse firefox too.
+Before, firefox came second, and a server since v26.9.8 took firefox: with chacha20_first
+and the fallback the connection still went on with AES-GCM.
+
+On an MT7621 (MIPS, no AES instructions) a REALITY download without flow came to
+2.85 MB/s with ChaCha20-Poly1305 against 1.84 MB/s with AES-128-GCM, and the engine spent
+469 s of CPU per GB against 714 (lab T7, 2026-12-19).
+
+Pdk-Feature: utls-cipher-order
+Pdk-Zone: protocols
+Pdk-Layer: 09
+---
+ common/tls/utls_cipher_order.go      | 31 ++++++++++-------
+ common/tls/utls_cipher_order_test.go | 49 ++++++++++++++++-----------
+ common/tls/utls_client.go            |  4 +--
+ common/tls/utls_fallback.go          | 50 ++++++++++++++++++++++++----
+ common/tls/utls_fallback_test.go     | 41 +++++++++++++++++++++++
+ 5 files changed, 135 insertions(+), 40 deletions(-)
+
+diff --git a/common/tls/utls_cipher_order.go b/common/tls/utls_cipher_order.go
+index fc5203229..3ca2a0d76 100644
+--- a/common/tls/utls_cipher_order.go
++++ b/common/tls/utls_cipher_order.go
+@@ -16,8 +16,8 @@ import (
+ // The values of utls.cipher_order: how a fingerprint of the Chrome family orders its
+ // cipher suites.
+ const (
+-	// the empty value too: by the CPU, as the browser; with REALITY the order of uTLS (see
+-	// chachaFirstOf)
++	// the empty value too: by the CPU, as the browser; with REALITY only while the
++	// fingerprint fallback is on (see chachaFirstOf)
+ 	cipherOrderAuto        = "auto"
+ 	cipherOrderAESFirst    = "aes_first"
+ 	cipherOrderChaChaFirst = "chacha20_first"
+@@ -35,19 +35,26 @@ var hasAESGCMHardware = cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE
+ 
+ // chachaFirstOf reads utls.cipher_order: whether a fingerprint of the Chrome family is the
+ // one the browser sends on a CPU without AES hardware, for a TLS connection and for a
+-// REALITY one.
++// REALITY one. fallback: the fingerprint fallback is on (utlsFallbackEnabled).
+ //
+-// By the CPU (auto) it is so for TLS only. With REALITY the cipher is the one the target
+-// site takes of the hello, and the REALITY server has to go on with it: the servers of
+-// Xray-core 25.4.30 and older refuse the connection when the target took
+-// ChaCha20-Poly1305 ("processed invalid connection"; the gate of podkop-engine: chrome and
+-// edge with ChaCha20 first failed against 24.11.21 and 25.4.30 with a target that goes by
+-// the order of the client, and passed against 25.5.16 and later). A hello that fails
+-// against servers that work today is no default; chacha20_first asks for it outright.
+-func chachaFirstOf(order string) (forTLS bool, forReality bool, err error) {
++// By the CPU (auto) it is so for TLS, and for REALITY while the fallback is on. With
++// REALITY the cipher is the one the target site takes of the hello, and the REALITY server
++// has to go on with it: the servers of Xray-core 25.4.30 and older refuse the connection
++// when the target took ChaCha20-Poly1305 ("processed invalid connection"; the gate of
++// podkop-engine: chrome and edge with ChaCha20 first failed against 24.11.21 and 25.4.30
++// with a target that goes by the order of the client, and passed against 25.5.16 and
++// later). The fallback ends with the hello such a server takes, the configured fingerprint
++// without its key share and AES-GCM first (newUTLSFallback); without the fallback a refused
++// hello stays refused, and a hello that fails against servers that work today is no
++// default. chacha20_first asks for it outright.
++//
++// What it gives: on an MT7621 (MIPS, no AES instructions) a REALITY download without flow
++// came to 2.85 MB/s with ChaCha20-Poly1305 against 1.84 with AES-128-GCM, and the engine
++// spent 469 s of CPU per GB against 714 (T7, 2026-12-19; XHTTP: 2.73 against 1.88 MB/s).
++func chachaFirstOf(order string, fallback bool) (forTLS bool, forReality bool, err error) {
+ 	switch order {
+ 	case "", cipherOrderAuto:
+-		return !hasAESGCMHardware, false, nil
++		return !hasAESGCMHardware, !hasAESGCMHardware && fallback, nil
+ 	case cipherOrderAESFirst:
+ 		return false, false, nil
+ 	case cipherOrderChaChaFirst:
+diff --git a/common/tls/utls_cipher_order_test.go b/common/tls/utls_cipher_order_test.go
+index 3b9148f15..35acd2a28 100644
+--- a/common/tls/utls_cipher_order_test.go
++++ b/common/tls/utls_cipher_order_test.go
+@@ -160,30 +160,41 @@ func TestCipherOrderOption(t *testing.T) {
+ 	t.Cleanup(func() { hasAESGCMHardware = hardware })
+ 	for _, withHardware := range []bool{true, false} {
+ 		hasAESGCMHardware = withHardware
+-		for order, expected := range map[string][2]bool{
+-			// for TLS by the CPU; for REALITY the order of uTLS unless it is asked for
+-			"": {!withHardware, false}, "auto": {!withHardware, false}, "aes_first": {false, false}, "chacha20_first": {true, true},
+-		} {
+-			forTLS, forReality, err := chachaFirstOf(order)
+-			require.NoError(t, err, order)
+-			require.Equal(t, expected, [2]bool{forTLS, forReality}, "%q with AES hardware %v", order, withHardware)
++		for _, fallback := range []bool{false, true} {
++			for order, expected := range map[string][2]bool{
++				// for TLS by the CPU; for REALITY by the CPU while the fallback is on (it goes on to
++				// firefox when an old server refuses ChaCha20-Poly1305), else the order of uTLS
++				"": {!withHardware, !withHardware && fallback}, "auto": {!withHardware, !withHardware && fallback},
++				"aes_first": {false, false}, "chacha20_first": {true, true},
++			} {
++				forTLS, forReality, err := chachaFirstOf(order, fallback)
++				require.NoError(t, err, order)
++				require.Equal(t, expected, [2]bool{forTLS, forReality}, "%q with AES hardware %v, fallback %v", order, withHardware, fallback)
++			}
+ 		}
+ 	}
+-	_, _, err := chachaFirstOf("fastest")
++	_, _, err := chachaFirstOf("fastest", true)
+ 	require.ErrorContains(t, err, "unknown uTLS cipher order: fastest")
+-	// what the client of a configuration is made with
++	// what the client of a configuration is made with: without the fallback, then with it
+ 	hasAESGCMHardware = false
+-	for order, expected := range map[string][2]bool{"": {true, false}, "aes_first": {false, false}, "chacha20_first": {true, true}} {
+-		config, err := NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "example.org", option.OutboundTLSOptions{
+-			Enabled: true,
+-			UTLS:    &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome", CipherOrder: order},
+-		})
+-		require.NoError(t, err, order)
+-		client := config.(*UTLSClientConfig)
+-		require.Equal(t, expected, [2]bool{client.chachaFirst, client.chachaFirstReality}, order)
+-		clone := client.Clone().(*UTLSClientConfig)
+-		require.Equal(t, expected, [2]bool{clone.chachaFirst, clone.chachaFirstReality}, "the clone, %q", order)
++	setFallback(t, false)
++	clients := func(expectations map[string][2]bool) {
++		t.Helper()
++		for order, expected := range expectations {
++			config, err := NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "example.org", option.OutboundTLSOptions{
++				Enabled: true,
++				UTLS:    &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome", CipherOrder: order},
++			})
++			require.NoError(t, err, order)
++			client := config.(*UTLSClientConfig)
++			require.Equal(t, expected, [2]bool{client.chachaFirst, client.chachaFirstReality}, order)
++			clone := client.Clone().(*UTLSClientConfig)
++			require.Equal(t, expected, [2]bool{clone.chachaFirst, clone.chachaFirstReality}, "the clone, %q", order)
++		}
+ 	}
++	clients(map[string][2]bool{"": {true, false}, "auto": {true, false}, "aes_first": {false, false}, "chacha20_first": {true, true}})
++	setFallback(t, true)
++	clients(map[string][2]bool{"": {true, true}, "auto": {true, true}, "aes_first": {false, false}, "chacha20_first": {true, true}})
+ 	_, err = NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "example.org", option.OutboundTLSOptions{
+ 		Enabled: true,
+ 		UTLS:    &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome", CipherOrder: "fastest"},
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index 3f08bf6d7..317170543 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -395,7 +395,7 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	chachaFirst, chachaFirstReality, err := chachaFirstOf(options.UTLS.CipherOrder)
++	chachaFirst, chachaFirstReality, err := chachaFirstOf(options.UTLS.CipherOrder, utlsFallbackEnabled(ctx))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -415,7 +415,7 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
+ 		recordFragment:        options.RecordFragment,
+ 		spoof:                 spoof,
+ 		spoofMethod:           spoofMethod,
+-		fallback:              newUTLSFallback(ctx, logger, options.UTLS.Fingerprint, id, options.Reality != nil && options.Reality.Enabled, spoof != ""),
++		fallback:              newUTLSFallback(ctx, logger, options.UTLS.Fingerprint, id, options.Reality != nil && options.Reality.Enabled, spoof != "", chachaFirstReality),
+ 	}
+ 	config.SetServerName(serverName)
+ 	if options.ECH != nil && options.ECH.Enabled {
+diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
+index a222e00e9..f7ae9b736 100644
+--- a/common/tls/utls_fallback.go
++++ b/common/tls/utls_fallback.go
+@@ -74,18 +74,24 @@ var (
+ )
+ 
+ // utlsFallbackCandidate is a ClientHello the fallback may send: a fingerprint, with or
+-// without its X25519MLKEM768 key share.
++// without its X25519MLKEM768 key share. aesFirst: a fingerprint of the Chrome family keeps
++// the order of uTLS (AES-GCM first) where the client puts ChaCha20-Poly1305 first.
+ type utlsFallbackCandidate struct {
+-	name    string
+-	id      utls.ClientHelloID
+-	noMLKEM bool
++	name     string
++	id       utls.ClientHelloID
++	noMLKEM  bool
++	aesFirst bool
+ }
+ 
+ func (c utlsFallbackCandidate) String() string {
++	name := c.name
+ 	if c.noMLKEM {
+-		return c.name + " without X25519MLKEM768"
++		name += " without X25519MLKEM768"
+ 	}
+-	return c.name
++	if c.aesFirst {
++		name += " (AES-GCM first)"
++	}
++	return name
+ }
+ 
+ // utlsClassicFingerprint tells a fingerprint whose ClientHello carries no X25519MLKEM768
+@@ -224,7 +230,23 @@ func utlsFallbackEnabled(ctx context.Context) bool {
+ //     server takes but a REALITY server since Xray-core v26.9.8;
+ //  2. firefox with the key share, which such a server takes and that DPI lets through;
+ //  3. the configured fingerprint as it is.
+-func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configured string, configuredID utls.ClientHelloID, reality bool, spoof bool) *utlsFallback {
++//
++// chachaFirstReality: a REALITY hello of the Chrome family puts ChaCha20-Poly1305 first (a CPU
++// without AES hardware, chachaFirstOf). Firefox puts AES-GCM first on every CPU, so a REALITY
++// server since Xray-core v26.9.8 would take firefox and the connection would go on with
++// AES-GCM in software. The candidates are then:
++//
++//  1. the configured fingerprint without its key share, ChaCha20-Poly1305 first: what a server
++//     of Xray-core v25.5.16 to v26.9.7 takes;
++//  2. the configured fingerprint as it is, ChaCha20-Poly1305 first: the hello the browser sends
++//     on such a CPU, which a server since v26.9.8 takes;
++//  3. firefox with the key share, for a path where the DPI freezes chrome with the key share
++//     under bursts of connections;
++//  4. the configured fingerprint without its key share, AES-GCM first (the first candidate on
++//     a CPU with AES hardware): a server of Xray-core v25.4.30 or older refuses a connection
++//     whose target took ChaCha20-Poly1305, and with a target that takes X25519MLKEM768 it
++//     refuses firefox too (the REALITY stand of the engine, lab/rperf/cc, 2026-12-20).
++func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configured string, configuredID utls.ClientHelloID, reality bool, spoof bool, chachaFirstReality bool) *utlsFallback {
+ 	if !utlsFallbackEnabled(ctx) {
+ 		return nil
+ 	}
+@@ -236,14 +258,22 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
+ 	}
+ 	asConfigured := utlsFallbackCandidate{name: configured, id: configuredID}
+ 	candidates := []utlsFallbackCandidate{asConfigured}
++	chachaFirst := false
+ 	if !utlsClassicFingerprint(configured) {
+ 		candidates[0].noMLKEM = true
++		if reality && chachaFirstReality && ofChromeFamily(configuredID) {
++			chachaFirst = true
++			candidates = append(candidates, asConfigured)
++		}
+ 	}
+ 	// the same ClientHello is not tried twice: random may have taken firefox
+ 	id, err := uTLSClientHelloID(utlsFallbackWithKeyShare)
+ 	if err == nil && id != configuredID {
+ 		candidates = append(candidates, utlsFallbackCandidate{name: utlsFallbackWithKeyShare, id: id})
+ 	}
++	if chachaFirst {
++		candidates = append(candidates, utlsFallbackCandidate{name: configured, id: configuredID, noMLKEM: true, aesFirst: true})
++	}
+ 	configuredIndex := -1
+ 	for index, candidate := range candidates {
+ 		if candidate == asConfigured {
+@@ -773,6 +803,9 @@ func (c *UTLSClientConfig) fingerprintDial() fingerprintDial {
+ 			attempt := *c
+ 			attempt.id = candidate.id
+ 			attempt.noMLKEM = candidate.noMLKEM
++			if candidate.aesFirst {
++				attempt.chachaFirst = false
++			}
+ 			return &attempt
+ 		},
+ 	}
+@@ -790,6 +823,9 @@ func (e *RealityClientConfig) fingerprintDial() fingerprintDial {
+ 			uClient := *e.uClient
+ 			uClient.id = candidate.id
+ 			uClient.noMLKEM = candidate.noMLKEM
++			if candidate.aesFirst {
++				uClient.chachaFirstReality = false
++			}
+ 			attempt := *e
+ 			attempt.uClient = &uClient
+ 			// A ClientHello without the key share REALITY servers ask for since Xray-core
+diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
+index 6decc8923..c9ad3bb1c 100644
+--- a/common/tls/utls_fallback_test.go
++++ b/common/tls/utls_fallback_test.go
+@@ -148,6 +148,47 @@ func TestUTLSFallbackCandidates(t *testing.T) {
+ 	require.Empty(t, namesOf(t, config))
+ }
+ 
++// On a CPU without AES hardware a REALITY hello of the Chrome family puts ChaCha20-Poly1305
++// first (auto while the fallback is on), and the configured fingerprint with its key share
++// comes before firefox, whose AES-GCM-first hello a REALITY server since Xray-core v26.9.8
++// would take: the hello the browser sends on such a CPU. Last comes the first candidate of a
++// CPU with AES hardware, which the servers that refuse ChaCha20-Poly1305 take. TLS keeps
++// firefox second.
++func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
++	hardware := hasAESGCMHardware
++	t.Cleanup(func() { hasAESGCMHardware = hardware })
++	hasAESGCMHardware = false
++	setFallback(t, true)
++	const withoutAES = chromeWithout + ", chrome, firefox, " + chromeWithout + " (AES-GCM first)"
++	config, _ := fallbackClient(t, "chrome", true)
++	require.Equal(t, withoutAES, namesOf(t, config))
++	require.Equal(t, namesOf(t, config), namesOf(t, config.Clone()))
++	// what each candidate dials with: ChaCha20-Poly1305 first but in the last one
++	dial := config.(fingerprintFallbackConfig).fingerprintDial().(*utlsFallbackDial)
++	var orders []bool
++	for _, candidate := range dial.fallback.candidates {
++		attempt := dial.configuration(candidate).(*RealityClientConfig)
++		orders = append(orders, attempt.uClient.chachaFirstReality)
++		require.Equal(t, candidate.noMLKEM, attempt.uClient.noMLKEM, candidate.String())
++	}
++	require.Equal(t, []bool{true, true, true, false}, orders, "firefox has one order on every CPU")
++	config, _ = fallbackClient(t, "", true)
++	require.Equal(t, withoutAES, namesOf(t, config))
++	config, _ = fallbackClient(t, "chrome", false)
++	require.Equal(t, chromeWithout+", firefox, chrome", namesOf(t, config), "TLS: firefox second as before")
++	// fingerprints of one order on every CPU, and edge without a key share, as before
++	config, _ = fallbackClient(t, "firefox", true)
++	require.Equal(t, "firefox without X25519MLKEM768, firefox", namesOf(t, config))
++	config, _ = fallbackClient(t, "safari", true)
++	require.Equal(t, "safari without X25519MLKEM768, firefox, safari", namesOf(t, config))
++	config, _ = fallbackClient(t, "edge", true)
++	require.Equal(t, "edge, firefox", namesOf(t, config))
++	// with AES hardware the REALITY list is the one before
++	hasAESGCMHardware = true
++	config, _ = fallbackClient(t, "chrome", true)
++	require.Equal(t, chromeWithout+", firefox, chrome", namesOf(t, config))
++}
++
+ // The configuration turns the fallback off or on whatever the environment says; the list
+ // of fingerprints it may carry is read and not used. The environment is read only for a
+ // configuration without the option.
+-- 
+2.53.0
+

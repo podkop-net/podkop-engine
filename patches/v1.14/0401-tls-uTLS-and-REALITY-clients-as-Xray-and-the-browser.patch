@@ -1,7 +1,7 @@
-From 72350c4348277b81c81bc7a051fd00228e130911 Mon Sep 17 00:00:00 2001
+From c97fe7869f98aabe5b6b4c33f2b2d01127c8501f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 37/86] tls: uTLS and REALITY clients as Xray and the browsers
+Subject: [PATCH 37/93] tls: uTLS and REALITY clients as Xray and the browsers
  do
 
 REALITY keeps the X25519MLKEM768 key share and announces Xray's client version; the uTLS hellos of
@@ -753,7 +753,7 @@ index d9db122c6..5f4f0ccef 100644
  			if err != nil {
  				return nil, E.Cause(err, "decode short_id[", i, "]: ", shortIDString)
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 53fed5956..0d69cc663 100644
+index f2f7011c5..7ac276e0f 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
 @@ -92,7 +92,11 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
@@ -769,7 +769,7 @@ index 53fed5956..0d69cc663 100644
  }
  
  func (c *UTLSClientConfig) SetSessionIDGenerator(generator func(clientHello []byte, sessionID []byte) error) {
-@@ -176,6 +180,11 @@ type utlsALPNWrapper struct {
+@@ -175,6 +179,11 @@ type utlsALPNWrapper struct {
  }
  
  func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
@@ -781,7 +781,7 @@ index 53fed5956..0d69cc663 100644
  	if len(c.nextProtocols) > 0 {
  		err := c.BuildHandshakeState()
  		if err != nil {
-@@ -203,7 +212,34 @@ func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
+@@ -202,7 +211,34 @@ func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
  			return err
  		}
  	}
@@ -817,7 +817,7 @@ index 53fed5956..0d69cc663 100644
  }
  
  func NewUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions) (Config, error) {
-@@ -375,17 +411,20 @@ var (
+@@ -374,17 +410,20 @@ var (
  func init() {
  	modernFingerprints := []utls.ClientHelloID{
  		utls.HelloChrome_Auto,
@@ -842,7 +842,7 @@ index 53fed5956..0d69cc663 100644
  	randomizedFingerprint.Seed, _ = utls.NewPRNGSeed()
  	randomizedFingerprint.Weights = &weights
  }
-@@ -397,11 +436,11 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
+@@ -396,11 +435,11 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
  	case "chrome", "":
  		return utls.HelloChrome_Auto, nil
  	case "firefox":

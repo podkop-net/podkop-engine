@@ -1,7 +1,7 @@
-From b206a81d27c10f77b1d6fce3f7d57be506a75211 Mon Sep 17 00:00:00 2001
+From 1dd95436aeccff09c38881b1cd96cadf851c78b8 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 08/86] dns, hooks in upstream files: a failed exchange logged
+Subject: [PATCH 08/93] dns, hooks in upstream files: a failed exchange logged
  once per server, with a count
 
 The lines of upstream files that "dns: a failed exchange logged once per server, with a count"
@@ -16,7 +16,7 @@ Pdk-Layer: 02
  2 files changed, 10 insertions(+), 6 deletions(-)
 
 diff --git a/dns/client.go b/dns/client.go
-index c6930ac14..f51e989ba 100644
+index 9883918f8..c35070deb 100644
 --- a/dns/client.go
 +++ b/dns/client.go
 @@ -51,6 +51,8 @@ type Client struct {

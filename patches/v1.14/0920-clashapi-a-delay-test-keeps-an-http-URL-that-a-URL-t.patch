@@ -1,0 +1,210 @@
+From 620def1068b8d5eca29982d367fea08342d61bb7 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Sun, 20 Dec 2026 17:21:06 +0300
+Subject: [PATCH 93/93] clashapi: a delay test keeps an http:// URL that a URL
+ test group of the outbound tests with
+
+The Clash API tests a delay with the default URL of the engine in place of any http:// URL
+(upstream 9d32fc9bd): a dashboard asks with a plain-HTTP default of its own. A URL that the
+configuration gives a URL test group is no such default. A test of one of its members with
+another URL measures what the group never asks for: a member that reaches the group's sites and
+not the default one is told down, and the group, which takes the result of a test by hand, leaves
+it until its next round.
+
+Now the delay test of an outbound keeps an http:// URL when a URL test group that holds the
+outbound, itself or through a group in it, tests with that URL (TestLinks of the group). A
+plain-HTTP URL that no such group names is replaced as before.
+
+Pdk-Feature: clashapi-delay-link
+Pdk-Zone: groups
+Pdk-Layer: 09
+---
+ experimental/clashapi/proxies.go            | 32 +++++++-
+ experimental/clashapi/proxies_delay_test.go | 81 +++++++++++++++++++++
+ protocol/group/urltestgroup/urltest.go      |  6 ++
+ 3 files changed, 117 insertions(+), 2 deletions(-)
+
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index 9c664ea9b..2354341a1 100644
+--- a/experimental/clashapi/proxies.go
++++ b/experimental/clashapi/proxies.go
+@@ -3,6 +3,7 @@ package clashapi
+ import (
+ 	"context"
+ 	"net/http"
++	"slices"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+@@ -234,6 +235,33 @@ func updateProxy(w http.ResponseWriter, r *http.Request) {
+ 	render.NoContent(w, r)
+ }
+ 
++// urlTestLinks is a URL test group that tells the URLs of its tests (podkop-engine: the group of
++// protocol/group/urltestgroup).
++type urlTestLinks interface {
++	adapter.URLTestGroup
++	TestLinks() []string
++}
++
++// testedWith is whether a URL test group that holds the outbound tag, itself or through a group
++// in it, tests with link (podkop-engine). A delay test with an http:// URL is tested with the
++// default URL of the engine instead (upstream 9d32fc9bd): a dashboard asks with a plain-HTTP
++// default of its own. A URL the configuration gives a group is no such default, and a test of
++// one of its members with another URL measures what the group never asks for: a server that
++// reaches the group's site and not the default one was told down, and the group, which takes
++// the result of a test by hand, left it.
++func testedWith(outboundManager adapter.OutboundManager, tag string, link string) bool {
++	for _, detour := range outboundManager.Outbounds() {
++		urlTestGroup, isURLTestGroup := detour.(urlTestLinks)
++		if !isURLTestGroup || !slices.Contains(urlTestGroup.TestLinks(), link) {
++			continue
++		}
++		if groupContains(outboundManager, urlTestGroup, tag, map[string]bool{detour.Tag(): true}) {
++			return true
++		}
++	}
++	return false
++}
++
+ func groupContains(outboundManager adapter.OutboundManager, outboundGroup adapter.OutboundGroup, tag string, visited map[string]bool) bool {
+ 	for _, memberTag := range outboundGroup.All() {
+ 		if memberTag == tag {
+@@ -261,8 +289,9 @@ func groupContains(outboundManager adapter.OutboundManager, outboundGroup adapte
+ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request) {
+ 	return func(w http.ResponseWriter, r *http.Request) {
+ 		query := r.URL.Query()
++		proxy := r.Context().Value(CtxKeyProxy).(adapter.Outbound)
+ 		url := query.Get("url")
+-		if strings.HasPrefix(url, "http://") {
++		if strings.HasPrefix(url, "http://") && !testedWith(server.outbound, proxy.Tag(), url) {
+ 			url = ""
+ 		}
+ 		timeout, err := strconv.ParseInt(query.Get("timeout"), 10, 16)
+@@ -272,7 +301,6 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 			return
+ 		}
+ 
+-		proxy := r.Context().Value(CtxKeyProxy).(adapter.Outbound)
+ 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(timeout))
+ 		defer cancel()
+ 
+diff --git a/experimental/clashapi/proxies_delay_test.go b/experimental/clashapi/proxies_delay_test.go
+index a7d12517a..6938f0ff1 100644
+--- a/experimental/clashapi/proxies_delay_test.go
++++ b/experimental/clashapi/proxies_delay_test.go
+@@ -2,9 +2,11 @@ package clashapi
+ 
+ import (
+ 	"context"
++	"io"
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
++	"net/url"
+ 	"syscall"
+ 	"testing"
+ 	"time"
+@@ -56,3 +58,82 @@ func TestProxyDelayFailureIsKept(t *testing.T) {
+ 	require.True(t, loaded)
+ 	require.True(t, download.Stopped)
+ }
++
++// delayDialOutbound tells where a delay test through it went, and refuses the connection.
++type delayDialOutbound struct {
++	adapter.Outbound
++	tag   string
++	dials chan string
++}
++
++func (o *delayDialOutbound) Tag() string { return o.tag }
++
++func (o *delayDialOutbound) DialContext(_ context.Context, _ string, destination M.Socksaddr) (net.Conn, error) {
++	o.dials <- destination.String()
++	return nil, syscall.ECONNREFUSED
++}
++
++// delayLinkGroup is a URL test group with the URLs of its tests.
++type delayLinkGroup struct {
++	adapter.Outbound
++	tag     string
++	members []string
++	links   []string
++}
++
++func (g *delayLinkGroup) Tag() string                                        { return g.tag }
++func (g *delayLinkGroup) All() []string                                      { return g.members }
++func (g *delayLinkGroup) Selected(string) adapter.Outbound                   { return nil }
++func (g *delayLinkGroup) AttachConnection(io.Closer) func()                  { return func() {} }
++func (g *delayLinkGroup) TestLinks() []string                                { return g.links }
++func (g *delayLinkGroup) PerformUpdateCheck()                                {}
++func (g *delayLinkGroup) URLTest(context.Context) (map[string]uint16, error) { return nil, nil }
++
++type delayLinkManager struct {
++	adapter.OutboundManager
++	outbounds []adapter.Outbound
++}
++
++func (m *delayLinkManager) Outbounds() []adapter.Outbound { return m.outbounds }
++
++func (m *delayLinkManager) Outbound(tag string) (adapter.Outbound, bool) {
++	for _, outbound := range m.outbounds {
++		if outbound.Tag() == tag {
++			return outbound, true
++		}
++	}
++	return nil, false
++}
++
++// A delay test with an http:// URL goes to that URL when a URL test group that holds the outbound,
++// itself or through a group in it, tests with it; a plain-HTTP URL no group of the outbound names,
++// a dashboard's default, is replaced by the default URL of the engine, as upstream does.
++func TestProxyDelayKeepsTheURLOfItsGroup(t *testing.T) {
++	server := &delayDialOutbound{tag: "s", dials: make(chan string, 4)}
++	rule := &delayLinkGroup{tag: "rule", members: []string{"s"}, links: []string{"http://check.test/x", "https://site.test/"}}
++	outer := &delayLinkGroup{tag: "outer", members: []string{"inner"}, links: []string{"http://outer.test/"}}
++	inner := &delayLinkGroup{tag: "inner", members: []string{"s"}, links: []string{"https://inner.test/"}}
++	other := &delayLinkGroup{tag: "other", members: []string{"t"}, links: []string{"http://other.test/"}}
++	manager := &delayLinkManager{outbounds: []adapter.Outbound{server, rule, outer, inner, other}}
++	apiServer := &Server{urlTestHistory: urltest.NewHistoryStorage(), outbound: manager}
++	for _, testCase := range []struct {
++		link string
++		went string
++	}{
++		{"http://check.test/x", "check.test:80"},
++		{"http://outer.test/", "outer.test:80"},
++		{"http://other.test/", "www.gstatic.com:443"},
++		{"http://www.gstatic.com/generate_204", "www.gstatic.com:443"},
++		{"https://elsewhere.test/", "elsewhere.test:443"},
++	} {
++		request := httptest.NewRequest(http.MethodGet, "/delay?url="+url.QueryEscape(testCase.link)+"&timeout=1000", nil)
++		request = request.WithContext(context.WithValue(request.Context(), CtxKeyProxy, server))
++		getProxyDelay(apiServer)(httptest.NewRecorder(), request)
++		select {
++		case went := <-server.dials:
++			require.Equal(t, testCase.went, went, testCase.link)
++		default:
++			t.Fatalf("%s: no dial", testCase.link)
++		}
++	}
++}
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index 05d81ef9d..a44c8049a 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -181,6 +181,12 @@ func (s *URLTest) Now() string {
+ }
+ 
+ // All lists the outbounds, then the fallbacks.
++// TestLinks are the URLs the tests of the group take (podkop-engine): the Clash API keeps one of
++// them that a delay test of a member names, an http:// one too.
++func (s *URLTest) TestLinks() []string {
++	return slices.Clone(s.links)
++}
++
+ func (s *URLTest) All() []string {
+ 	return s.all
+ }
+-- 
+2.53.0
+

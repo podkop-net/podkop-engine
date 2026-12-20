@@ -1,7 +1,7 @@
-From 786993a787298d9f4bc570dc151e44e12224b47f Mon Sep 17 00:00:00 2001
+From acc6ef3bb170ec0c57d64e71158284c35cc0783f Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 28 Nov 2026 17:26:05 +0300
-Subject: [PATCH 65/86] go.mod: quic-go of the podkop-engine fork, Chrome's
+Subject: [PATCH 65/93] go.mod: quic-go of the podkop-engine fork, Chrome's
  QUIC suites in the order of the CPU
 
 The ClientHello of the Chrome QUIC parrot (hysteria2, xhttp over HTTP/3) offered AES-GCM first on
@@ -19,10 +19,10 @@ Pdk-Layer: 05
  2 files changed, 6 insertions(+)
 
 diff --git a/go.mod b/go.mod
-index a65a6a1ed..cfb3fe6ba 100644
+index 370dde9b4..e064913a1 100644
 --- a/go.mod
 +++ b/go.mod
-@@ -200,3 +200,7 @@ require (
+@@ -193,3 +193,7 @@ require (
  )
  
  replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4
@@ -31,10 +31,10 @@ index a65a6a1ed..cfb3fe6ba 100644
 +// does
 +replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
 diff --git a/go.sum b/go.sum
-index 4504a39dc..3244420a2 100644
+index 19d504d99..97dcb6d3a 100644
 --- a/go.sum
 +++ b/go.sum
-@@ -232,6 +232,8 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
+@@ -224,6 +224,8 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
  github.com/pkg/sftp v1.13.10 h1:+5FbKNTe5Z9aspU88DPIKJ9z2KZoaGCu6Sr6kKR/5mU=
  github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1HbeGA=
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=

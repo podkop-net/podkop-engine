@@ -1,7 +1,7 @@
-From e632ec931c415f3a9b23178169326ddc440b5fae Mon Sep 17 00:00:00 2001
+From dee88e1b5f9818183b19c161c4ef775868553de8 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 54/86] domainset: the names of rule-sets in a compact trie
+Subject: [PATCH 54/93] domainset: the names of rule-sets in a compact trie
 
 The domain matcher of rule-sets built with a fraction of the memory of sing's: a trie whose levels
 are keys one after another and a bit a node, read from the source format in one pass, on 32-bit
@@ -2560,7 +2560,7 @@ index 000000000..370caeb03
 +	return head, t.labels
 +}
 diff --git a/common/srs/binary.go b/common/srs/binary.go
-index 46259b854..d646e4ba0 100644
+index 5bd02b2ea..0f6a67f74 100644
 --- a/common/srs/binary.go
 +++ b/common/srs/binary.go
 @@ -8,6 +8,7 @@ import (

@@ -1,7 +1,7 @@
-From 352a6926a5136d8af58dca45b69d73993fbc65b1 Mon Sep 17 00:00:00 2001
+From 672543f82e2d3dce6349fb6df4028438778227e1 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 46/86] urltest: the group of this fork, in a package of its
+Subject: [PATCH 46/93] urltest: the group of this fork, in a package of its
  own
 
 The urltest group of podkop-engine in protocol/group/urltestgroup, registered for the type urltest
@@ -1599,7 +1599,7 @@ index 73cf13c5b..780a3f986 100644
 -	return
  }
 diff --git a/daemon/started_service.go b/daemon/started_service.go
-index f772a54be..13ed81a48 100644
+index ca091ffe1..0c73f5daf 100644
 --- a/daemon/started_service.go
 +++ b/daemon/started_service.go
 @@ -20,6 +20,7 @@ import (
@@ -1787,7 +1787,7 @@ index fd8a6e23d..9c664ea9b 100644
  					Time:  time.Now(),
  					Delay: delay,
 diff --git a/include/registry.go b/include/registry.go
-index 6ecebcea1..f33affb97 100644
+index 9be04703c..10212628d 100644
 --- a/include/registry.go
 +++ b/include/registry.go
 @@ -21,6 +21,7 @@ import (
