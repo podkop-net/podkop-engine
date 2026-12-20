@@ -1,7 +1,7 @@
 From 29da575c880c274a9ffc5f662c5e317dad2587b7 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 00:13:23 +0300
-Subject: [PATCH 77/93] tls: the fingerprints chrome and edge order their
+Subject: [PATCH 77/94] tls: the fingerprints chrome and edge order their
  ciphers as the browser does on this CPU
 
 A CPU without the AES instructions (MT7621 and other MIPS, 32-bit ARM, arm64

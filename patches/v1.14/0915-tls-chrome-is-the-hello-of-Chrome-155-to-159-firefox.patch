@@ -1,7 +1,7 @@
 From 7fe61e9509303a9e80d6e8f91ced28588bd57bbf Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 17 Dec 2026 22:12:55 +0300
-Subject: [PATCH 88/93] tls: chrome is the hello of Chrome 155 to 159, firefox
+Subject: [PATCH 88/94] tls: chrome is the hello of Chrome 155 to 159, firefox
  the one of Firefox 162, edge159 the one of Edge 159
 
 The fingerprints sent the hellos of uTLS: chrome Chrome 133, firefox the Firefox 148 of uTLS.

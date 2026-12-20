@@ -1,7 +1,7 @@
 From 66008f68f0127b7242a19dffed11ce0237ffc541 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 05/93] dns/udp, hooks in upstream files: a socket per query, a
+Subject: [PATCH 05/94] dns/udp, hooks in upstream files: a socket per query, a
  query sent again while no answer came
 
 The lines of upstream files that "dns/udp: a socket per query, a query sent again while no answer

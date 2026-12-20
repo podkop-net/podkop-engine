@@ -1,7 +1,7 @@
 From a83e235f3cc3502a64db63ee5b8ab3abd7508d46 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 14:38:32 +0300
-Subject: [PATCH 59/93] http client: outbounds, the ways a downloader takes in
+Subject: [PATCH 59/94] http client: outbounds, the ways a downloader takes in
  the order of what it knows of them
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

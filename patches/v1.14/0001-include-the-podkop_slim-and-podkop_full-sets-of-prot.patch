@@ -1,7 +1,7 @@
 From b116657c251b1739af1a416dc0578833e63ea69a Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 01/93] include: the podkop_slim and podkop_full sets of
+Subject: [PATCH 01/94] include: the podkop_slim and podkop_full sets of
  protocols and services
 
 What a podkop-engine build registers: podkop_slim keeps the protocols podkop writes and drops the

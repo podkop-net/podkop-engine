@@ -1,7 +1,7 @@
 From ee9fb5d330d2c531b2ea04d1d8d7e459c7606f57 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 42/93] route: a FakeIP address without a record goes by the
+Subject: [PATCH 42/94] route: a FakeIP address without a record goes by the
  sniffed domain
 
 A connection to a FakeIP address whose record is gone is routed by the domain sniffed from it, with
