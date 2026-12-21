@@ -8,7 +8,7 @@ previous release and what it means for a user; a line is named only where a chan
 line. What each patch does: [docs/PATCHES.md](docs/PATCHES.md); the options: [docs/FEATURES.md](docs/FEATURES.md);
 full notes and packages: [GitHub releases](https://github.com/podkop-net/podkop-engine/releases).
 
-## r34 — 2026-12-XX
+## r34 — 2026-12-21
 
 sing-box 1.14.10
 
