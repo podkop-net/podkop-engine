@@ -8,6 +8,13 @@ previous release and what it means for a user; a line is named only where a chan
 line. What each patch does: [docs/PATCHES.md](docs/PATCHES.md); the options: [docs/FEATURES.md](docs/FEATURES.md);
 full notes and packages: [GitHub releases](https://github.com/podkop-net/podkop-engine/releases).
 
+## r35 — not released
+
+sing-box 1.14.10
+
+- **http client:** the option `fallback` of a client in `http_clients` is deprecated: `outbounds` (since r26) does the same with one client and remembers which way brought the last file. It works as before; each client that still has it is named in a warning at the start, and a later release removes it. podkop does not write it.
+- **patches:** the 1.14 series is cut again, 75 patches instead of 94: 18 went into the patch of their feature, one is gone (0101, a test of an upstream fix). A number is now the name of a patch and is not used again; [docs/PATCHES.md](docs/PATCHES.md) lists the retired numbers and where their code is. The regrouping changes no byte of the source.
+
 ## r34 — 2026-12-21
 
 sing-box 1.14.10

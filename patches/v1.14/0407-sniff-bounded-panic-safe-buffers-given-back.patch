@@ -25,6 +25,19 @@ of 65535 bytes on the reassembled data.
 
 Since r35 without the files of the BitTorrent sniffers: they are in 0601.
 
+Since r35, sniff: drop two checks of a QUIC CRYPTO frame that upstream made unnecessary
+
+A frame that names more bytes than the packet holds is refused by upstream's own check two lines
+above (length > decryptedReader.Len(), 52f9bad03, sing-box 1.14.3), and the check here compared
+the same two numbers once more. A frame of length zero spun the reassembly loop of older
+versions; the loop of sing-box 1.14.9 (08d57c150) sorts the fragments by their offset and takes
+only what reaches past what it has, so an empty frame adds nothing and moves nothing. The bound
+of 65535 bytes on the reassembled data stays: upstream has none.
+
+Checked: the tests of crafted Initials (TestSniffQUICCryptoLengthOutOfRange,
+TestSniffQUICCryptoZeroLengthFrame, TestSniffQUICCryptoAccumulationCapped) stay and pass without
+the two checks; the first panics with upstream's check taken out as well.
+
 Pdk-Feature: sniff
 Pdk-Zone: core
 Pdk-Layer: 04
@@ -32,7 +45,7 @@ Pdk-Patch: 0407
 ---
  common/sniff/dns.go               |   8 +-
  common/sniff/dns_test.go          |  53 ++++++++++
- common/sniff/quic.go              |  19 ++++
+ common/sniff/quic.go              |   8 ++
  common/sniff/quic_crafted_test.go | 170 ++++++++++++++++++++++++++++++
  common/sniff/recover_test.go      |  78 ++++++++++++++
  common/sniff/sniff.go             |  41 ++++++-
@@ -41,7 +54,7 @@ Pdk-Patch: 0407
  route/route.go                    |  52 +++++++++
  route/route_sniff_test.go         | 109 +++++++++++++++++++
  route/router.go                   |   1 +
- 11 files changed, 664 insertions(+), 4 deletions(-)
+ 11 files changed, 653 insertions(+), 4 deletions(-)
  create mode 100644 common/sniff/quic_crafted_test.go
  create mode 100644 common/sniff/recover_test.go
  create mode 100644 common/sniff/tls_test.go
@@ -130,28 +143,10 @@ index d78b0bf59..00466bb2c 100644
 +	require.Empty(t, metadata.Protocol)
 +}
 diff --git a/common/sniff/quic.go b/common/sniff/quic.go
-index 819ae49c9..9a3092eec 100644
+index 819ae49c9..890a84bae 100644
 --- a/common/sniff/quic.go
 +++ b/common/sniff/quic.go
-@@ -252,6 +252,17 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
- 				return os.ErrInvalid
- 			}
- 			index := len(decrypted) - decryptedReader.Len()
-+			// length comes from the packet: a crafted CRYPTO frame can name more bytes
-+			// than the decrypted payload holds. Refuse such a packet instead of slicing
-+			// out of range and panicking.
-+			if index < 0 || length > uint64(len(decrypted)-index) {
-+				return os.ErrInvalid
-+			}
-+			// An empty frame carries nothing to reassemble, and the reassembly below
-+			// would match a fragment that does not move the offset again and again.
-+			if length == 0 {
-+				continue
-+			}
- 			fragments = append(fragments, qCryptoFragment{offset, length, decrypted[index : index+int(length)]})
- 			_, err = decryptedReader.Seek(int64(length), io.SeekCurrent)
- 			if err != nil {
-@@ -293,6 +304,14 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
+@@ -293,6 +293,14 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
  		}
  		frameLen = max(frameLen, fragment.offset+fragment.length)
  	}

@@ -1,9 +1,9 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.10` plus the 76 patches of `patches/v1.14`: the branch
-`podkop-engine-1.14` of podkop-net/sing-box at `6b49468b992535d72451f6fc2ac90fc90165c197`
-(`SB_1_14_FORK_COMMIT` in `versions.env`, release r34), the commit podkop-experimental pins in its
+nothing else. The 1.14 line is `v1.14.10` plus the 75 patches of `patches/v1.14`: the commit
+`ad65e3193a4525ab4caa381f5dd99472c1c9508b` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+`versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
@@ -22,12 +22,13 @@ features take the next free number from 1001 on, without a layer of their own fo
 
 The series was cut again after r34: 18 patches went into the patch of their feature, and lines that
 sat in the patch of another feature moved home. That step changed no byte of what the series gives:
-`scripts/check-fork.sh` compared the 76 patches with the fork commit of r34.
+`scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
+patch went, a test of upstream's code alone.
 
 | Layer | Patches | What it holds |
 |---|---|---|
 | 00 | 0001–0002 | build: what a build registers (tags `podkop_slim`, `podkop_full`); 0002: every library taken from a copy of ours, in `go.mod` |
-| 01 | 0101–0102 | upstream changes carried back to the tag (0102: sing-box 1.15's certificate pin, since r28) |
+| 01 | 0102 | upstream changes carried back to the tag: sing-box 1.15's certificate pin (since r28) |
 | 02 | 0201–0215 | hooks: the few lines of upstream files that a module of layer 03 needs, one patch per module; four small features whole (0203, 0207, 0210, 0212) |
 | 03 | 0301–0317 | own modules: new files only; 0306 also has its window by the memory (r31) |
 | 04 | 0401–0424 | behaviour changes in upstream files, with new files beside them |
@@ -60,7 +61,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.10 — 76 patches
+## 1.14.10 — 75 patches
 
 ### Layer 00: build
 
@@ -213,11 +214,6 @@ and is named under **embedding:** in the changelog entry of the release.
 
 ### Layer 01: upstream fixes
 
-#### 0101 ja3: test a list that runs past its extension
-`backport-ja3` · since r10 · [patch](../patches/v1.14/0101-ja3-test-a-list-that-runs-past-its-extension.patch)
-- The test of upstream 07512b109 for `common/ja3`. The fix was a backport from r10; sing-box 1.14.3
-  (r15) has it, and only the test is left.
-
 #### 0102 tls: certificate_sha256, a pin of the whole server certificate
 `backport-certificate-sha256` · since r28 · [patch](../patches/v1.14/0102-tls-certificate_sha256-a-pin-of-the-whole-server-cer.patch)
 - Upstream e7ad8a875 of sing-box 1.15.0-alpha.13, carried back as it is: the outbound TLS option
@@ -275,7 +271,8 @@ small features are whole in this layer and follow the list.
 `route-chain` · since r18 · [patch](../patches/v1.14/0212-route-a-chain-with-a-URL-test-is-dialed-through-the-.patch)
 - sing-box (still 1.14.10) dials the member a group selected, past the group; here a chain is dialed
   through its first URL test group (`dialTarget`, `route/route.go`), which judges the dials of its
-  members itself. Until r34 the two calls of it sat in 0406.
+  members itself. Until r34 the two calls of it sat in 0406; since r35 they have a test of their own
+  (`TestRoutedConnectionDialedThroughTheURLTest`).
 - r31: `route/choice.go`, `resolveConnection`: the chain of a routed connection asks a group that
   chooses the outbound of each connection itself (`adapter.OutboundChooser`, the URL test of 0410)
   for its choice, and the context carries the choice to the dial through the group; the chain is
@@ -572,6 +569,9 @@ small features are whole in this layer and follow the list.
   its own error when the bound is reached (`no sniff result in 16 packets`), which a later sniff
   does not resume from as it does from `ErrNeedMoreData`, and its bound of 65535 bytes on the
   reassembled data.
+- r35: two checks of a CRYPTO frame are gone, its length against the packet (upstream has the same one
+  since 1.14.3) and the empty frame (upstream's reassembly by offsets takes it since 1.14.9). The tests
+  of such crafted packets stay.
 
 #### 0408 route: no direct dial back to the inbound a connection came in on
 `route-loop` · since r8 · [patch](../patches/v1.14/0408-route-no-direct-dial-back-to-the-inbound-a-connectio.patch)
@@ -583,7 +583,8 @@ small features are whole in this layer and follow the list.
 `transport` · since r8 · [patch](../patches/v1.14/0409-transports-the-dial-and-the-close-of-v2ray-transport.patch)
 - A failed HTTP/2 dial (`http`, gRPC lite) frees the write waiting for the handshake, with its
   error; QUIC streams and gRPC lite wait for data without a buffer (`common/readwait`).
-- The end of the dial context ends the upgrade of `ws` and `httpupgrade` (since r21).
+- The end of the dial context ends the upgrade of `ws` and `httpupgrade`: this patch from r21, upstream
+  since 1.14.5; the tests of it, upstream's code alone by then, went with r35.
 - `Close` of a client transport is a reset (stated and tested). Also has the hysteria2 and tuic
   lines of 0210.
 - r32: sing-box 1.14.9 closes the request-body pipe of a failed HTTP/2 or gRPC lite dial itself,
@@ -809,6 +810,9 @@ small features are whole in this layer and follow the list.
 - `fallback` of a client in `http_clients`: other shared clients. A remote rule-set whose download
   fails (error, status, stall, not a rule-set) repeats it through each in turn; fallbacks of a
   fallback are not followed, other users of the client do not fall back.
+- **Deprecated since r35**: `outbounds` (0423) does the same with one client. The option works as before,
+  and each client that has it is named in the log at the start (the lines are in 0423); a later release
+  removes it.
 
 #### 0423 http client: outbounds, the ways a downloader takes in the order of what it knows of them
 `http-client-downloader` · since r26 · [patch](../patches/v1.14/0423-http-client-outbounds-the-ways-a-downloader-takes-in.patch)
@@ -824,6 +828,8 @@ small features are whole in this layer and follow the list.
 - r31: `adapter.HTTPDownloadFinal`: the answer of the server itself that the file is not there (404
   or 410 over HTTPS) ends the download of a rule-set: no other way and no fallback client is tried,
   and the way that brought the answer is not held to have failed.
+- r35: a warning at the start for each client that still has `fallback` (0422), and for one written
+  inline where it is used.
 
 #### 0424 socks, http: a proxy that accepts and answers nothing ends the dial after the TCP timeout
 `proxy-handshake-timeout` · since r31 · [patch](../patches/v1.14/0424-socks-http-a-proxy-that-accepts-and-answers-nothing-.patch)
@@ -1531,7 +1537,6 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 |---|---|---|
 | `build-slim` | 0001 | `podkop_slim` and `podkop_full` sets of protocols |
 | `gomod` | 0002 | the copies of sing-vmess, quic-go, sing-quic, uTLS and x/crypto |
-| `backport-ja3` | 0101 | the ja3 test of upstream 07512b109 |
 | `backport-certificate-sha256` | 0102 | `certificate_sha256` of sing-box 1.15 |
 | `dns-udp` | 0201, 0301 | a UDP socket per DNS query, resent at 1 s and 3 s |
 | `dns-nat` | 0202, 0302 | DNS of NAT sessions answered by a handler |
@@ -1569,7 +1574,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `domainset` | 0418 | domain trie of rule-sets |
 | `cidrset` | 0419 | CIDR ranges of rule-sets |
 | `detector` | 0421 | per-server handshake outcomes for a block detector |
-| `http-client-fallback` | 0422 | fallback HTTP clients for rule-set downloads |
+| `http-client-fallback` | 0422 | fallback HTTP clients for rule-set downloads (deprecated since r35) |
 | `http-client-downloader` | 0423 | download ways of an HTTP client (`outbounds`) |
 | `proxy-handshake-timeout` | 0424 | 15 s for the dial of a SOCKS or HTTP proxy |
 | `rule-match-log` | 0501 | debug lines of a matched rule, a DNS question and an answer's records built only when logged |
@@ -1604,6 +1609,7 @@ feature `gomod-vmess` of 0002 is `gomod` now.
 
 | Number | Patch of r34 | Feature | Now in |
 |---|---|---|---|
+| 0101 | ja3: test a list that runs past its extension | `backport-ja3` | gone with r35: the test of an upstream fix (07512b109) that sing-box has since 1.14.3 |
 | 0303 | listener: an output queue of 1024 UDP packets | `listener-udp` | 0203 |
 | 0308 | version: list the features of this build | `version` | 0207 |
 | 0311 | hysteria, hysteria2, tuic: a uTLS fingerprint is dropped with a warning | `hysteria-utls` | 0210 |

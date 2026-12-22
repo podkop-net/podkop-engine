@@ -22,6 +22,21 @@ shared client are: a caller that closes the idle connections of its client after
 closes those of the way only when no other download, nor a hold, uses it; a rule-set holds the
 ways of its downloader through the start of the box (adapter.HTTPStartContext).
 
+Since r35, http client: fallback is deprecated, with a warning at the start
+
+A client can name the ways of a download itself (outbounds): one client instead of one per
+outbound, with the ways tried by what is known of them. The older option fallback (patch 0422),
+a list of other clients, does the same with less, and podkop does not write it any more. Two
+mechanisms for one thing have to be kept working side by side at every change of the downloads.
+
+The option is marked as deprecated: a client of http_clients that has it is named in the log at
+the start, once each, used or not (it will be refused as well once the option is gone), and so
+is a client written inline, where it is resolved. Nothing else changes: the fallbacks are
+followed as before. The removal is for a later release.
+
+Checked: TestFallbackDeprecated, which fails without either of the two warnings, and the tests
+of the fallbacks as they were.
+
 Pdk-Feature: http-client-downloader
 Pdk-Zone: core
 Pdk-Layer: 04
@@ -30,16 +45,18 @@ Pdk-Patch: 0423
  adapter/http.go                               |  48 ++
  common/httpclient/downloader.go               | 634 ++++++++++++++++++
  common/httpclient/downloader_test.go          | 351 ++++++++++
- common/httpclient/manager.go                  |  18 +-
- docs/configuration/shared/http-client.md      |  26 +
- option/http.go                                |   6 +
+ common/httpclient/fallback.go                 |  17 +
+ common/httpclient/fallback_test.go            |  50 ++
+ common/httpclient/manager.go                  |  22 +-
+ docs/configuration/shared/http-client.md      |  32 +
+ option/http.go                                |   8 +-
  route/rule/export_test.go                     |  35 +-
  route/rule/rule_set_remote.go                 |  12 +-
  route/rule/rule_set_remote_downloader_test.go | 171 +++++
  route/rule/rule_set_remote_fallback.go        |  39 ++
  route/rule/rule_set_remote_fallback_test.go   |  35 +
  route/rule/rule_set_remote_fetch.go           |  90 ++-
- 12 files changed, 1442 insertions(+), 23 deletions(-)
+ 14 files changed, 1520 insertions(+), 24 deletions(-)
  create mode 100644 common/httpclient/downloader.go
  create mode 100644 common/httpclient/downloader_test.go
  create mode 100644 route/rule/rule_set_remote_downloader_test.go
@@ -1107,8 +1124,113 @@ index 000000000..62e1b677c
 +	hold.CloseIdleConnections()
 +	require.Equal(t, int32(2), transport.closes.Load(), "closed once the hold is released, once")
 +}
+diff --git a/common/httpclient/fallback.go b/common/httpclient/fallback.go
+index f1f7fca91..8be03a9a7 100644
+--- a/common/httpclient/fallback.go
++++ b/common/httpclient/fallback.go
+@@ -1,6 +1,9 @@
+ package httpclient
+ 
+ import (
++	"maps"
++	"slices"
++
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/option"
+ 	E "github.com/sagernet/sing/common/exceptions"
+@@ -8,6 +11,20 @@ import (
+ 
+ var _ adapter.HTTPClientFallbacks = (*Manager)(nil)
+ 
++// fallbackDeprecated is what a client with fallback is told: a client with outbounds does the
++// same with one client, and remembers which way brought the last file.
++const fallbackDeprecated = "fallback is deprecated and will be removed in a later podkop-engine release, use outbounds instead"
++
++// warnFallbacks names the clients that still use fallback, once each and in the order of their
++// tags. A client nothing uses is named too: it is refused as well once the option is gone.
++func (m *Manager) warnFallbacks() {
++	for _, tag := range slices.Sorted(maps.Keys(m.defines)) {
++		if len(m.defines[tag].Fallback) > 0 {
++			m.logger.Warn("http_client[", tag, "]: ", fallbackDeprecated)
++		}
++	}
++}
++
+ // ResolveFallbacks resolves the fallback clients of the client of options, or of the default
+ // client for nil: the shared transports of the tags its Fallback names, in their order.
+ func (m *Manager) ResolveFallbacks(options *option.HTTPClientOptions) ([]adapter.HTTPFallback, error) {
+diff --git a/common/httpclient/fallback_test.go b/common/httpclient/fallback_test.go
+index d66cc8674..3163a5c85 100644
+--- a/common/httpclient/fallback_test.go
++++ b/common/httpclient/fallback_test.go
+@@ -1,8 +1,11 @@
+ package httpclient
+ 
+ import (
++	"bytes"
+ 	"context"
++	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/log"
+@@ -59,6 +62,53 @@ func TestResolveFallbacks(t *testing.T) {
+ 	require.Empty(t, fallbacks)
+ }
+ 
++// A client with fallback is told that the option goes away, once at the start, whether something
++// uses it or not; so is a client written inline, where it is resolved. A client with outbounds, or
++// with neither, is told nothing.
++func TestFallbackDeprecated(t *testing.T) {
++	var output bytes.Buffer
++	factory := log.NewDefaultFactory(context.Background(), log.Formatter{BaseTime: time.Now(), DisableColors: true}, &output, "", nil, false)
++	require.NoError(t, factory.Start())
++	logger := factory.NewLogger("httpclient")
++	lines := func() []string {
++		var result []string
++		for line := range strings.Lines(output.String()) {
++			require.Contains(t, line, "WARN")
++			_, message, _ := strings.Cut(strings.TrimSpace(line), "httpclient: ")
++			result = append(result, message)
++		}
++		output.Reset()
++		return result
++	}
++	manager := NewManager(context.Background(), logger, []option.HTTPClient{
++		{Tag: "main"},
++		{Tag: "ways", Outbounds: badoption.Listable[string]{"a", "b"}},
++		{Tag: "unused", Fallback: badoption.Listable[string]{"main"}},
++		{Tag: "lists", Fallback: badoption.Listable[string]{"main", "ways"}},
++	}, "main")
++	manager.sharedTransports["main"] = &sharedManagedTransport{managed: &ManagedTransport{tag: "main"}, shared: &sharedState{}}
++	scope := adapter.NewScope(context.Background(), logger)
++	for _, stage := range adapter.ListStartStages {
++		require.NoError(t, manager.Start(stage, scope))
++	}
++	const deprecated = "fallback is deprecated and will be removed in a later podkop-engine release, use outbounds instead"
++	require.Equal(t, []string{"http_client[lists]: " + deprecated, "http_client[unused]: " + deprecated}, lines())
++	// still in force
++	_, err := manager.ResolveFallbacks(&option.HTTPClientOptions{Tag: "unused"})
++	require.NoError(t, err)
++	require.Empty(t, lines())
++
++	// inline, with a detour: there is no outbound here to build the client on, the warning comes first
++	inline := option.HTTPClientOptions{DialerOptions: option.DialerOptions{Detour: "a"}}
++	_, err = manager.ResolveTransport(context.Background(), logger, inline)
++	require.ErrorContains(t, err, "missing outbound manager")
++	require.Empty(t, lines())
++	inline.Fallback = badoption.Listable[string]{"main"}
++	_, err = manager.ResolveTransport(context.Background(), logger, inline)
++	require.ErrorContains(t, err, "missing outbound manager")
++	require.Equal(t, []string{"http_client: " + deprecated}, lines())
++}
++
+ // the option round-trips through JSON, by tag or inline
+ func TestFallbackOptionJSON(t *testing.T) {
+ 	var client option.HTTPClient
 diff --git a/common/httpclient/manager.go b/common/httpclient/manager.go
-index 3981e53b9..1f40f8717 100644
+index 3981e53b9..9168fc824 100644
 --- a/common/httpclient/manager.go
 +++ b/common/httpclient/manager.go
 @@ -28,6 +28,9 @@ type Manager struct {
@@ -1152,7 +1274,15 @@ index 3981e53b9..1f40f8717 100644
  	if m.defaultTag != "" {
  		sharedTransport, err := m.resolveShared(m.defaultTag)
  		if err != nil {
-@@ -104,7 +118,7 @@ func (m *Manager) ResolveTransport(ctx context.Context, logger logger.ContextLog
+@@ -72,6 +86,7 @@ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 		}
+ 		m.defaultTransport = sharedTransport
+ 	}
++	m.warnFallbacks()
+ 	scope.Add(m.close)
+ 	return nil
+ }
+@@ -104,7 +119,7 @@ func (m *Manager) ResolveTransport(ctx context.Context, logger logger.ContextLog
  			if !loaded {
  				return nil, E.New("http_client not found: ", options.Tag)
  			}
@@ -1161,7 +1291,17 @@ index 3981e53b9..1f40f8717 100644
  			resolvedOptions.ResolveOnDetour = true
  			transport, err := NewTransport(ctx, logger, options.Tag, resolvedOptions)
  			if err != nil {
-@@ -143,7 +157,7 @@ func (m *Manager) resolveShared(tag string) (*sharedManagedTransport, error) {
+@@ -119,6 +134,9 @@ func (m *Manager) ResolveTransport(ctx context.Context, logger logger.ContextLog
+ 		}
+ 		return newSharedRef(sharedTransport.managed, sharedTransport.shared), nil
+ 	}
++	if len(options.Fallback) > 0 {
++		logger.Warn("http_client: ", fallbackDeprecated)
++	}
+ 	transport, err := NewTransport(ctx, logger, "", options)
+ 	if err != nil {
+ 		return nil, err
+@@ -143,7 +161,7 @@ func (m *Manager) resolveShared(tag string) (*sharedManagedTransport, error) {
  	if !loaded {
  		return nil, E.New("http_client not found: ", tag)
  	}
@@ -1171,7 +1311,7 @@ index 3981e53b9..1f40f8717 100644
  		return nil, E.Cause(err, "create shared http_client[", tag, "]")
  	}
 diff --git a/docs/configuration/shared/http-client.md b/docs/configuration/shared/http-client.md
-index c3c77bb42..092ccc617 100644
+index c3c77bb42..103889aa4 100644
 --- a/docs/configuration/shared/http-client.md
 +++ b/docs/configuration/shared/http-client.md
 @@ -19,6 +19,7 @@ When object:
@@ -1182,7 +1322,20 @@ index c3c77bb42..092ccc617 100644
  
    ... // HTTP2 Fields
  
-@@ -104,6 +105,31 @@ no data for the stall timeout, or content that is not a rule-set) repeats it thr
+@@ -96,6 +97,12 @@ Custom HTTP headers.
+ 
+ #### fallback
+ 
++!!! failure "Deprecated in podkop-engine r35"
++
++    `fallback` is deprecated and will be removed in a later release of podkop-engine, use
++    [outbounds](#outbounds): one client with the outbounds instead of one client per outbound.
++    It still works, and is reported with a warning at the start.
++
+ Tags of shared HTTP clients defined in top-level `http_clients`, tried in order when a download
+ through this client fails.
+ 
+@@ -104,6 +111,31 @@ no data for the stall timeout, or content that is not a rule-set) repeats it thr
  fallback client in turn, until one brings the list. The fallbacks of a fallback client are not
  followed. Other users of the client do not fall back.
  
@@ -1215,12 +1368,15 @@ index c3c77bb42..092ccc617 100644
  
  When `version` is `2` (default).
 diff --git a/option/http.go b/option/http.go
-index 5b878421b..77844b4c5 100644
+index 5b878421b..ed1656f92 100644
 --- a/option/http.go
 +++ b/option/http.go
-@@ -44,6 +44,12 @@ type _HTTPClientOptions struct {
+@@ -42,8 +42,14 @@ type _HTTPClientOptions struct {
+ 
+ 	// Fallback names the http clients a caller that saw a request fail through this one may
  	// repeat it through, in order (adapter.HTTPClientFallbacks). Their own fallbacks are not
- 	// followed.
+-	// followed.
++	// followed. Deprecated in favour of Outbounds: it works, with a warning in the log.
  	Fallback badoption.Listable[string] `json:"fallback,omitempty"`
 +
 +	// Outbounds are the ways a download through this client may take, the first one the

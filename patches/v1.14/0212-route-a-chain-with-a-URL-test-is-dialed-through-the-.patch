@@ -22,19 +22,33 @@ A connection the block outbound refused is logged at debug.
 Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   4afd29d33 route: a connection a block outbound refused is logged at debug
 
+Since r35, route: a test that a routed connection is dialed through the URL test
+
+dialTarget has a test, its two calls in route.go had none: they are the whole switch (one for TCP,
+one for UDP), and without them every test passes while the router dials the member past its URL test,
+as sing-box does. The group then judges nothing: on the candidate of r18 a dead server was left after
+188 s instead of 12.
+
+TestRoutedConnectionDialedThroughTheURLTest routes a TCP and a UDP connection through a router whose
+final outbound is a URL test, a selector with a URL test, and a selector with a server, and looks at
+the outbound the connection manager is given: the group, the group, the server.
+
+Checked: with either call put back to upstream's chain[len(chain)-1] the new test fails and every
+other test of the package passes.
+
 Pdk-Feature: route-chain
 Pdk-Zone: core
 Pdk-Layer: 02
 Pdk-Patch: 0212
 ---
- adapter/experimental.go         | 11 ++++++
- route/choice.go                 | 39 +++++++++++++++++++
- route/choice_test.go            | 55 +++++++++++++++++++++++++++
- route/conn.go                   | 22 +++--------
- route/conn_podkop.go            | 21 +++++++++++
- route/route.go                  | 24 ++++++++++--
- route/route_dial_target_test.go | 66 +++++++++++++++++++++++++++++++++
- 7 files changed, 217 insertions(+), 21 deletions(-)
+ adapter/experimental.go         |  11 +++
+ route/choice.go                 |  39 ++++++++++
+ route/choice_test.go            |  55 ++++++++++++++
+ route/conn.go                   |  22 ++----
+ route/conn_podkop.go            |  21 ++++++
+ route/route.go                  |  24 +++++-
+ route/route_dial_target_test.go | 128 ++++++++++++++++++++++++++++++++
+ 7 files changed, 279 insertions(+), 21 deletions(-)
  create mode 100644 route/choice.go
  create mode 100644 route/choice_test.go
  create mode 100644 route/conn_podkop.go
@@ -312,20 +326,22 @@ index 729deba24..b0f10bb12 100644
  	} else {
 diff --git a/route/route_dial_target_test.go b/route/route_dial_target_test.go
 new file mode 100644
-index 000000000..2d94585bc
+index 000000000..d485aad73
 --- /dev/null
 +++ b/route/route_dial_target_test.go
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,128 @@
 +package route
 +
 +import (
 +	"context"
++	"net"
 +	"testing"
 +	"time"
 +
 +	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/urltest"
 +	E "github.com/sagernet/sing/common/exceptions"
++	M "github.com/sagernet/sing/common/metadata"
 +	N "github.com/sagernet/sing/common/network"
 +
 +	"github.com/stretchr/testify/require"
@@ -381,6 +397,66 @@ index 000000000..2d94585bc
 +	manager.deleteURLTestHistory([]adapter.Outbound{group, member}, E.New("connection refused"))
 +	require.NotNil(t, history.LoadURLTestHistory("vless"))
 +	require.Zero(t, checks)
++}
++
++// dialRecorder is the connection manager of a router: it keeps the outbound each connection is
++// given to for the dial.
++type dialRecorder struct {
++	adapter.ConnectionManager
++	dialed map[string]N.Dialer
++}
++
++func (r *dialRecorder) NewConnection(ctx context.Context, this N.Dialer, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.dialed[N.NetworkTCP] = this
++	conn.Close()
++}
++
++func (r *dialRecorder) NewPacketConnection(ctx context.Context, this N.Dialer, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.dialed[N.NetworkUDP] = this
++	conn.Close()
++}
++
++type finalOutboundManager struct {
++	adapter.OutboundManager
++	final adapter.Outbound
++}
++
++func (m finalOutboundManager) Default() adapter.Outbound { return m.final }
++
++// The router itself gives a TCP and a UDP connection whose outbound is a URL test, also inside a
++// selector, to the group for the dial and not to the member past it, and one of a selector alone to
++// the member. dialTarget says so (TestDialTarget); this holds the two calls of it in route.go,
++// which no other test missed when they were gone.
++func TestRoutedConnectionDialedThroughTheURLTest(t *testing.T) {
++	member := fakeOutbound{typ: "vless"}
++	group := fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, member}}
++	for _, test := range []struct {
++		name            string
++		final, dialedAs adapter.Outbound
++	}{
++		{"URL test", group, group},
++		{"URL test in a selector", fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, group}}, group},
++		{"selector", fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, member}}, member},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			router, output := newLoggedRouter(t)
++			router.dnsTransport = fakeDNSTransportManager{}
++			router.dns = fakeDNSRouter{}
++			router.outbound = finalOutboundManager{final: test.final}
++			recorder := &dialRecorder{dialed: make(map[string]N.Dialer)}
++			router.connection = recorder
++			metadata := adapter.InboundContext{
++				Inbound:     "tproxy-in",
++				Source:      M.ParseSocksaddr("192.168.1.2:40000"),
++				Destination: M.ParseSocksaddr("203.0.113.5:443"),
++			}
++			conn, peer := net.Pipe()
++			defer peer.Close()
++			router.RouteConnectionEx(context.Background(), conn, metadata, nil)
++			router.RoutePacketConnectionEx(context.Background(), closedPacketConn{}, metadata, nil)
++			require.Equal(t, map[string]N.Dialer{N.NetworkTCP: test.dialedAs, N.NetworkUDP: test.dialedAs}, recorder.dialed, output.String())
++		})
++	}
 +}
 -- 
 2.53.0

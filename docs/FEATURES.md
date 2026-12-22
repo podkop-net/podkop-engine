@@ -685,8 +685,6 @@ Two options of an HTTP client, used by the remote rule-sets that name it:
 
 ```json
 "http_clients": [
-  { "tag": "via-proxy", "detour": "proxy-1" },
-  { "tag": "lists", "fallback": ["via-proxy"] },
   { "tag": "lists-any", "outbounds": ["direct", "proxy-1", "proxy-2"] }
 ],
 "route": { "rule_set": [
@@ -694,7 +692,9 @@ Two options of an HTTP client, used by the remote rule-sets that name it:
 ] }
 ```
 
-- `fallback` (since r25): tags of clients of `http_clients`. A list that did not come through its own
+- `fallback` (since r25, **deprecated since r35**: use `outbounds`; it still works, with a warning in the
+  log at the start, and a later release removes it): tags of clients of `http_clients`,
+  `{ "tag": "lists", "fallback": ["via-proxy"] }`. A list that did not come through its own
   client (an error, a foreign answer, 30 s without data, not a list) is downloaded again through each
   fallback in turn, each with its own 30 s.
 - `outbounds` (since r26): only on a client of `http_clients`, not with `detour` or `fallback`; the

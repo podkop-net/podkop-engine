@@ -17,26 +17,34 @@ Since r32 (sing-box 1.14.9) upstream closes the request-body pipe of a failed
 dial of HTTP/2 and gRPC lite itself, also for a status other than 200; this
 patch's line for it is gone, its cancel of the request stays.
 
+Since r35, v2ray websocket, httpupgrade: drop the tests of upstream's bound of the upgrade
+
+The end of the dial context reaches the upgrade of both transports since sing-box 1.14.5 (upstream
+27c872d81, "Bound httpupgrade and websocket upgrade handshakes by context and timeout"). The code of
+this patch for it went then, and its two test files (208 lines) stayed. They test upstream's code
+alone: nothing of the fork is in either package.
+
+Checked: git diff v1.14.10 over transport/v2raywebsocket and transport/v2rayhttpupgrade is empty
+after this commit.
+
 Pdk-Feature: transport
 Pdk-Zone: protocols
 Pdk-Layer: 04
 Pdk-Patch: 0409
 ---
- adapter/v2ray.go                          |   8 ++
- common/readwait/peek.go                   | 101 +++++++++++++++
- common/readwait/peek_test.go              | 146 ++++++++++++++++++++++
- protocol/hysteria2/outbound.go            |   9 +-
- protocol/tuic/outbound.go                 |   9 +-
- transport/v2ray/transport_grpc_test.go    |  25 ++++
- transport/v2ray/transport_quic_test.go    |  16 +++
- transport/v2ray/transport_test.go         | 131 +++++++++++++++++++
- transport/v2raygrpclite/conn.go           |  30 +++++
- transport/v2raygrpclite/conn_test.go      |  61 +++++++++
- transport/v2rayhttp/conn_test.go          |  61 +++++++++
- transport/v2rayhttpupgrade/client_test.go | 101 +++++++++++++++
- transport/v2rayquic/stream.go             |  12 ++
- transport/v2raywebsocket/client_test.go   | 107 ++++++++++++++++
- 14 files changed, 813 insertions(+), 4 deletions(-)
+ adapter/v2ray.go                       |   8 ++
+ common/readwait/peek.go                | 101 +++++++++++++++++
+ common/readwait/peek_test.go           | 146 +++++++++++++++++++++++++
+ protocol/hysteria2/outbound.go         |   9 +-
+ protocol/tuic/outbound.go              |   9 +-
+ transport/v2ray/transport_grpc_test.go |  25 +++++
+ transport/v2ray/transport_quic_test.go |  16 +++
+ transport/v2ray/transport_test.go      | 131 ++++++++++++++++++++++
+ transport/v2raygrpclite/conn.go        |  30 +++++
+ transport/v2raygrpclite/conn_test.go   |  61 +++++++++++
+ transport/v2rayhttp/conn_test.go       |  61 +++++++++++
+ transport/v2rayquic/stream.go          |  12 ++
+ 12 files changed, 605 insertions(+), 4 deletions(-)
  create mode 100644 common/readwait/peek.go
  create mode 100644 common/readwait/peek_test.go
  create mode 100644 transport/v2ray/transport_grpc_test.go
@@ -44,8 +52,6 @@ Pdk-Patch: 0409
  create mode 100644 transport/v2ray/transport_test.go
  create mode 100644 transport/v2raygrpclite/conn_test.go
  create mode 100644 transport/v2rayhttp/conn_test.go
- create mode 100644 transport/v2rayhttpupgrade/client_test.go
- create mode 100644 transport/v2raywebsocket/client_test.go
 
 diff --git a/adapter/v2ray.go b/adapter/v2ray.go
 index 2dfa41026..1c4d6111c 100644
@@ -776,113 +782,6 @@ index 000000000..518740c6c
 +		t.Fatal("a write after the failure blocked")
 +	}
 +}
-diff --git a/transport/v2rayhttpupgrade/client_test.go b/transport/v2rayhttpupgrade/client_test.go
-new file mode 100644
-index 000000000..622808db4
---- /dev/null
-+++ b/transport/v2rayhttpupgrade/client_test.go
-@@ -0,0 +1,101 @@
-+package v2rayhttpupgrade
-+
-+import (
-+	"bufio"
-+	"context"
-+	"io"
-+	"net"
-+	"net/http"
-+	"testing"
-+	"time"
-+
-+	"github.com/sagernet/sing-box/option"
-+	M "github.com/sagernet/sing/common/metadata"
-+	N "github.com/sagernet/sing/common/network"
-+
-+	"github.com/stretchr/testify/require"
-+)
-+
-+func testClient(t *testing.T, serve func(conn net.Conn)) *Client {
-+	t.Helper()
-+	listener, err := net.Listen("tcp", "127.0.0.1:0")
-+	require.NoError(t, err)
-+	t.Cleanup(func() { listener.Close() })
-+	go func() {
-+		for {
-+			conn, err := listener.Accept()
-+			if err != nil {
-+				return
-+			}
-+			go func() {
-+				defer conn.Close()
-+				serve(conn)
-+			}()
-+		}
-+	}()
-+	client, err := NewClient(context.Background(), N.SystemDialer, M.SocksaddrFromNet(listener.Addr()), option.V2RayHTTPUpgradeOptions{Path: "/"}, nil)
-+	require.NoError(t, err)
-+	return client
-+}
-+
-+// A server that takes the request and never answers: the dial ends with its context, or a caller
-+// that holds a lock across it (the probe of the block detector) blocks whoever waits for that lock.
-+func TestDialEndsWithItsContext(t *testing.T) {
-+	client := testClient(t, func(conn net.Conn) { io.Copy(io.Discard, conn) })
-+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-+	defer cancel()
-+	result := make(chan error, 1)
-+	go func() {
-+		conn, err := client.DialContext(ctx)
-+		if err == nil {
-+			conn.Close()
-+		}
-+		result <- err
-+	}()
-+	select {
-+	case err := <-result:
-+		require.Error(t, err)
-+	case <-time.After(3 * time.Second):
-+		t.Fatal("the upgrade outlived the context of its dial")
-+	}
-+}
-+
-+// A healthy upgraded connection does not die with the context of its dial, what came with the
-+// answer included.
-+func TestUpgradedConnectionOutlivesItsDialContext(t *testing.T) {
-+	send := make(chan struct{})
-+	client := testClient(t, func(conn net.Conn) {
-+		request, err := http.ReadRequest(bufio.NewReader(conn))
-+		if err != nil {
-+			t.Error(err)
-+			return
-+		}
-+		request.Body.Close()
-+		_, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\nearly")
-+		if err != nil {
-+			t.Error(err)
-+			return
-+		}
-+		<-send
-+		_, err = io.WriteString(conn, "late")
-+		if err != nil {
-+			t.Error(err)
-+			return
-+		}
-+		io.Copy(io.Discard, conn)
-+	})
-+	ctx, cancel := context.WithCancel(context.Background())
-+	conn, err := client.DialContext(ctx)
-+	require.NoError(t, err)
-+	defer conn.Close()
-+	cancel()
-+	time.Sleep(50 * time.Millisecond)
-+	close(send)
-+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(3*time.Second)))
-+	data := make([]byte, len("earlylate"))
-+	_, err = io.ReadFull(conn, data)
-+	require.NoError(t, err)
-+	require.Equal(t, "earlylate", string(data))
-+	_, err = conn.Write([]byte("more"))
-+	require.NoError(t, err)
-+}
 diff --git a/transport/v2rayquic/stream.go b/transport/v2rayquic/stream.go
 index 7be6e2a92..5015bbf71 100644
 --- a/transport/v2rayquic/stream.go
@@ -914,119 +813,6 @@ index 7be6e2a92..5015bbf71 100644
  func (s *StreamWrapper) Write(p []byte) (n int, err error) {
  	n, err = s.Stream.Write(p)
  	return n, qtls.WrapError(err)
-diff --git a/transport/v2raywebsocket/client_test.go b/transport/v2raywebsocket/client_test.go
-new file mode 100644
-index 000000000..844d88062
---- /dev/null
-+++ b/transport/v2raywebsocket/client_test.go
-@@ -0,0 +1,107 @@
-+package v2raywebsocket
-+
-+import (
-+	"context"
-+	"io"
-+	"net"
-+	"testing"
-+	"time"
-+
-+	"github.com/sagernet/sing-box/adapter"
-+	"github.com/sagernet/sing-box/option"
-+	M "github.com/sagernet/sing/common/metadata"
-+	N "github.com/sagernet/sing/common/network"
-+	"github.com/sagernet/ws"
-+
-+	"github.com/stretchr/testify/require"
-+)
-+
-+func testClient(t *testing.T, serve func(conn net.Conn)) adapter.V2RayClientTransport {
-+	t.Helper()
-+	listener, err := net.Listen("tcp", "127.0.0.1:0")
-+	require.NoError(t, err)
-+	t.Cleanup(func() { listener.Close() })
-+	go func() {
-+		for {
-+			conn, err := listener.Accept()
-+			if err != nil {
-+				return
-+			}
-+			go func() {
-+				defer conn.Close()
-+				serve(conn)
-+			}()
-+		}
-+	}()
-+	client, err := NewClient(context.Background(), N.SystemDialer, M.SocksaddrFromNet(listener.Addr()), option.V2RayWebsocketOptions{Path: "/"}, nil)
-+	require.NoError(t, err)
-+	return client
-+}
-+
-+// A server that takes the request and never answers: the dial ends with its context, not at the
-+// fixed deadline of the upgrade, or a caller that holds a lock across it (the probe of the block
-+// detector) blocks whoever waits for that lock.
-+func TestDialEndsWithItsContext(t *testing.T) {
-+	client := testClient(t, func(conn net.Conn) { io.Copy(io.Discard, conn) })
-+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-+	defer cancel()
-+	result := make(chan error, 1)
-+	go func() {
-+		conn, err := client.DialContext(ctx)
-+		if err == nil {
-+			conn.Close()
-+		}
-+		result <- err
-+	}()
-+	select {
-+	case err := <-result:
-+		require.Error(t, err)
-+	case <-time.After(3 * time.Second):
-+		t.Fatal("the upgrade outlived the context of its dial")
-+	}
-+}
-+
-+// A healthy upgraded connection does not die with the context of its dial.
-+func TestUpgradedConnectionOutlivesItsDialContext(t *testing.T) {
-+	send := make(chan struct{})
-+	client := testClient(t, func(conn net.Conn) {
-+		_, err := ws.Upgrade(conn)
-+		if err != nil {
-+			t.Error(err)
-+			return
-+		}
-+		<-send
-+		err = ws.WriteFrame(conn, ws.NewBinaryFrame([]byte("late")))
-+		if err != nil {
-+			t.Error(err)
-+			return
-+		}
-+		io.Copy(io.Discard, conn)
-+	})
-+	ctx, cancel := context.WithCancel(context.Background())
-+	conn, err := client.DialContext(ctx)
-+	require.NoError(t, err)
-+	defer conn.Close()
-+	cancel()
-+	time.Sleep(50 * time.Millisecond)
-+	close(send)
-+	// this connection has no read deadline
-+	read := make(chan string, 1)
-+	go func() {
-+		data := make([]byte, len("late"))
-+		_, err := io.ReadFull(conn, data)
-+		if err != nil {
-+			read <- err.Error()
-+			return
-+		}
-+		read <- string(data)
-+	}()
-+	select {
-+	case data := <-read:
-+		require.Equal(t, "late", data)
-+	case <-time.After(3 * time.Second):
-+		t.Fatal("nothing came through the upgraded connection")
-+	}
-+	_, err = conn.Write([]byte("more"))
-+	require.NoError(t, err)
-+}
 -- 
 2.53.0
 
