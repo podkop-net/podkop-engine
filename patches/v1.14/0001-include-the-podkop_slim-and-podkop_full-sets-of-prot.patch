@@ -1,8 +1,8 @@
-From b116657c251b1739af1a416dc0578833e63ea69a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 01/94] include: the podkop_slim and podkop_full sets of
- protocols and services
+Subject: [PATCH] include: the podkop_slim and podkop_full sets of protocols
+ and services
 
 What a podkop-engine build registers: podkop_slim keeps the protocols podkop writes and drops the
 rest (snell, the API service, resolved), podkop_full adds every outbound; the http outbound stays in
@@ -17,6 +17,7 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
 Pdk-Feature: build-slim
 Pdk-Zone: other
 Pdk-Layer: 00
+Pdk-Patch: 0001
 ---
  include/oom_killer.go            |   2 +
  include/podkop_full.go           |  27 +++++++

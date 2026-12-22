@@ -1,8 +1,8 @@
-From b51fc1794e6e05f2a68077a3ab4aed88577edccf Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 51/94] vless: VLESS Encryption of Xray for the outbound; a
- flow where it cannot work
+Subject: [PATCH] vless: VLESS Encryption of Xray for the outbound; a flow
+ where it cannot work
 
 VLESS Encryption of Xray for the outbound, with Vision over it; a flow over a transport it does not
 work over, the quic transport included, is warned of.
@@ -15,8 +15,9 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
 Pdk-Feature: vless
 Pdk-Zone: protocols
 Pdk-Layer: 04
+Pdk-Patch: 0415
 ---
- go.mod                                        |   1 +
+ go.mod                                        |   2 +-
  option/vless.go                               |  11 +-
  protocol/vless/encryption.go                  |  39 ++
  protocol/vless/encryption/client.go           | 219 ++++++++++++
@@ -30,7 +31,7 @@ Pdk-Layer: 04
  protocol/vless/encryption/xray_server_test.go | 338 ++++++++++++++++++
  protocol/vless/encryption_test.go             |  83 +++++
  protocol/vless/outbound.go                    |  33 ++
- 14 files changed, 1634 insertions(+), 3 deletions(-)
+ 14 files changed, 1634 insertions(+), 4 deletions(-)
  create mode 100644 protocol/vless/encryption.go
  create mode 100644 protocol/vless/encryption/client.go
  create mode 100644 protocol/vless/encryption/common.go
@@ -44,7 +45,7 @@ Pdk-Layer: 04
  create mode 100644 protocol/vless/encryption_test.go
 
 diff --git a/go.mod b/go.mod
-index 03b1cabe4..370dde9b4 100644
+index 79cacdf82..2c6abeb1e 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -78,6 +78,7 @@ require (
@@ -55,6 +56,14 @@ index 03b1cabe4..370dde9b4 100644
  )
  
  require (
+@@ -188,7 +189,6 @@ require (
+ 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
+ 	golang.zx2c4.com/wireguard/windows v0.5.3 // indirect
+ 	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
+-	lukechampine.com/blake3 v1.3.0 // indirect
+ 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
+ )
+ 
 diff --git a/option/vless.go b/option/vless.go
 index 1f13537dc..d420e8576 100644
 --- a/option/vless.go

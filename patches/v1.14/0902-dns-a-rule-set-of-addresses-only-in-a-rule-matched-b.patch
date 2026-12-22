@@ -1,8 +1,8 @@
-From e03b9975fbcda7a5aee82eba5862371767d5000e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 4 Dec 2026 08:30:18 +0300
-Subject: [PATCH 75/94] dns: a rule-set of addresses only in a rule matched
- before the response is taken and matches nothing
+Subject: [PATCH] dns: a rule-set of addresses only in a rule matched before
+ the response is taken and matches nothing
 
 A DNS rule without match_response is matched before there is a response, so a
 rule-set that holds only destination addresses can match no query in it.
@@ -20,6 +20,7 @@ the rules are built and when a download brings such a content.
 Pdk-Feature: dns-address-only-set
 Pdk-Zone: core
 Pdk-Layer: 09
+Pdk-Patch: 0902
 ---
  dns/address_only_rule_set.go             | 115 +++++++++++++++++++++++
  dns/router.go                            |  11 ++-

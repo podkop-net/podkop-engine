@@ -1,8 +1,8 @@
-From cd22c7eb9e6a7d1a3184e8b89a7104217b1c315e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 31/94] cachefile: the content of a remote rule-set in a file
- of its own
+Subject: [PATCH] cachefile: the content of a remote rule-set in a file of its
+ own
 
 The cache file keeps the content of each remote rule-set in a file of its own; lists of an earlier
 version are moved and the database compacted.
@@ -23,6 +23,7 @@ Since r31:
 Pdk-Feature: cachefile-files
 Pdk-Zone: core
 Pdk-Layer: 03
+Pdk-Patch: 0312
 ---
  experimental/cachefile/rule_set_file.go      | 310 +++++++++++++++++++
  experimental/cachefile/rule_set_file_test.go | 273 ++++++++++++++++

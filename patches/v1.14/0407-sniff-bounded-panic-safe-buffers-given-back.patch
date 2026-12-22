@@ -1,12 +1,12 @@
-From 97c991bab01a6b3904bfaedb9d03b7caf0d90898 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 43/94] sniff: bounded, panic-safe, buffers given back
+Subject: [PATCH] sniff: bounded, panic-safe, buffers given back
 
 The CRYPTO frames of a QUIC Initial are bounded, the TLS server handshake stops once the ClientHello
 is captured, a panicking sniffer fails its connection (its stack logged once a minute), a datagram
-that is no DNS query goes on to the other sniffers, a WireGuard handshake is not uTP, and the
-sniffed buffers are given back when matching fails.
+that is no DNS query goes on to the other sniffers, and the sniffed buffers are given back when
+matching fails.
 
 Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   32ed14311 sniff: bound the CRYPTO frames of a QUIC Initial
@@ -15,7 +15,6 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   88f612717 sniff: log the stack of a panicking sniffer once a minute, not per connection
   8ca515541 sniff: a datagram that is no DNS query goes on to the other packet sniffers
   4bba622d9 route: give back the sniffed buffers when matching the rules fails
-  e433f648e sniff: a WireGuard handshake initiation is not uTP
 
 Since r32 (sing-box 1.14.9) upstream bounds a UDP sniff itself, at 16 packets
 (maxSniffPacketBuffers) under one deadline for the whole sniff, and reassembles
@@ -24,12 +23,13 @@ error when the bound is reached ("no sniff result in 16 packets"), which a
 later sniff does not resume from as it does from ErrNeedMoreData, and its bound
 of 65535 bytes on the reassembled data.
 
+Since r35 without the files of the BitTorrent sniffers: they are in 0601.
+
 Pdk-Feature: sniff
 Pdk-Zone: core
 Pdk-Layer: 04
+Pdk-Patch: 0407
 ---
- common/sniff/bittorrent.go        |   6 ++
- common/sniff/bittorrent_test.go   |  18 ++++
  common/sniff/dns.go               |   8 +-
  common/sniff/dns_test.go          |  53 ++++++++++
  common/sniff/quic.go              |  19 ++++
@@ -40,56 +40,13 @@ Pdk-Layer: 04
  common/sniff/tls_test.go          | 129 +++++++++++++++++++++++
  route/route.go                    |  52 +++++++++
  route/route_sniff_test.go         | 109 +++++++++++++++++++
- route/router.go                   |   2 +
- 13 files changed, 689 insertions(+), 4 deletions(-)
+ route/router.go                   |   1 +
+ 11 files changed, 664 insertions(+), 4 deletions(-)
  create mode 100644 common/sniff/quic_crafted_test.go
  create mode 100644 common/sniff/recover_test.go
  create mode 100644 common/sniff/tls_test.go
  create mode 100644 route/route_sniff_test.go
 
-diff --git a/common/sniff/bittorrent.go b/common/sniff/bittorrent.go
-index 9160f1f1f..e627e4d11 100644
---- a/common/sniff/bittorrent.go
-+++ b/common/sniff/bittorrent.go
-@@ -69,6 +69,12 @@ func UTP(_ context.Context, metadata *adapter.InboundContext, packet []byte) err
- 	if version != 1 || ty > 4 {
- 		return os.ErrInvalid
- 	}
-+	// podkop-engine: a WireGuard handshake initiation (148 bytes, the type 1 as four
-+	// little-endian bytes) reads as a uTP data packet without extensions and with
-+	// connection id 0; it began every plain WireGuard tunnel taken for BitTorrent
-+	if len(packet) == 148 && packet[1] == 0 && packet[2] == 0 && packet[3] == 0 {
-+		return os.ErrInvalid
-+	}
- 
- 	messageType := binary.LittleEndian.Uint32(packet)
- 	if len(packet) == wireGuardInitiationSize && messageType == wireGuardInitiationType ||
-diff --git a/common/sniff/bittorrent_test.go b/common/sniff/bittorrent_test.go
-index fcb5f6fa4..2ac7322de 100644
---- a/common/sniff/bittorrent_test.go
-+++ b/common/sniff/bittorrent_test.go
-@@ -108,3 +108,21 @@ func TestSniffNotUTP(t *testing.T) {
- 		require.Error(t, err)
- 	}
- }
-+
-+// A WireGuard handshake initiation (148 bytes, type 1 as four little-endian bytes, then
-+// the sender index, the ephemeral key and the encrypted fields) is not uTP: it began every
-+// plain WireGuard tunnel taken for BitTorrent (podkop-engine).
-+func TestSniffWireGuardInitiationIsNotUTP(t *testing.T) {
-+	t.Parallel()
-+	packet := make([]byte, 148)
-+	packet[0] = 1
-+	for i := 4; i < len(packet); i++ {
-+		packet[i] = byte(i*37 + 11)
-+	}
-+	var metadata adapter.InboundContext
-+	require.Error(t, sniff.UTP(context.TODO(), &metadata, packet))
-+	require.Empty(t, metadata.Protocol)
-+	// a uTP data packet of another length, with the same header, still is uTP
-+	require.NoError(t, sniff.UTP(context.TODO(), &metadata, packet[:120]))
-+	require.Equal(t, C.ProtocolBitTorrent, metadata.Protocol)
-+}
 diff --git a/common/sniff/dns.go b/common/sniff/dns.go
 index 7125a08e0..24c95f145 100644
 --- a/common/sniff/dns.go
@@ -704,7 +661,7 @@ index 000000000..1bc9f6776
 +	}
 +}
 diff --git a/route/route.go b/route/route.go
-index a8ce0567e..4d2c9a400 100644
+index 2ee94b6e8..2ede3ffd0 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -8,6 +8,7 @@ import (
@@ -740,7 +697,7 @@ index a8ce0567e..4d2c9a400 100644
  			metadata.SnifferNames = action.SnifferNames
  			metadata.SniffError = sniffErr
  			if sniffErr != nil {
-@@ -778,6 +783,43 @@ match:
+@@ -773,6 +778,43 @@ match:
  	return
  }
  
@@ -784,7 +741,7 @@ index a8ce0567e..4d2c9a400 100644
  func (r *Router) actionSniff(
  	ctx context.Context, metadata *adapter.InboundContext, action *R.RuleActionSniff,
  	inputConn net.Conn, inputPacketConn N.PacketConn, inputBuffers []*buf.Buffer, inputPacketBuffers []*N.PacketBuffer,
-@@ -819,6 +861,7 @@ func (r *Router) actionSniff(
+@@ -814,6 +856,7 @@ func (r *Router) actionSniff(
  			action.Timeout,
  			streamSniffers...,
  		)
@@ -792,7 +749,7 @@ index a8ce0567e..4d2c9a400 100644
  		metadata.SnifferNames = action.SnifferNames
  		metadata.SniffError = err
  		if err == nil {
-@@ -940,7 +983,16 @@ func (r *Router) actionSniff(
+@@ -935,7 +978,16 @@ func (r *Router) actionSniff(
  			}
  			goto finally
  		}
@@ -925,14 +882,13 @@ index 000000000..cecde0f30
 +	N.ReleaseMultiPacketBuffer(packetBuffers)
 +}
 diff --git a/route/router.go b/route/router.go
-index 61ce9c983..a300311b5 100644
+index 61ce9c983..3289ac655 100644
 --- a/route/router.go
 +++ b/route/router.go
-@@ -53,6 +53,8 @@ type Router struct {
+@@ -53,6 +53,7 @@ type Router struct {
  	pauseManager                 pause.Manager
  	trackers                     []adapter.ConnectionTracker
  	platformInterface            adapter.PlatformInterface
-+	loopRefusals                 loopRefusalLog
 +	snifferPanics                snifferPanicLog
  }
  

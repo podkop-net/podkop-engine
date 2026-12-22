@@ -1,7 +1,7 @@
-From bbe20287ef60153259c67b8e16d1c13258669bbe Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 58/94] http client: fallback clients, through which a remote
+Subject: [PATCH] http client: fallback clients, through which a remote
  rule-set repeats a failed download
 
 An HTTP client may name other shared clients as its fallbacks; a remote rule-set whose download
@@ -10,20 +10,24 @@ through its client fails or stalls repeats it through each fallback client in tu
 Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   eb3fdb31c http client: fallback clients, through which a remote rule-set repeats a failed download
 
+Since r35 without the start of a remote rule-set (the lists of the cache, the deadline of the
+download): that is in 0402.
+
 Pdk-Feature: http-client-fallback
 Pdk-Zone: core
 Pdk-Layer: 04
+Pdk-Patch: 0422
 ---
  adapter/http.go                             | 14 +++
  common/httpclient/fallback.go               | 45 ++++++++++
  common/httpclient/fallback_test.go          | 72 +++++++++++++++
  docs/configuration/shared/http-client.md    | 11 +++
  option/http.go                              |  5 ++
- route/rule/rule_set_remote.go               |  8 ++
+ route/rule/rule_set_remote.go               | 11 +++
  route/rule/rule_set_remote_fallback.go      | 30 +++++++
  route/rule/rule_set_remote_fallback_test.go | 99 +++++++++++++++++++++
- route/rule/rule_set_remote_fetch.go         | 27 ++++++
- 9 files changed, 311 insertions(+)
+ route/rule/rule_set_remote_fetch.go         | 24 ++++-
+ 9 files changed, 308 insertions(+), 3 deletions(-)
  create mode 100644 common/httpclient/fallback.go
  create mode 100644 common/httpclient/fallback_test.go
  create mode 100644 route/rule/rule_set_remote_fallback.go
@@ -229,7 +233,7 @@ index c51b26435..5b878421b 100644
  
  type (
 diff --git a/route/rule/rule_set_remote.go b/route/rule/rule_set_remote.go
-index ebabe4019..d96e816f3 100644
+index 98f9142db..d96e816f3 100644
 --- a/route/rule/rule_set_remote.go
 +++ b/route/rule/rule_set_remote.go
 @@ -39,6 +39,9 @@ type RemoteRuleSet struct {
@@ -242,18 +246,21 @@ index ebabe4019..d96e816f3 100644
  	content        atomic.Pointer[ruleSetContent]
  	lastUpdated    time.Time
  	lastEtag       string
-@@ -109,6 +112,11 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
- 	if err != nil {
- 		return E.Cause(err, "create rule-set http client")
+@@ -105,6 +108,14 @@ func (s *RemoteRuleSet) StartContext(ctx context.Context, startContext *adapter.
  	}
+ 	startContext.Register(transport)
+ 	s.httpClient = &http.Client{Transport: transport}
++	fallbacks, err := s.resolveFallbacks()
++	if err != nil {
++		return E.Cause(err, "create rule-set http client")
++	}
 +	for _, fallback := range fallbacks {
 +		startContext.Register(fallback.Transport)
 +		s.fallbacks = append(s.fallbacks, ruleSetFallback{tag: fallback.Tag, client: &http.Client{Transport: fallback.Transport}})
 +	}
-+	s.loadCached()
+ 	s.loadCached()
  	var loadedFromInitialPath bool
  	if s.lastUpdated.IsZero() && s.initialPath != "" {
- 		var content []byte
 diff --git a/route/rule/rule_set_remote_fallback.go b/route/rule/rule_set_remote_fallback.go
 new file mode 100644
 index 000000000..8f865ce60
@@ -396,18 +403,25 @@ index 000000000..345db9da0
 +	require.Empty(t, set.content.Load().rules)
 +}
 diff --git a/route/rule/rule_set_remote_fetch.go b/route/rule/rule_set_remote_fetch.go
-index dae2a44ab..460b19330 100644
+index 28d3b318c..460b19330 100644
 --- a/route/rule/rule_set_remote_fetch.go
 +++ b/route/rule/rule_set_remote_fetch.go
-@@ -182,6 +182,33 @@ func describeRuleSetBody(response *http.Response, size int64, sample []byte) str
- // each of its fallback clients in turn. Each way has the whole stall timeout of its own; the start
- // deadline bounds them all. The error is that of every way.
+@@ -178,15 +178,33 @@ func describeRuleSetBody(response *http.Response, size int64, sample []byte) str
+ 	return description.String()
+ }
+ 
+-// fetch downloads the list through the http client of the rule-set; the start deadline bounds the
+-// download of the start.
++// fetch downloads the list through the http client of the rule-set and, while that fails, through
++// each of its fallback clients in turn. Each way has the whole stall timeout of its own; the start
++// deadline bounds them all. The error is that of every way.
  func (s *RemoteRuleSet) fetch(ctx context.Context, isStart bool) error {
-+	if isStart {
-+		var stop context.CancelFunc
-+		ctx, stop = context.WithTimeout(ctx, ruleSetStartDeadline)
-+		defer stop()
-+	}
+ 	if isStart {
+ 		var stop context.CancelFunc
+ 		ctx, stop = context.WithTimeout(ctx, ruleSetStartDeadline)
+ 		defer stop()
+ 	}
+-	return s.fetchThrough(ctx, s.httpClient, isStart)
 +	err := s.fetchThrough(ctx, s.httpClient, isStart)
 +	if err == nil || len(s.fallbacks) == 0 {
 +		return err
@@ -426,13 +440,9 @@ index dae2a44ab..460b19330 100644
 +		errs = append(errs, err)
 +	}
 +	return E.Errors(errs...)
-+}
-+
-+// fetchThrough downloads the list through client.
-+func (s *RemoteRuleSet) fetchThrough(ctx context.Context, client *http.Client, isStart bool) error {
- 	s.logger.Debug("updating rule-set ", s.tag, " from URL: ", s.url)
- 	// a group that switches members closes the connections it does not know as routed
- 	// ones: a list half downloaded through it would wait for the next update_interval
+ }
+ 
+ // fetchThrough downloads the list through client.
 -- 
 2.53.0
 

@@ -1,8 +1,8 @@
-From ee9fb5d330d2c531b2ea04d1d8d7e459c7606f57 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 42/94] route: a FakeIP address without a record goes by the
- sniffed domain
+Subject: [PATCH] route: a FakeIP address without a record goes by the sniffed
+ domain
 
 A connection to a FakeIP address whose record is gone is routed by the domain sniffed from it, with
 a warning that says why.
@@ -11,17 +11,21 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   83a43ee6c route: a FakeIP address without a record goes by the sniffed domain
   ec342a632 route: log a connection without a fakeip record as a warning that says why
 
+Since r35 without lines of other patches: the two calls of dialTarget are in 0212, the refusal of a
+loop to the inbound is in 0408.
+
 Pdk-Feature: fakeip-route
 Pdk-Zone: core
 Pdk-Layer: 04
+Pdk-Patch: 0406
 ---
- route/route.go          |  58 +++++++-
+ route/route.go          |  49 ++++++-
  route/route_log_test.go | 299 ++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 352 insertions(+), 5 deletions(-)
+ 2 files changed, 345 insertions(+), 3 deletions(-)
  create mode 100644 route/route_log_test.go
 
 diff --git a/route/route.go b/route/route.go
-index b277cc341..a8ce0567e 100644
+index b0f10bb12..2ee94b6e8 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -61,7 +61,7 @@ func (r *Router) RouteConnectionEx(ctx context.Context, conn net.Conn, metadata
@@ -33,15 +37,6 @@ index b277cc341..a8ce0567e 100644
  			r.logger.ErrorContext(ctx, err)
  		}
  	}
-@@ -166,7 +166,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
- 	}
- 	ctx = interrupt.ContextWithIsExternalConnection(ctx, true)
- 	onClose = registerInterrupt(chain, conn, onClose)
--	outbound := chain[len(chain)-1]
-+	outbound := dialTarget(chain)
- 	if outboundHandler, isHandler := outbound.(adapter.ConnectionHandler); isHandler {
- 		outboundHandler.NewConnection(ctx, conn, metadata, onClose)
- 	} else {
 @@ -245,7 +245,7 @@ func (r *Router) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
  		N.CloseOnHandshakeFailure(conn, onClose, err)
  		if E.IsClosedOrCanceled(err) || R.IsRejected(err) {
@@ -51,16 +46,7 @@ index b277cc341..a8ce0567e 100644
  			r.logger.ErrorContext(ctx, err)
  		}
  	}
-@@ -343,7 +343,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
- 	}
- 	ctx = interrupt.ContextWithIsExternalConnection(ctx, true)
- 	onClose = registerInterrupt(chain, conn, onClose)
--	outbound := chain[len(chain)-1]
-+	outbound := dialTarget(chain)
- 	if outboundHandler, isHandler := outbound.(adapter.PacketConnectionHandler); isHandler {
- 		outboundHandler.NewPacketConnection(ctx, conn, metadata, onClose)
- 	} else {
-@@ -570,6 +570,27 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
+@@ -570,6 +570,22 @@ func (r *Router) preMatchFlow(ctx context.Context, metadata *adapter.InboundCont
  	return result
  }
  
@@ -77,18 +63,13 @@ index b277cc341..a8ce0567e 100644
 +		r.logger.WarnContext(ctx, "connection to ", destination, " refused: no fakeip record (the address was given out shortly before a crash, was flushed, or was unused for a long time); the client gets a new one when it resolves the name again")
 +		return true
 +	}
-+	var loop *inboundLoopError
-+	if errors.As(err, &loop) {
-+		r.loopRefusals.refused(ctx, r.logger, loop)
-+		return true
-+	}
 +	return false
 +}
 +
  func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.InboundContext) error {
  	r.searchProcessInfo(ctx, metadata)
  	if r.neighborResolver != nil && metadata.SourceMACAddress == nil && metadata.Source.Addr.IsValid() {
-@@ -592,7 +613,7 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
+@@ -592,7 +608,7 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
  	if metadata.Destination.Addr.IsValid() && r.dnsTransport.FakeIP() != nil && r.dnsTransport.FakeIP().Store().Contains(metadata.Destination.Addr) {
  		domain, loaded := r.dnsTransport.FakeIP().Store().Lookup(metadata.Destination.Addr)
  		if !loaded {
@@ -97,7 +78,7 @@ index b277cc341..a8ce0567e 100644
  		}
  		if domain != "" {
  			metadata.OriginDestination = metadata.Destination
-@@ -628,6 +649,23 @@ func (r *Router) matchRule(
+@@ -628,6 +644,23 @@ func (r *Router) matchRule(
  	buffers []*buf.Buffer, packetBuffers []*N.PacketBuffer, fatalErr error,
  ) {
  	fatalErr = r.prepareMatchMetadata(ctx, metadata)
@@ -121,7 +102,7 @@ index b277cc341..a8ce0567e 100644
  	if fatalErr != nil {
  		return
  	}
-@@ -703,6 +741,16 @@ match:
+@@ -703,6 +736,16 @@ match:
  				fatalErr = newErr
  				return
  			}

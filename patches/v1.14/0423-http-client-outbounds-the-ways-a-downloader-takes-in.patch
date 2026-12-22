@@ -1,8 +1,8 @@
-From a83e235f3cc3502a64db63ee5b8ab3abd7508d46 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Fri, 13 Nov 2026 14:38:32 +0300
-Subject: [PATCH 59/94] http client: outbounds, the ways a downloader takes in
- the order of what it knows of them
+Subject: [PATCH] http client: outbounds, the ways a downloader takes in the
+ order of what it knows of them
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -25,6 +25,7 @@ ways of its downloader through the start of the box (adapter.HTTPStartContext).
 Pdk-Feature: http-client-downloader
 Pdk-Zone: core
 Pdk-Layer: 04
+Pdk-Patch: 0423
 ---
  adapter/http.go                               |  48 ++
  common/httpclient/downloader.go               | 634 ++++++++++++++++++

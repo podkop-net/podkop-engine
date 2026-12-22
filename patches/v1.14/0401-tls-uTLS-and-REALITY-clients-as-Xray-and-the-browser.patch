@@ -1,8 +1,7 @@
-From c97fe7869f98aabe5b6b4c33f2b2d01127c8501f Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 37/94] tls: uTLS and REALITY clients as Xray and the browsers
- do
+Subject: [PATCH] tls: uTLS and REALITY clients as Xray and the browsers do
 
 REALITY keeps the X25519MLKEM768 key share and announces Xray's client version; the uTLS hellos of
 the browsers are built from their specification (Firefox 148, Safari 26.3, chrome, edge, ios and the
@@ -25,10 +24,11 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
 Pdk-Feature: utls-reality
 Pdk-Zone: protocols
 Pdk-Layer: 04
+Pdk-Patch: 0401
 ---
  common/tls/client.go                   |  25 +-
  common/tls/client_read_wait_test.go    |  83 ++++++
- common/tls/reality_client.go           |  72 ++++-
+ common/tls/reality_client.go           |  65 +++-
  common/tls/reality_fingerprint_test.go | 398 +++++++++++++++++++++++++
  common/tls/reality_server.go           |   5 +
  common/tls/utls_client.go              |  55 +++-
@@ -36,7 +36,7 @@ Pdk-Layer: 04
  common/tls/utls_spec_test.go           | 102 +++++++
  docs/configuration/shared/tls.md       |   5 +
  docs/configuration/shared/tls.zh.md    |   4 +
- 10 files changed, 1013 insertions(+), 16 deletions(-)
+ 10 files changed, 1006 insertions(+), 16 deletions(-)
  create mode 100644 common/tls/client_read_wait_test.go
  create mode 100644 common/tls/reality_fingerprint_test.go
  create mode 100644 common/tls/utls_spec.go
@@ -186,23 +186,22 @@ index 000000000..8f6fdb43d
 +	require.Equal(t, Conn(conn), withReadWait(conn))
 +}
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index c280e4900..3314b9a0c 100644
+index c280e4900..83a106ee4 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
-@@ -57,8 +57,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
- 	if options.UTLS == nil || !options.UTLS.Enabled {
- 		return nil, E.New("uTLS is required by reality client")
+@@ -61,6 +61,11 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+ 		return nil, E.New("spoof is unsupported in reality")
  	}
--	if options.Spoof != "" || options.SpoofMethod != "" {
--		return nil, E.New("spoof is unsupported in reality")
-+
+ 
 +	classicFingerprint, err := checkRealityFingerprint(options.UTLS.Fingerprint)
 +	if err != nil {
 +		return nil, err
- 	}
- 
++	}
++
  	uClient, err := newUTLSClient(ctx, logger, serverAddress, options, allowEmptyServerName, nil, false)
-@@ -74,6 +76,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+ 	if err != nil {
+ 		return nil, err
+@@ -74,6 +79,10 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  		return nil, E.New("invalid public_key")
  	}
  	var shortID [8]byte
@@ -213,16 +212,12 @@ index c280e4900..3314b9a0c 100644
  	decodedLen, err := hex.Decode(shortID[:], []byte(options.Reality.ShortID))
  	if err != nil {
  		return nil, E.Cause(err, "decode short_id")
-@@ -82,7 +88,18 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+@@ -82,7 +91,14 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
  		return nil, E.New("invalid short_id")
  	}
  
 -	var config Config = &RealityClientConfig{ctx, uClient.(*UTLSClientConfig), publicKey, shortID}
-+	realityConfig := &RealityClientConfig{ctx: ctx, uClient: uClient.(*UTLSClientConfig), publicKey: publicKey, shortID: shortID, outcome: new(detectOutcomeWriter)}
-+	realityConfig.fingerprint = options.UTLS.Fingerprint
-+	if realityConfig.fingerprint == "" {
-+		realityConfig.fingerprint = "chrome"
-+	}
++	realityConfig := &RealityClientConfig{ctx: ctx, uClient: uClient.(*UTLSClientConfig), publicKey: publicKey, shortID: shortID}
 +	if classicFingerprint {
 +		realityConfig.classicFingerprint = options.UTLS.Fingerprint
 +		if logger != nil {
@@ -233,22 +228,24 @@ index c280e4900..3314b9a0c 100644
  	if options.KernelRx || options.KernelTx {
  		if !C.IsLinux {
  			return nil, E.New("kTLS is only supported on Linux")
-@@ -151,14 +168,41 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
- 	if err != nil {
- 		return nil, err
- 	}
+@@ -145,20 +161,41 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+ 	uConfig.InsecureSkipVerify = true
+ 	uConfig.SessionTicketsDisabled = true
+ 	uConfig.VerifyPeerCertificate = verifier.VerifyPeerCertificate
+-	uConn := utls.UClient(conn, uConfig, e.uClient.id)
 +	uConn, err := newUClient(conn, uConfig, e.uClient.id)
 +	if err != nil {
 +		return nil, err
 +	}
-+	verifier.UConn = uConn
+ 	verifier.UConn = uConn
+-	err := uConn.BuildHandshakeState()
 +	// X25519MLKEM768 is kept as the fingerprint carries it: REALITY servers
 +	// since Xray-core v26.9.8 (XTLS/REALITY@8cdf7bf) reject a Client Hello
 +	// without an X25519MLKEM768 key share placed before the optional X25519 one.
 +	err = uConn.BuildHandshakeState()
-+	if err != nil {
-+		return nil, err
-+	}
+ 	if err != nil {
+ 		return nil, err
+ 	}
 +	if e.uClient.noMLKEM {
 +		// a candidate of the fingerprint fallback: the ClientHello as stock sing-box sent it up to 1.14.4
 +		dropMLKEM(uConn)
@@ -278,7 +275,7 @@ index c280e4900..3314b9a0c 100644
  	binary.BigEndian.PutUint32(hello.SessionId[4:], uint32(nowTime.Unix()))
  	copy(hello.SessionId[8:], e.shortID[:])
  	if debug.Enabled {
-@@ -172,7 +216,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -172,7 +209,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	if keyShareKeys == nil {
  		return nil, E.New("nil KeyShareKeys")
  	}
@@ -291,7 +288,7 @@ index c280e4900..3314b9a0c 100644
  	if ecdheKey == nil {
  		return nil, E.New("nil ecdheKey")
  	}
-@@ -199,6 +248,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -199,6 +241,11 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  
  	err = uConn.HandshakeContext(ctx)
  	if err != nil {
@@ -303,7 +300,7 @@ index c280e4900..3314b9a0c 100644
  		return nil, err
  	}
  
-@@ -208,9 +262,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -208,9 +255,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  
  	if !verifier.verified {
  		go realityClientFallback(e.ctx, e.HandshakeTimeout(), uConn, e.uClient.ServerName(), e.uClient.id)
@@ -315,7 +312,7 @@ index c280e4900..3314b9a0c 100644
  	return &realityClientConnWrapper{uConn}, nil
  }
  
-@@ -265,6 +320,8 @@ type realityVerifier struct {
+@@ -265,6 +313,8 @@ type realityVerifier struct {
  	currentTime time.Time
  	authKey     []byte
  	verified    bool
@@ -324,7 +321,7 @@ index c280e4900..3314b9a0c 100644
  }
  
  func (c *realityVerifier) VerifyPeerCertificate(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
-@@ -288,6 +345,7 @@ func (c *realityVerifier) VerifyPeerCertificate(rawCerts [][]byte, verifiedChain
+@@ -288,6 +338,7 @@ func (c *realityVerifier) VerifyPeerCertificate(rawCerts [][]byte, verifiedChain
  		opts.Intermediates.AddCert(cert)
  	}
  	if _, err := certs[0].Verify(opts); err != nil {

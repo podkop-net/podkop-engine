@@ -1,7 +1,7 @@
-From 19012c55060c81c5d2831c7da903340ef71ffd89 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 50/94] tls: the fingerprint fallback
+Subject: [PATCH] tls: the fingerprint fallback
 
 When a ClientHello of the configured uTLS fingerprint gets no acknowledgment, a dial goes on with
 another one: the hello without X25519MLKEM768 first, then firefox; the choice is kept in the cache
@@ -18,29 +18,28 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
 Pdk-Feature: tls-fp-fallback
 Pdk-Zone: protocols
 Pdk-Layer: 04
+Pdk-Patch: 0414
 ---
  box.go                                 |    4 +
- common/tls/client.go                   |   24 +-
+ common/tls/client.go                   |   14 +-
  common/tls/detour_test.go              |  165 ++++
- common/tls/dial_fallback.go            |  121 +++
- common/tls/ech.go                      |    6 +
+ common/tls/dial_fallback.go            |  113 +++
  common/tls/ech_fallback_test.go        |  106 +++
  common/tls/hello_watch.go              |  119 +++
  common/tls/hello_watch_linux.go        |  100 +++
  common/tls/hello_watch_linux_test.go   |  423 ++++++++++
  common/tls/hello_watch_stub.go         |    9 +
- common/tls/ktls.go                     |    6 +
- common/tls/reality_client.go           |   80 +-
+ common/tls/reality_client.go           |   72 +-
  common/tls/reality_error.go            |   33 +
  common/tls/reality_error_test.go       |   55 ++
  common/tls/reality_fingerprint_test.go |    3 +
- common/tls/utls_client.go              |   13 +
+ common/tls/utls_client.go              |    9 +
  common/tls/utls_fallback.go            |  806 +++++++++++++++++++
  common/tls/utls_fallback_test.go       | 1019 ++++++++++++++++++++++++
  common/tls/utls_mlkem.go               |   27 +
  experimental/cachefile/utls_choice.go  |   43 +
  option/experimental.go                 |   15 +
- 21 files changed, 3165 insertions(+), 12 deletions(-)
+ 19 files changed, 3123 insertions(+), 12 deletions(-)
  create mode 100644 common/tls/detour_test.go
  create mode 100644 common/tls/dial_fallback.go
  create mode 100644 common/tls/ech_fallback_test.go
@@ -56,7 +55,7 @@ Pdk-Layer: 04
  create mode 100644 experimental/cachefile/utls_choice.go
 
 diff --git a/box.go b/box.go
-index c5ecc497c..dcf8f988e 100644
+index f6c94792c..c4bb6987f 100644
 --- a/box.go
 +++ b/box.go
 @@ -144,6 +144,10 @@ func New(options Options) (*Box, error) {
@@ -71,27 +70,10 @@ index c5ecc497c..dcf8f988e 100644
  	err := checkDebugOptions(debugOptions)
  	if err != nil {
 diff --git a/common/tls/client.go b/common/tls/client.go
-index 1d4826501..3e5e06bfd 100644
+index 5d6c594f9..3e5e06bfd 100644
 --- a/common/tls/client.go
 +++ b/common/tls/client.go
-@@ -43,6 +43,16 @@ func parseTLSSpoofOptions(serverName string, options option.OutboundTLSOptions)
- 	return spoof, method, nil
- }
- 
-+// spoofingConfig is a client configuration that may send a forged ClientHello first
-+// (podkop-engine). A configuration that wraps another answers for it.
-+type spoofingConfig interface {
-+	spoofs() bool
-+}
-+
-+func (c *STDClientConfig) spoofs() bool {
-+	return c.spoof != ""
-+}
-+
- func applyTLSSpoof(conn net.Conn, spoof string, method tlsspoof.Method) (net.Conn, error) {
- 	if spoof == "" {
- 		return conn, nil
-@@ -194,17 +204,9 @@ func (d *defaultDialer) DialTLSContext(ctx context.Context, destination M.Socksa
+@@ -204,17 +204,9 @@ func (d *defaultDialer) DialTLSContext(ctx context.Context, destination M.Socksa
  }
  
  func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr, config Config) (Conn, error) {
@@ -285,10 +267,10 @@ index 000000000..67e833fab
 +}
 diff --git a/common/tls/dial_fallback.go b/common/tls/dial_fallback.go
 new file mode 100644
-index 000000000..73f254c9b
+index 000000000..7ff5d41b0
 --- /dev/null
 +++ b/common/tls/dial_fallback.go
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,113 @@
 +package tls
 +
 +import (
@@ -366,14 +348,6 @@ index 000000000..73f254c9b
 +		}
 +		tlsConn, err := aTLS.ClientHandshake(ctx, conn, config)
 +		unanswered := watch.stop()
-+		if fallback == nil && !tunnel {
-+			// the fallback is off, so nothing else records the outcome for the block detector.
-+			// Only for a direct dial: a handshake through a detour times out on the tunnel, not
-+			// on the server's path, so recording it would feed the detector a false failure.
-+			if recorder, ok := d.config.(detectRecorder); ok {
-+				recorder.recordDetectOutcome(ctx, destination, err)
-+			}
-+		}
 +		// a handshake that completed in the instant the watch gave the connection up has
 +		// a closed socket under it
 +		if err == nil && !unanswered {
@@ -410,23 +384,6 @@ index 000000000..73f254c9b
 +		return nil, err
 +	}
 +}
-diff --git a/common/tls/ech.go b/common/tls/ech.go
-index 97b7d7c81..187b40f57 100644
---- a/common/tls/ech.go
-+++ b/common/tls/ech.go
-@@ -263,6 +263,12 @@ func (s *ECHClientConfig) Clone() Config {
- 	}
- }
- 
-+// spoofs answers for the configuration it wraps (podkop-engine).
-+func (s *ECHClientConfig) spoofs() bool {
-+	spoofing, canSpoof := s.ECHCapableConfig.(spoofingConfig)
-+	return canSpoof && spoofing.spoofs()
-+}
-+
- func UnmarshalECHKeys(raw []byte) ([]tls.EncryptedClientHelloKey, error) {
- 	var keys []tls.EncryptedClientHelloKey
- 	rawString := cryptobyte.String(raw)
 diff --git a/common/tls/ech_fallback_test.go b/common/tls/ech_fallback_test.go
 new file mode 100644
 index 000000000..a6bfdb273
@@ -1214,28 +1171,11 @@ index 000000000..8dcf52b6b
 +func watchClientHello(conn net.Conn) *helloWatch {
 +	return nil
 +}
-diff --git a/common/tls/ktls.go b/common/tls/ktls.go
-index dd564f534..8f8a24a96 100644
---- a/common/tls/ktls.go
-+++ b/common/tls/ktls.go
-@@ -38,6 +38,12 @@ func (w *KTLSClientConfig) Clone() Config {
- 	}
- }
- 
-+// spoofs answers for the configuration it wraps (podkop-engine).
-+func (w *KTLSClientConfig) spoofs() bool {
-+	spoofing, canSpoof := w.Config.(spoofingConfig)
-+	return canSpoof && spoofing.spoofs()
-+}
-+
- type KTlSServerConfig struct {
- 	ServerConfig
- 	logger             logger.ContextLogger
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index 3314b9a0c..95b8a990c 100644
+index 904c3ba83..b454b7313 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
-@@ -47,6 +47,77 @@ type RealityClientConfig struct {
+@@ -47,6 +47,71 @@ type RealityClientConfig struct {
  	uClient   *UTLSClientConfig
  	publicKey []byte
  	shortID   [8]byte
@@ -1243,12 +1183,6 @@ index 3314b9a0c..95b8a990c 100644
 +	classicFingerprint string
 +	// that fingerprint is one the fingerprint fallback has gone on to, not the configured one
 +	classicFallback bool
-+	// the configured fingerprint name, for the block detector's key when the fallback is off
-+	// (podkop-engine); it defaults to "chrome", as the fallback does
-+	fingerprint string
-+	// what the block detector reads of the server when the fallback is off, shared with the
-+	// clones (podkop-engine)
-+	outcome *detectOutcomeWriter
 +}
 +
 +// REALITY servers since Xray-core v26.9.8 (XTLS/REALITY@8cdf7bf) take a Client Hello
@@ -1313,7 +1247,7 @@ index 3314b9a0c..95b8a990c 100644
  }
  
  func NewRealityClient(ctx context.Context, logger logger.ContextLogger, serverAddress string, options option.OutboundTLSOptions) (Config, error) {
-@@ -261,7 +332,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+@@ -257,7 +322,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
  	}
  
  	if !verifier.verified {
@@ -1325,14 +1259,15 @@ index 3314b9a0c..95b8a990c 100644
  		return nil, e.verificationFailed(nil)
  	}
  
-@@ -391,3 +465,7 @@ func (c *realityClientConnWrapper) ReaderReplaceable() bool {
- func (c *realityClientConnWrapper) WriterReplaceable() bool {
- 	return false
+@@ -306,6 +374,8 @@ func (e *RealityClientConfig) Clone() Config {
+ 		e.uClient.Clone().(*UTLSClientConfig),
+ 		e.publicKey,
+ 		e.shortID,
++		e.classicFingerprint,
++		e.classicFallback,
+ 	}
  }
-+
-+func (e *RealityClientConfig) spoofs() bool {
-+	return e.uClient.spoof != ""
-+}
+ 
 diff --git a/common/tls/reality_error.go b/common/tls/reality_error.go
 new file mode 100644
 index 000000000..558c54c51
@@ -1457,7 +1392,7 @@ index 81878772d..9903f67dd 100644
  			require.Contains(t, err.Error(), "uTLS fingerprint "+testCase.fingerprint+":")
  			require.Contains(t, err.Error(), "Xray-core v26.9.8")
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 7ac276e0f..89276762a 100644
+index 9394d8ede..89276762a 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
 @@ -41,6 +41,10 @@ type UTLSClientConfig struct {
@@ -1497,14 +1432,6 @@ index 7ac276e0f..89276762a 100644
  	}
  	config.SetServerName(serverName)
  	if options.ECH != nil && options.ECH.Enabled {
-@@ -456,3 +465,7 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
- 		return utls.ClientHelloID{}, E.New("unknown uTLS fingerprint: ", name)
- 	}
- }
-+
-+func (c *UTLSClientConfig) spoofs() bool {
-+	return c.spoof != ""
-+}
 diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
 new file mode 100644
 index 000000000..bc6b09439

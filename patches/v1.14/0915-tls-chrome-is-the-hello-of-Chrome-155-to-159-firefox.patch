@@ -1,8 +1,8 @@
-From b910f43b8f000e72b1a33cdccdf148a67f6ce475 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 17 Dec 2026 22:12:55 +0300
-Subject: [PATCH 88/94] tls: chrome is the hello of Chrome 155 to 159, firefox
- the one of Firefox 162, edge159 the one of Edge 159
+Subject: [PATCH] tls: chrome is the hello of Chrome 155 to 159, firefox the
+ one of Firefox 162, edge159 the one of Edge 159
 
 The fingerprints sent the hellos of uTLS: chrome Chrome 133, firefox the Firefox 148 of uTLS.
 The browsers of December 2026 send others. Recorded on 2026-12-17 from Chrome 159.0.8154.107,
@@ -31,7 +31,7 @@ What the new hellos were tried against, on 2026-12-17:
 - 55 sites (CDNs, the usual REALITY targets, Russian sites), the certificates verified with
   the roots of Debian and of OpenWrt 24.10.8: 328 of 330 handshakes succeeded; the two others
   were firefox (Firefox 148) and Firefox 162 alike against a server that answers with P-256
-  (fixed by the commit before, podkop-net/utls). No site gave another certificate path to the
+  (fixed by the copy of uTLS, podkop-net/utls, 0002). No site gave another certificate path to the
   hello with trust_anchors.
 - The Russian DPI, four routers on four lines (bursts of 20 and 50 connections at once): the
   hello of Chrome 133 froze the servers in 23 of 23 clean bursts on three of the lines, after
@@ -47,9 +47,41 @@ Tests: TestHellosAsBrowsersSendThem holds the three hellos to the recordings (wh
 draws on each connection compared by its form); TestNewUClientHandshake, TestNewUClientWithout
 MLKEM, TestGREASEECHKeyFilled and TestChromeHelloWithoutAESHardware take edge159 as well.
 
+0916 of r34, tls: the extensions of the hellos of Chrome and Edge in an order drawn with equal chances:
+
+Chrome and Edge shuffle the extensions of their hello on every connection; BoringSSL draws the
+order with a Fisher-Yates shuffle, every order equally likely. utls.ShuffleChromeTLSExtensions
+keeps the GREASE extensions, the padding and pre_shared_key in place by shuffling the whole
+list and skipping each swap that would move one of them, and the orders it gives are not
+equally likely. Of the 17 extensions of the hello of Chrome 155 that move, the server name,
+which the list holds first after the GREASE, stays first in 11.0% of the hellos against 5.9%
+with Chrome, and 1.89 of them stay where they were against 1.00 (a simulation of 300,000
+draws; the divergence of the server name's place alone is 0.0196 nats: some 350 hellos tell
+the two apart with an error of one in a thousand). Xray-core, stock sing-box and every client
+of uTLS share the bias; the core of JustClash (SaltyMonkey/justclash-core-slim) carries a
+patch of uTLS that replaces the shuffle.
+
+shuffleChromiumExtensions keeps the same extensions in place and shuffles the others with a
+ChaCha8 stream seeded from crypto/rand (math/rand/v2's Shuffle is Fisher-Yates).
+
+The hellos of Chrome 155 and Edge 159 also get BoringSSL's padding (RFC 7685) after the last
+GREASE extension: BoringSSL pads a hello of 256 to 511 bytes to 512 (ssl_add_clienthello_tlsext).
+The specification had none, and the hello of edge159 without its X25519MLKEM768 key share, which
+the fingerprint fallback sends first, was 506 bytes. The extension writes nothing outside that
+window, so the hellos with the key share (over 1,200 bytes) are the same byte for byte.
+
+Tests: TestChromiumExtensionOrderUniform counts the place of every extension in 34,000 hellos
+of chrome and 32,000 of edge159 and allows six standard deviations a count; with
+utls.ShuffleChromeTLSExtensions in the specification (the control) it fails, the
+SCT extension at its own place in 3,803 hellos against 2,000 +- 43.
+TestShuffleChromiumExtensionsKeepsTheFixed: GREASE, padding and pre_shared_key stay.
+TestChromiumHelloPadding: chrome and edge159, server names of 1 to 60 bytes, with and without the
+key share.
+
 Pdk-Feature: utls-browsers
 Pdk-Zone: protocols
 Pdk-Layer: 09
+Pdk-Patch: 0915
 ---
  common/sharelink/link_review_test.go     |   7 +
  common/sharelink/tls.go                  |   7 +-
@@ -62,18 +94,20 @@ Pdk-Layer: 09
  common/tls/utls_fallback.go              |   7 +-
  common/tls/utls_fallback_test.go         |   6 +-
  common/tls/utls_handshake_test.go        |   5 +-
- common/tls/utls_spec.go                  |  47 +++---
- common/tls/utls_spec_browser_test.go     | 149 +++++++++++++++++++
- common/tls/utls_spec_chromium.go         | 175 +++++++++++++++++++++++
- common/tls/utls_spec_test.go             |  26 ++--
+ common/tls/utls_spec.go                  |  49 +++--
+ common/tls/utls_spec_browser_test.go     | 149 +++++++++++++++
+ common/tls/utls_spec_chromium.go         | 220 +++++++++++++++++++++++
+ common/tls/utls_spec_chromium_test.go    | 137 ++++++++++++++
+ common/tls/utls_spec_test.go             |  35 ++--
  docs/configuration/shared/tls.md         |   7 +
  docs/configuration/shared/tls.zh.md      |   7 +
- 17 files changed, 422 insertions(+), 49 deletions(-)
+ 18 files changed, 614 insertions(+), 50 deletions(-)
  create mode 100644 common/tls/testdata/hello-chrome159.hex
  create mode 100644 common/tls/testdata/hello-edge159.hex
  create mode 100644 common/tls/testdata/hello-firefox162.hex
  create mode 100644 common/tls/utls_spec_browser_test.go
  create mode 100644 common/tls/utls_spec_chromium.go
+ create mode 100644 common/tls/utls_spec_chromium_test.go
 
 diff --git a/common/sharelink/link_review_test.go b/common/sharelink/link_review_test.go
 index 426f1fe1c..e76cef243 100644
@@ -154,10 +188,10 @@ index 000000000..f1b986104
 @@ -0,0 +1 @@
 +16030107600100075c0303642b0039582df88d906bd3de9bdeb9edb3fe2de2c92212168c264b651677096520bee9e9227aa79f2cbc27fad873510af7aaa8d5b780a2b4ca567cc72c42b9c227001e130113031302c02bc02fcca9cca8c02cc030c013c014009c009d002f0035010006f500000014001200000f7777772e6578616d706c652e636f6d00170000ff01000100000a000c000a11ec001d001700180019000b00020100002300000010000e000c02683208687474702f312e310005000501000000000022000a00080403050306030203001200000033052f052d11ec04c0494827eab1a691fb38c9ec7f588bacae79a4a5e483b4a02da25607aa879a223475785c3d29ec78148383674847fdd467865700448a7b0d068289e8906a2b009d4bcfdc6c2f76ea130f8b8474d815d301acb28b86c26bce6bd04f275336d234cedabc02a499960e083cfefa6b74d25b43d8924863748713ab35a9c49c0409daf2151f93835248097e2948e10385dfa9b2b1e73aa4b0661e3c423059736e7273e81a840b3c59110074c22bac02cc2d5355947dcb339989410734487671556c725d5171a2f966bcb4c5a0f8097fb24a66aa89a6260342580b567393a541210a2974264dca5eeae266edd9488bb73063cb263ee5a0d22ccec8d729d60b8b07ac85aa287e8f38cc3f637e561a8b0f2466791a6823a96e79139ce458271a534a68417b26f33e4db1bd56f2bd2a09968e71b029409fc24ab7343788c201c691a9ad8dc579fcecb316130ed92b81a197112a580684943486d4a3073bcf57981f23049128d6333d385ec6518f2d95512b73cb1988cec726a387853d5b75a9d031c3ee371f8ed88d93c427565baccf20bb286050316c788982b7b3214c3a610b9673ba34e4910c2397da0b45ef3bb1544714c9d2156083c4ce456e1c425358806ca9276f22f90833015ff2eb5bcd6156cda884eff8bfff3a5f8d9bace4b2b212131bb29ba6d8ca0949a4acbae1be2411b8d92c36d340bf4349bc291547b0d71c58e00977219f3ccc664e4c655f3a08e4068e6e091aea26b6d6945840f9146c664c59845e0341b100454fedb72d8a63a449b947d236b57f3b90b4741bad752360f774f3031aa2c64c76f63eb0321de550ccefdab02583316f959cfd20a634e0adcbd45acceacebb3a1fc31090070ac6d072c788d8a2793225bc60b3e2852e4ed99b9c4a4450c7b8cf592894135d2c2cccc0e860f1909727e8c6d274c8b1cc2d590017d449ce48e47f63d443202992b4214df28a7eb9a1046ee0b495a4862e1367920a3be9b12829314c414b062d227390ea687b5016d79b9c3979418fec936d8b8125b9bb385cc7ab619ac234000184cb3efaabc8f770ef287e5808778bf6b39de780e80a59e6d45a5284a17fa907dddb917854afd3249ebf7a5bd731a3cf6a743fcca78b0b085eb4b578e2b2ad8c81898476a810a470aa6790c25e1427180a76b76acc4559e351fc998e2e497ca274a0da5c103931291dcbaa5cb287db966038fab2b1496880374296a487faa53a3c8428c520576aa6af8811c906070062457ddb57ced1d234d61b4f27025e285963ba092dc9a9cfa3b80839866a3eea8bcfb569f899cd3bc74373090740388636b476a7f735fac5a8e4f41d57433423452da0f05ddcf90e9c9b0788d3b087e063382c1b2abb96b1303553eac15ec93a8dd1c76c915cabe64970e65dc907c804dcc044f9b48708c491796fc0c9ad8aa19e2ef456d6f88fdea9553278ba1e73a73c45c4317b15cd51be2c1332285963a89354b363aebe99c4ec202b62c1637e7c70c7b66eb4eb25200aca3a29c5eed5ade1d4bce009abe14c61123b53fcb446bd58283be48e20179aafbc1a3000803b030cd2f6366230b29e441f941a909970374b8976779743abc04214a00246004ec0e2985cf7c0b4b359ade661f5e9311cfbae94afcf045514d7bcb883461da362f923b8272c5b0e8b12a1a00e20d6b15e6c95ffaf058cd0b2a458fba248de8269af881f8ad7ce42b230001d0020a1a00e20d6b15e6c95ffaf058cd0b2a458fba248de8269af881f8ad7ce42b2300017004104046c0ac081566ad1db876b2c013fe598d662bfa01a60ee5d6fa8765eed5dbb6e02fe63f0ea9714c82184af8da7bec036e4b517999f9bc20e59537dbcead5574f002b00050403040303000d0018001604030503060308040805080604010501060102030201002d00020101001c00024001001b000706000100020003fe0d011a00000100034b0020295ee4c91dc8f285a0ddff5444e8a95c03657849362459b247cae7a6bbbd47ce00f0444882268628b5b472180ee7fa400c0db3912f16183a248554a01186ed4728208aee3309cc7f8a779b8c0abca4c137f2ed939e436675dfc21d33deabdf8f22b1513cfc3eec3b99eeb11e16da1d6119da372a6198abb55e9b7535c44b76ed82e88c6ffc92dc6a1701560dde42c328a9f4fd78201e3967b56fec7a1681f13f006c031151b13db27375bcf73b0284859ea4f4b367cbcec8b77b910fd7546962b55e9101ae87ad729a6f40804a2c5a4418b9a85c6e88f6ad44c485dd728161b496ab165f0926af83019c829be18a552fd7e83366b0525b8cd4e9b21f9f66df7959f5f73b3ffa4abf87f567eaa5d0d00169e7
 diff --git a/common/tls/utls_cipher_order_test.go b/common/tls/utls_cipher_order_test.go
-index f57717025..3b9148f15 100644
+index 7eeebe1a2..aab5716c2 100644
 --- a/common/tls/utls_cipher_order_test.go
 +++ b/common/tls/utls_cipher_order_test.go
-@@ -102,7 +102,7 @@ const extensionECH = 0xfe0d
+@@ -107,7 +107,7 @@ const extensionECH = 0xfe0d
  func TestChromeHelloWithoutAESHardware(t *testing.T) {
  	// as TestNewUClientHelloUnchanged: a key share must not read, at random, one byte more
  	t.Setenv("GODEBUG", "cryptocustomrand=0")
@@ -167,10 +201,10 @@ index f57717025..3b9148f15 100644
  		require.True(t, bytes.Equal(desktop, buildHello(t, name, false)), "%s: the test is not deterministic", name)
  		router := buildHello(t, name, true)
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 12c071f37..3f08bf6d7 100644
+index c08076ce1..93b2c4814 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
-@@ -448,8 +448,8 @@ var (
+@@ -458,8 +458,8 @@ var (
  
  func init() {
  	modernFingerprints := []utls.ClientHelloID{
@@ -181,7 +215,7 @@ index 12c071f37..3f08bf6d7 100644
  		helloSafari26_3,
  	}
  	randomFingerprint = modernFingerprints[rand.Intn(len(modernFingerprints))]
-@@ -472,11 +472,17 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
+@@ -482,11 +482,17 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
  	case "chrome_psk", "chrome_psk_shuffle", "chrome_padding_psk_shuffle", "chrome_pq", "chrome_pq_psk":
  		fallthrough
  	case "chrome", "":
@@ -202,7 +236,7 @@ index 12c071f37..3f08bf6d7 100644
  		return helloSafari26_3, nil
  	case "360":
 diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
-index bc6b09439..a222e00e9 100644
+index 39ff56422..52db6f5c2 100644
 --- a/common/tls/utls_fallback.go
 +++ b/common/tls/utls_fallback.go
 @@ -30,9 +30,10 @@ const (
@@ -220,10 +254,10 @@ index bc6b09439..a222e00e9 100644
  	// lines remembered so as not to be repeated
  	utlsFallbackLines = 64
 diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
-index 3a949817c..6decc8923 100644
+index 09a3af9d9..3ef5a2029 100644
 --- a/common/tls/utls_fallback_test.go
 +++ b/common/tls/utls_fallback_test.go
-@@ -266,10 +266,10 @@ func TestUTLSFallbackDial(t *testing.T) {
+@@ -414,10 +414,10 @@ func TestUTLSFallbackDial(t *testing.T) {
  		// the configuration itself keeps its fingerprint
  		switch config := config.(type) {
  		case *UTLSClientConfig:
@@ -236,7 +270,7 @@ index 3a949817c..6decc8923 100644
  			require.False(t, config.uClient.noMLKEM)
  		}
  	}
-@@ -859,7 +859,7 @@ func TestUTLSFallbackCache(t *testing.T) {
+@@ -1007,7 +1007,7 @@ func TestUTLSFallbackCache(t *testing.T) {
  // The ClientHello without the X25519MLKEM768 key share: the group is gone from the supported
  // groups and the key shares, X25519 stays, and the ClientHello fits a segment.
  func TestDropMLKEM(t *testing.T) {
@@ -269,7 +303,7 @@ index b6a2dbd01..6b130d8ce 100644
  				}
  				listener, err := net.Listen("tcp", "127.0.0.1:0")
 diff --git a/common/tls/utls_spec.go b/common/tls/utls_spec.go
-index 5a6d5a9ff..1233bf839 100644
+index f9edcd03d..6fe89ff48 100644
 --- a/common/tls/utls_spec.go
 +++ b/common/tls/utls_spec.go
 @@ -12,12 +12,14 @@ import (
@@ -314,7 +348,15 @@ index 5a6d5a9ff..1233bf839 100644
  	case id == helloSafari26_3:
  		spec = safari26_3Spec()
  	case id.Client == utls.HelloRandomizedALPN.Client:
-@@ -73,7 +86,7 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chach
+@@ -66,14 +79,14 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chach
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	err = fillGREASEECHKey(uConn.Extensions, id.Client == helloFirefox148.Client)
++	err = fillGREASEECHKey(uConn.Extensions, id.Client == helloFirefox162.Client)
+ 	if err != nil {
+ 		return nil, err
+ 	}
  	return uConn, nil
  }
  
@@ -323,7 +365,7 @@ index 5a6d5a9ff..1233bf839 100644
  // its encapsulated key before uTLS fills the extension in. Left empty, uTLS takes the key
  // from a whole HPKE sender setup against a fixed dummy public key: a key pair, a key exchange
  // and the key schedule, of which only the sender's public key reaches the wire (measured on
-@@ -167,10 +180,12 @@ func randomizedSpec(id utls.ClientHelloID, nextProtos []string) (*utls.ClientHel
+@@ -182,10 +195,12 @@ func randomizedSpec(id utls.ClientHelloID, nextProtos []string) (*utls.ClientHel
  	return &spec, nil
  }
  
@@ -340,7 +382,7 @@ index 5a6d5a9ff..1233bf839 100644
  	return &utls.ClientHelloSpec{
  		TLSVersMin: utls.VersionTLS12,
  		TLSVersMax: utls.VersionTLS13,
-@@ -184,8 +199,6 @@ func firefox148Spec() *utls.ClientHelloSpec {
+@@ -199,8 +214,6 @@ func firefox148Spec() *utls.ClientHelloSpec {
  			utls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
  			utls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
  			utls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
@@ -349,7 +391,7 @@ index 5a6d5a9ff..1233bf839 100644
  			utls.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
  			utls.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
  			utls.TLS_RSA_WITH_AES_128_GCM_SHA256,
-@@ -204,10 +217,9 @@ func firefox148Spec() *utls.ClientHelloSpec {
+@@ -219,10 +232,9 @@ func firefox148Spec() *utls.ClientHelloSpec {
  				utls.CurveP256,
  				utls.CurveP384,
  				utls.CurveP521,
@@ -361,7 +403,7 @@ index 5a6d5a9ff..1233bf839 100644
  			&utls.ALPNExtension{AlpnProtocols: []string{"h2", "http/1.1"}},
  			&utls.StatusRequestExtension{},
  			&utls.FakeDelegatedCredentialsExtension{SupportedSignatureAlgorithms: []utls.SignatureScheme{
-@@ -241,6 +253,7 @@ func firefox148Spec() *utls.ClientHelloSpec {
+@@ -256,6 +268,7 @@ func firefox148Spec() *utls.ClientHelloSpec {
  				utls.ECDSAWithSHA1,
  				utls.PKCS1WithSHA1,
  			}},
@@ -369,7 +411,7 @@ index 5a6d5a9ff..1233bf839 100644
  			&utls.FakeRecordSizeLimitExtension{Limit: 0x4001},
  			&utls.UtlsCompressCertExtension{Algorithms: []utls.CertCompressionAlgo{
  				utls.CertCompressionZlib,
-@@ -252,7 +265,7 @@ func firefox148Spec() *utls.ClientHelloSpec {
+@@ -267,7 +280,7 @@ func firefox148Spec() *utls.ClientHelloSpec {
  					{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_AES_128_GCM},
  					{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_CHACHA20_POLY1305},
  				},
@@ -535,10 +577,10 @@ index 000000000..8b44ffee3
 +}
 diff --git a/common/tls/utls_spec_chromium.go b/common/tls/utls_spec_chromium.go
 new file mode 100644
-index 000000000..954d92db5
+index 000000000..94d705a2c
 --- /dev/null
 +++ b/common/tls/utls_spec_chromium.go
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,220 @@
 +//go:build with_utls
 +
 +package tls
@@ -546,6 +588,7 @@ index 000000000..954d92db5
 +import (
 +	"crypto/rand"
 +	"encoding/binary"
++	mrand "math/rand/v2"
 +
 +	utls "github.com/metacubex/utls"
 +)
@@ -690,7 +733,18 @@ index 000000000..954d92db5
 +	if trustAnchors {
 +		extensions = append(extensions, trustAnchorsExtension(chrome155TrustAnchorIDs()))
 +	}
-+	extensions = append(extensions, utls.BoringGREASEECH(), &utls.UtlsGREASEExtension{})
++	// BoringSSL pads a ClientHello of 256 to 511 bytes to 512 (RFC 7685), with the padding
++	// extension after the last GREASE one (ssl_add_clienthello_tlsext). The hello of Chrome 155
++	// with its X25519MLKEM768 key share is three times as long, and uTLS writes no padding
++	// extension for it: that hello is byte for byte the one before. Without the key share (a
++	// candidate of the fingerprint fallback) edge159 came to 506 bytes with a name of 15 bytes
++	// and an ECH payload of 144 (1728 - 1222, the recording of 2026-12-17), a hello BoringSSL
++	// would have padded.
++	extensions = append(extensions, utls.BoringGREASEECH(), &utls.UtlsGREASEExtension{}, &utls.UtlsPaddingExtension{GetPaddingLen: utls.BoringPaddingStyle})
++	err = shuffleChromiumExtensions(extensions)
++	if err != nil {
++		return nil, err
++	}
 +	return &utls.ClientHelloSpec{
 +		CipherSuites: []uint16{
 +			utls.GREASE_PLACEHOLDER,
@@ -711,14 +765,198 @@ index 000000000..954d92db5
 +			utls.TLS_RSA_WITH_AES_256_CBC_SHA,
 +		},
 +		CompressionMethods: []uint8{0x0},
-+		Extensions:         utls.ShuffleChromeTLSExtensions(extensions),
++		Extensions:         extensions,
 +	}, nil
 +}
++
++// shuffleChromiumExtensions puts the extensions of a Chromium hello in an order drawn with
++// equal chances among all orders, as BoringSSL does (ssl_setup_extension_permutation, a
++// Fisher-Yates shuffle). What stays in its place is what uTLS keeps in place: the GREASE
++// extensions, the padding, pre_shared_key.
++//
++// utls.ShuffleChromeTLSExtensions keeps the same extensions in place but shuffles the whole
++// list and skips each swap that would move one of them. The orders it gives are not equally
++// likely: of the 17 extensions of the hello of Chrome 155 that move, the server name, which
++// the list holds first after the GREASE, stays first in 11.0% of the hellos against 5.9%, and
++// 1.89 of them stay where they were against 1.00 (a simulation of 300,000 draws). An observer
++// tells such a client from Chrome by its share of hellos with the server name first after
++// some hundreds of them.
++func shuffleChromiumExtensions(extensions []utls.TLSExtension) error {
++	var seed [32]byte
++	_, err := rand.Read(seed[:])
++	if err != nil {
++		return err
++	}
++	movable := make([]int, 0, len(extensions))
++	for index, extension := range extensions {
++		switch extension.(type) {
++		case *utls.UtlsGREASEExtension, *utls.UtlsPaddingExtension, utls.PreSharedKeyExtension:
++		default:
++			movable = append(movable, index)
++		}
++	}
++	mrand.New(mrand.NewChaCha8(seed)).Shuffle(len(movable), func(i, j int) {
++		a, b := movable[i], movable[j]
++		extensions[a], extensions[b] = extensions[b], extensions[a]
++	})
++	return nil
++}
+diff --git a/common/tls/utls_spec_chromium_test.go b/common/tls/utls_spec_chromium_test.go
+new file mode 100644
+index 000000000..d92dfbe9c
+--- /dev/null
++++ b/common/tls/utls_spec_chromium_test.go
+@@ -0,0 +1,137 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"fmt"
++	"math"
++	"strings"
++	"testing"
++
++	utls "github.com/metacubex/utls"
++	"github.com/stretchr/testify/require"
++)
++
++// The extensions of the hellos of chrome and edge159 come in every order with equal chances,
++// as BoringSSL draws them: each extension that moves stands at each of the places between the
++// two GREASE extensions in one hello of n (17 extensions with trust_anchors, 16 without; the
++// padding stays after the last GREASE extension). A
++// count is binomial; the test allows six standard deviations, which one of the 545 counts of
++// a fair shuffle exceeds in about one run of a million. The shuffle of uTLS
++// (utls.ShuffleChromeTLSExtensions) puts the server name first in 11.0% of the hellos instead
++// of 5.9%, some forty deviations off.
++func TestChromiumExtensionOrderUniform(t *testing.T) {
++	for _, trustAnchors := range []bool{true, false} {
++		spec, err := chromium155Spec(trustAnchors)
++		require.NoError(t, err)
++		places := len(spec.Extensions) - 3
++		const perPlace = 2000
++		draws := places * perPlace
++		counts := make(map[string][]int)
++		for range draws {
++			spec, err := chromium155Spec(trustAnchors)
++			require.NoError(t, err)
++			extensions := spec.Extensions
++			require.Len(t, extensions, places+3)
++			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[0])
++			require.IsType(t, &utls.UtlsGREASEExtension{}, extensions[len(extensions)-2])
++			require.IsType(t, &utls.UtlsPaddingExtension{}, extensions[len(extensions)-1])
++			for place, extension := range extensions[1 : len(extensions)-2] {
++				kind := fmt.Sprintf("%T", extension)
++				if counts[kind] == nil {
++					counts[kind] = make([]int, places)
++				}
++				counts[kind][place]++
++			}
++		}
++		require.Len(t, counts, places, "an extension type twice: the counts would mix")
++		p := 1 / float64(places)
++		deviation := math.Sqrt(float64(draws) * p * (1 - p))
++		for kind, byPlace := range counts {
++			for place, count := range byPlace {
++				require.InDelta(t, perPlace, count, 6*deviation, "trust_anchors %v: %s at place %d of %d", trustAnchors, kind, place+1, places)
++			}
++		}
++	}
++}
++
++// What uTLS keeps in place stays in place: the GREASE extensions, the padding, pre_shared_key;
++// the others move.
++func TestShuffleChromiumExtensionsKeepsTheFixed(t *testing.T) {
++	makeList := func() []utls.TLSExtension {
++		return []utls.TLSExtension{
++			&utls.UtlsGREASEExtension{},
++			&utls.SNIExtension{},
++			&utls.ALPNExtension{},
++			&utls.SCTExtension{},
++			&utls.UtlsGREASEExtension{},
++			&utls.StatusRequestExtension{},
++			&utls.UtlsPaddingExtension{},
++			&utls.UtlsPreSharedKeyExtension{},
++		}
++	}
++	original := makeList()
++	moved := make(map[string]bool)
++	for range 200 {
++		extensions := makeList()
++		require.NoError(t, shuffleChromiumExtensions(extensions))
++		for _, fixed := range []int{0, 4, 6, 7} {
++			require.IsType(t, original[fixed], extensions[fixed], "place %d", fixed)
++		}
++		for _, place := range []int{1, 2, 3, 5} {
++			if fmt.Sprintf("%T", extensions[place]) != fmt.Sprintf("%T", original[place]) {
++				moved[fmt.Sprintf("%T", original[place])] = true
++			}
++		}
++	}
++	require.Len(t, moved, 4, "every extension that may move moved at least once in 200 draws")
++}
++
++// A hello of 256 to 511 bytes is padded as BoringSSL pads it (RFC 7685): to 512 bytes, with zeros,
++// the padding extension after the last GREASE one. Such a hello is edge159 without its
++// X25519MLKEM768 key share with a short name. The hellos with the key share, and chrome without
++// it (trust_anchors), are longer and have none.
++func TestChromiumHelloPadding(t *testing.T) {
++	const extensionPadding = 0x0015
++	padded := 0
++	for _, id := range []utls.ClientHelloID{helloChrome155, helloEdge159} {
++		for nameLength := 1; nameLength <= 60; nameLength++ {
++			serverName := strings.Repeat("a", nameLength) + ".test"
++			for _, noMLKEM := range []bool{false, true} {
++				// the GREASE ECH payload is drawn among four lengths
++				for range 4 {
++					uConn, err := newUClient(nil, &utls.Config{ServerName: serverName}, id, false, noMLKEM)
++					require.NoError(t, err)
++					require.NoError(t, uConn.BuildHandshakeState())
++					raw := uConn.HandshakeState.Hello.Raw
++					_, extensions := parseHello(t, raw)
++					paddingAt, lastGREASE := -1, -1
++					for index, extension := range extensions {
++						switch {
++						case extension.kind == extensionPadding:
++							paddingAt = index
++						case isGREASE(extension.kind):
++							lastGREASE = index
++						}
++					}
++					unpadded := len(raw)
++					if paddingAt >= 0 {
++						unpadded -= 4 + len(extensions[paddingAt].data)
++					}
++					name := fmt.Sprintf("%s without X25519MLKEM768 %v, %d bytes unpadded", id.Client, noMLKEM, unpadded)
++					if unpadded < 256 || unpadded > 511 {
++						require.Equal(t, -1, paddingAt, name)
++						require.True(t, noMLKEM || unpadded > 1200, name)
++						continue
++					}
++					padded++
++					require.Equal(t, len(extensions)-1, paddingAt, name)
++					require.Equal(t, lastGREASE+1, paddingAt, name)
++					require.Equal(t, max(512, unpadded+5), len(raw), name)
++					require.Equal(t, make([]byte, len(extensions[paddingAt].data)), extensions[paddingAt].data, name)
++				}
++			}
++		}
++	}
++	require.NotZero(t, padded, "no hello in the window")
++}
 diff --git a/common/tls/utls_spec_test.go b/common/tls/utls_spec_test.go
-index 8c6ef8e4c..0c0961da0 100644
+index 86a9c7a92..be25babd7 100644
 --- a/common/tls/utls_spec_test.go
 +++ b/common/tls/utls_spec_test.go
-@@ -14,11 +14,13 @@ import (
+@@ -7,6 +7,7 @@ import (
+ 	"encoding/binary"
+ 	"net"
+ 	"runtime"
++	"slices"
+ 	"testing"
+ 	"testing/cryptotest"
+ 
+@@ -14,11 +15,13 @@ import (
  	"github.com/stretchr/testify/require"
  )
  
@@ -735,7 +973,7 @@ index 8c6ef8e4c..0c0961da0 100644
  // from a key generation of ours instead of uTLS's HPKE setup (fillGREASEECHKey), drawn after
  // the preset, so the random bytes of this one extension differ (the key, the configuration
  // ID, the choice of the cipher suite and of the payload's length, the payload) and nothing
-@@ -113,7 +115,7 @@ func extensionOf[T utls.TLSExtension](uConn *utls.UConn) (found T, ok bool) {
+@@ -113,7 +116,7 @@ func extensionOf[T utls.TLSExtension](uConn *utls.UConn) (found T, ok bool) {
  // The GREASE ECH key is filled before uTLS would make it with an HPKE setup: 32 bytes, new
  // on every connection, and the hello carries it.
  func TestGREASEECHKeyFilled(t *testing.T) {
@@ -744,7 +982,7 @@ index 8c6ef8e4c..0c0961da0 100644
  		id, err := uTLSClientHelloID(name)
  		require.NoError(t, err, name)
  		var keys [][]byte
-@@ -145,7 +147,7 @@ func TestGREASEECHKeyFilled(t *testing.T) {
+@@ -173,7 +176,7 @@ func TestGREASEECHKeyOfFirefoxIsRandom(t *testing.T) {
  // Firefox sends one X25519 key twice: in the X25519MLKEM768 key share and in the X25519 one.
  // uTLS makes it once from the mark in the specification.
  func TestFirefoxKeyShareReuse(t *testing.T) {
@@ -753,7 +991,7 @@ index 8c6ef8e4c..0c0961da0 100644
  	require.NoError(t, err)
  	require.NoError(t, uConn.BuildHandshakeState())
  	keyShares, has := extensionOf[*utls.KeyShareExtension](uConn)
-@@ -172,7 +174,7 @@ func TestFirefoxKeyShareReuse(t *testing.T) {
+@@ -200,7 +203,7 @@ func TestFirefoxKeyShareReuse(t *testing.T) {
  // dropping the group from a built hello (dropMLKEM), which callers still run and which now
  // changes nothing.
  func TestNewUClientWithoutMLKEM(t *testing.T) {
@@ -762,7 +1000,22 @@ index 8c6ef8e4c..0c0961da0 100644
  		id, err := uTLSClientHelloID(name)
  		require.NoError(t, err, name)
  		cryptotest.SetGlobalRandom(t, 20261216)
-@@ -236,10 +238,11 @@ func firstDifference(a []byte, b []byte) int {
+@@ -241,6 +244,14 @@ func TestNewUClientWithoutMLKEM(t *testing.T) {
+ 		require.Equal(t, len(helloHead(t, name, old.HandshakeState.Hello.Raw)), len(helloHead(t, name, fromSpec)), name)
+ 		_, extensionsOld := parseHello(t, old.HandshakeState.Hello.Raw)
+ 		_, extensionsNew := parseHello(t, fromSpec)
++		// the padding of a hello of 256 to 511 bytes (edge159) goes by its length, which the
++		// payload of the GREASE ECH extension, drawn for each hello, changes
++		withoutPadding := func(extensions []helloExtension) []helloExtension {
++			return slices.DeleteFunc(extensions, func(extension helloExtension) bool {
++				return extension.kind == 0x0015
++			})
++		}
++		extensionsOld, extensionsNew = withoutPadding(extensionsOld), withoutPadding(extensionsNew)
+ 		require.Equal(t, len(extensionsOld), len(extensionsNew), name)
+ 		for i, extension := range extensionsOld {
+ 			require.Equal(t, extension.kind, extensionsNew[i].kind, "%s: extension %d", name, i)
+@@ -264,10 +275,11 @@ func firstDifference(a []byte, b []byte) int {
  }
  
  // Once the handshake state is released, a connection made from the specification holds less
@@ -778,7 +1031,7 @@ index 8c6ef8e4c..0c0961da0 100644
  func TestNewUClientSpecReleased(t *testing.T) {
  	const connections = 2000
  	held := func(name string, create func(config *utls.Config) *utls.UConn) int {
-@@ -272,8 +275,5 @@ func TestNewUClientSpecReleased(t *testing.T) {
+@@ -300,8 +312,5 @@ func TestNewUClientSpecReleased(t *testing.T) {
  		})
  		t.Logf("%s: %d bytes held per connection by ID, %d by specification, %d less", name, byID, bySpec, byID-bySpec)
  		require.Less(t, bySpec, byID, name)

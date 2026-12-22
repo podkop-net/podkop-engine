@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 13 Nov 2026 08:45:15 +0300
+Subject: [PATCH] route, dns: the debug lines of a matched rule, of a question
+ and of an answer's records built only when they are logged
+
+The routers built the description of every matched rule (Rule.String) on each connection and
+DNS query only to choose between two debug texts, whatever the level of the log. The line is now
+a MatchLine value the logger formats when it keeps the entry; the text is unchanged.
+
+0502 of r34, dns: the question of the exchange debug line formatted only when it is logged:
+
+The router logged every query as "exchange <question>" with the question formatted before the
+logger knew its level: at warn the line is dropped, yet each query paid for the String of the
+question and FormatQuestion's replacements (3.3 % of the CPU at DNS saturation on a Cortex-A53).
+dns.QuestionLine formats it when a logger does; a dropped line allocates 2 times instead of 7.
+
+0913 of r34, dns: the text of an answer's records for the log built only when it is logged:
+
+Every answer is logged record by record at info: cached, optimistic,
+exchanged, refreshed and rejected ones. The text of each record was built
+(the record as a string, then FormatQuestion over it) before the logger saw
+the level, so a level above info paid for it on every answer and dropped it,
+on cache hits too.
+
+RecordLine holds the record and formats it when a logger does, as
+QuestionLine does for the question. The lines keep their text.
+
+One cached answer of five records at warn (aarch64, BenchmarkCachedAnswerLog):
+5.75 us and 57 allocations before, 0.70 us and 13 allocations now.
+
+Pdk-Feature: rule-match-log
+Pdk-Zone: core
+Pdk-Layer: 05
+Pdk-Patch: 0501
+---
+ dns/client_log.go             |  10 +--
+ dns/question_line.go          |  27 ++++++++
+ dns/question_line_test.go     | 123 ++++++++++++++++++++++++++++++++++
+ dns/router.go                 |  16 ++---
+ route/route.go                |  14 +---
+ route/rule/match_line.go      |  22 ++++++
+ route/rule/match_line_test.go |  38 +++++++++++
+ 7 files changed, 221 insertions(+), 29 deletions(-)
+ create mode 100644 dns/question_line.go
+ create mode 100644 dns/question_line_test.go
+ create mode 100644 route/rule/match_line.go
+ create mode 100644 route/rule/match_line_test.go
+
+diff --git a/dns/client_log.go b/dns/client_log.go
+index abc726d3c..422dbc6fa 100644
+--- a/dns/client_log.go
++++ b/dns/client_log.go
+@@ -17,7 +17,7 @@ func logCachedResponse(logger logger.ContextLogger, ctx context.Context, respons
+ 	logger.DebugContext(ctx, "cached ", domain, " ", dns.RcodeToString[response.Rcode], " ", ttl)
+ 	for _, recordList := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
+ 		for _, record := range recordList {
+-			logger.InfoContext(ctx, "cached ", dns.Type(record.Header().Rrtype).String(), " ", FormatQuestion(record.String()))
++			logger.InfoContext(ctx, "cached ", RecordLine{record})
+ 		}
+ 	}
+ }
+@@ -30,7 +30,7 @@ func logOptimisticResponse(logger logger.ContextLogger, ctx context.Context, res
+ 	logger.DebugContext(ctx, "optimistic ", domain, " ", dns.RcodeToString[response.Rcode])
+ 	for _, recordList := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
+ 		for _, record := range recordList {
+-			logger.InfoContext(ctx, "optimistic ", dns.Type(record.Header().Rrtype).String(), " ", FormatQuestion(record.String()))
++			logger.InfoContext(ctx, "optimistic ", RecordLine{record})
+ 		}
+ 	}
+ }
+@@ -43,7 +43,7 @@ func logExchangedResponse(logger logger.ContextLogger, ctx context.Context, resp
+ 	logger.DebugContext(ctx, "exchanged ", domain, " ", dns.RcodeToString[response.Rcode], " ", ttl)
+ 	for _, recordList := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
+ 		for _, record := range recordList {
+-			logger.InfoContext(ctx, "exchanged ", dns.Type(record.Header().Rrtype).String(), " ", FormatQuestion(record.String()))
++			logger.InfoContext(ctx, "exchanged ", RecordLine{record})
+ 		}
+ 	}
+ }
+@@ -56,7 +56,7 @@ func logRefreshedResponse(logger logger.ContextLogger, ctx context.Context, resp
+ 	logger.DebugContext(ctx, "refreshed ", domain, " ", dns.RcodeToString[response.Rcode], " ", ttl)
+ 	for _, recordList := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
+ 		for _, record := range recordList {
+-			logger.InfoContext(ctx, "refreshed ", dns.Type(record.Header().Rrtype).String(), " ", FormatQuestion(record.String()))
++			logger.InfoContext(ctx, "refreshed ", RecordLine{record})
+ 		}
+ 	}
+ }
+@@ -67,7 +67,7 @@ func logRejectedResponse(logger logger.ContextLogger, ctx context.Context, respo
+ 	}
+ 	for _, recordList := range [][]dns.RR{response.Answer, response.Ns, response.Extra} {
+ 		for _, record := range recordList {
+-			logger.InfoContext(ctx, "rejected ", dns.Type(record.Header().Rrtype).String(), " ", FormatQuestion(record.String()))
++			logger.InfoContext(ctx, "rejected ", RecordLine{record})
+ 		}
+ 	}
+ }
+diff --git a/dns/question_line.go b/dns/question_line.go
+new file mode 100644
+index 000000000..207303c9d
+--- /dev/null
++++ b/dns/question_line.go
+@@ -0,0 +1,27 @@
++package dns
++
++import (
++	mDNS "github.com/miekg/dns"
++)
++
++// QuestionLine is a question as a log line shows it (FormatQuestion), formatted only when a logger
++// formats it: the path of every query must not pay for a line its level drops.
++type QuestionLine struct {
++	Question mDNS.Question
++}
++
++func (l QuestionLine) String() string {
++	return FormatQuestion(l.Question.String())
++}
++
++// RecordLine is a record of an answer as a log line shows it (its type, then FormatQuestion of the
++// record), formatted only when a logger formats it. Every answer is logged record by record at
++// info, cached answers too, and a level above info drops those lines: the text of each record
++// must not be built first.
++type RecordLine struct {
++	Record mDNS.RR
++}
++
++func (l RecordLine) String() string {
++	return mDNS.Type(l.Record.Header().Rrtype).String() + " " + FormatQuestion(l.Record.String())
++}
+diff --git a/dns/question_line_test.go b/dns/question_line_test.go
+new file mode 100644
+index 000000000..248c63e51
+--- /dev/null
++++ b/dns/question_line_test.go
+@@ -0,0 +1,123 @@
++package dns
++
++import (
++	"context"
++	"io"
++	"testing"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	F "github.com/sagernet/sing/common/format"
++	"github.com/sagernet/sing/common/logger"
++
++	mDNS "github.com/miekg/dns"
++)
++
++func TestQuestionLine(t *testing.T) {
++	question := mDNS.Question{Name: "example.org.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}
++	if got, want := F.ToString("exchange ", QuestionLine{question}), "exchange "+FormatQuestion(question.String()); got != want {
++		t.Fatalf("line %q, want %q", got, want)
++	}
++	// at warn the debug line is dropped before its arguments are formatted: the question costs
++	// nothing, where the eager form formats it every time
++	factory, err := log.New(log.Options{Context: context.Background(), Options: option.LogOptions{Level: "warn"}, DefaultWriter: io.Discard})
++	if err != nil {
++		t.Fatal(err)
++	}
++	dnsLogger := factory.NewLogger("dns")
++	ctx := context.Background()
++	lazy := testing.AllocsPerRun(200, func() {
++		dnsLogger.DebugContext(ctx, "exchange ", QuestionLine{question})
++	})
++	eager := testing.AllocsPerRun(200, func() {
++		dnsLogger.DebugContext(ctx, "exchange ", FormatQuestion(question.String()))
++	})
++	if lazy >= eager {
++		t.Fatalf("allocations a dropped line: lazy %v, eager %v", lazy, eager)
++	}
++	t.Logf("allocations a dropped debug line: lazy %v, eager %v", lazy, eager)
++}
++
++func testAnswer(t testing.TB) *mDNS.Msg {
++	response := new(mDNS.Msg)
++	response.SetQuestion("example.org.", mDNS.TypeA)
++	for _, text := range []string{
++		"example.org. 300 IN CNAME edge.example.net.",
++		"edge.example.net. 60 IN A 192.0.2.1",
++		"edge.example.net. 60 IN A 192.0.2.2",
++		"edge.example.net. 60 IN AAAA 2001:db8::1",
++		"example.org. 300 IN HTTPS 1 . alpn=\"h3,h2\" ipv4hint=192.0.2.1",
++	} {
++		record, err := mDNS.NewRR(text)
++		if err != nil {
++			t.Fatal(err)
++		}
++		response.Answer = append(response.Answer, record)
++	}
++	return response
++}
++
++// The record lines keep their text (the type, a space, the record as FormatQuestion shows it), and
++// at warn, podkop's level, an answer's lines cost no formatting.
++func TestRecordLine(t *testing.T) {
++	response := testAnswer(t)
++	for _, record := range response.Answer {
++		want := "cached " + mDNS.Type(record.Header().Rrtype).String() + " " + FormatQuestion(record.String())
++		if got := F.ToString("cached ", RecordLine{record}); got != want {
++			t.Fatalf("line %q, want %q", got, want)
++		}
++	}
++	dnsLogger := warnLogger(t)
++	ctx := context.Background()
++	lazy := testing.AllocsPerRun(200, func() {
++		logCachedResponse(dnsLogger, ctx, response, 60)
++	})
++	eager := testing.AllocsPerRun(200, func() {
++		logCachedResponseEager(dnsLogger, ctx, response, 60)
++	})
++	if lazy*4 > eager {
++		t.Fatalf("allocations of a cached answer's dropped lines: lazy %v, eager %v", lazy, eager)
++	}
++	t.Logf("allocations of a cached answer's dropped lines (5 records): lazy %v, eager %v", lazy, eager)
++}
++
++// warnLogger: a logger at podkop's level.
++func warnLogger(t testing.TB) logger.ContextLogger {
++	factory, err := log.New(log.Options{Context: context.Background(), Options: option.LogOptions{Level: "warn"}, DefaultWriter: io.Discard})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return factory.NewLogger("dns")
++}
++
++// logCachedResponseEager is logCachedResponse as it was: the text of every record built before the
++// logger sees the level.
++func logCachedResponseEager(l logger.ContextLogger, ctx context.Context, response *mDNS.Msg, ttl int) {
++	domain := FqdnToDomain(response.Question[0].Name)
++	l.DebugContext(ctx, "cached ", domain, " ", mDNS.RcodeToString[response.Rcode], " ", ttl)
++	for _, recordList := range [][]mDNS.RR{response.Answer, response.Ns, response.Extra} {
++		for _, record := range recordList {
++			l.InfoContext(ctx, "cached ", mDNS.Type(record.Header().Rrtype).String(), " ", FormatQuestion(record.String()))
++		}
++	}
++}
++
++// BenchmarkCachedAnswerLog: the log lines of one cached answer of five records at warn, as they
++// were (eager) and as they are (lazy).
++func BenchmarkCachedAnswerLog(b *testing.B) {
++	response := testAnswer(b)
++	dnsLogger := warnLogger(b)
++	ctx := context.Background()
++	b.Run("eager", func(b *testing.B) {
++		b.ReportAllocs()
++		for i := 0; i < b.N; i++ {
++			logCachedResponseEager(dnsLogger, ctx, response, 60)
++		}
++	})
++	b.Run("lazy", func(b *testing.B) {
++		b.ReportAllocs()
++		for i := 0; i < b.N; i++ {
++			logCachedResponse(dnsLogger, ctx, response, 60)
++		}
++	})
++}
+diff --git a/dns/router.go b/dns/router.go
+index a81f9c6aa..cde45a3ab 100644
+--- a/dns/router.go
++++ b/dns/router.go
+@@ -316,11 +316,7 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak
+ 		metadata.ResetRuleCache()
+ 		metadata.DestinationAddressMatchFromResponse = false
+ 		if currentRule.LegacyPreMatch(metadata) {
+-			if ruleDescription := currentRule.String(); ruleDescription != "" {
+-				r.logger.DebugContext(ctx, "match[", currentRuleIndex, "] ", currentRule, " => ", currentRule.Action())
+-			} else {
+-				r.logger.DebugContext(ctx, "match[", currentRuleIndex, "] => ", currentRule.Action())
+-			}
++			r.logger.DebugContext(ctx, R.MatchLine{Prefix: "match", Index: currentRuleIndex, Rule: currentRule})
+ 			switch action := currentRule.Action().(type) {
+ 			case *R.RuleActionDNSRoute:
+ 				transport, loaded := r.transport.Transport(action.Server)
+@@ -436,11 +432,7 @@ func (r *Router) resolveDNSRoute(server string, routeOptions R.RuleActionDNSRout
+ }
+ 
+ func (r *Router) logRuleMatch(ctx context.Context, ruleIndex int, currentRule adapter.DNSRule) {
+-	if ruleDescription := currentRule.String(); ruleDescription != "" {
+-		r.logger.DebugContext(ctx, "match[", ruleIndex, "] ", currentRule, " => ", currentRule.Action())
+-	} else {
+-		r.logger.DebugContext(ctx, "match[", ruleIndex, "] => ", currentRule.Action())
+-	}
++	r.logger.DebugContext(ctx, R.MatchLine{Prefix: "match", Index: ruleIndex, Rule: currentRule})
+ }
+ 
+ type exchangeWithRulesResult struct {
+@@ -1100,7 +1092,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
+ 		}, nil
+ 	}
+ 	if isResolverDiscoveryQuery(message.Question[0]) {
+-		r.logger.DebugContext(ctx, "rejected resolver discovery query ", FormatQuestion(message.Question[0].String()))
++		r.logger.DebugContext(ctx, "rejected resolver discovery query ", QuestionLine{message.Question[0]})
+ 		return nil, &mDNS.Msg{
+ 			MsgHdr: mDNS.MsgHdr{
+ 				Id:                 message.Id,
+@@ -1120,7 +1112,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
+ 	rules := r.rules
+ 	legacyDNSMode := r.legacyDNSMode
+ 	r.rulesAccess.RUnlock()
+-	r.logger.DebugContext(ctx, "exchange ", FormatQuestion(message.Question[0].String()))
++	r.logger.DebugContext(ctx, "exchange ", QuestionLine{message.Question[0]})
+ 	ctx, metadata := adapter.ExtendContext(ctx)
+ 	metadata.Destination = M.Socksaddr{}
+ 	metadata.QueryType = message.Question[0].Qtype
+diff --git a/route/route.go b/route/route.go
+index e6858b25d..64bbeb796 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -378,12 +378,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
+ 		if !currentRule.Match(&metadata) {
+ 			continue
+ 		}
+-		ruleDescription := currentRule.String()
+-		if ruleDescription != "" {
+-			r.logger.DebugContext(ctx, "pre-match[", currentRuleIndex, "] ", currentRule, " => ", currentRule.Action())
+-		} else {
+-			r.logger.DebugContext(ctx, "pre-match[", currentRuleIndex, "] => ", currentRule.Action())
+-		}
++		r.logger.DebugContext(ctx, R.MatchLine{Prefix: "pre-match", Index: currentRuleIndex, Rule: currentRule})
+ 		switch action := currentRule.Action().(type) {
+ 		case *R.RuleActionSniff:
+ 			if metadata.Network == N.NetworkICMP {
+@@ -727,12 +722,7 @@ match:
+ 		if !currentRule.Match(metadata) {
+ 			continue
+ 		}
+-		ruleDescription := currentRule.String()
+-		if ruleDescription != "" {
+-			r.logger.DebugContext(ctx, "match[", currentRuleIndex, "] ", currentRule, " => ", currentRule.Action())
+-		} else {
+-			r.logger.DebugContext(ctx, "match[", currentRuleIndex, "] => ", currentRule.Action())
+-		}
++		r.logger.DebugContext(ctx, R.MatchLine{Prefix: "match", Index: currentRuleIndex, Rule: currentRule})
+ 		var routeOptions *R.RuleActionRouteOptions
+ 		switch action := currentRule.Action().(type) {
+ 		case *R.RuleActionRoute:
+diff --git a/route/rule/match_line.go b/route/rule/match_line.go
+new file mode 100644
+index 000000000..b47212e31
+--- /dev/null
++++ b/route/rule/match_line.go
+@@ -0,0 +1,22 @@
++package rule
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	F "github.com/sagernet/sing/common/format"
++)
++
++// MatchLine is the debug line of a matched rule, built only when a logger formats it: the
++// description of a rule is a long string, and the connection and query paths must not pay
++// for it at a level that drops the line.
++type MatchLine struct {
++	Prefix string
++	Index  int
++	Rule   adapter.Rule
++}
++
++func (l MatchLine) String() string {
++	if ruleDescription := l.Rule.String(); ruleDescription != "" {
++		return F.ToString(l.Prefix, "[", l.Index, "] ", ruleDescription, " => ", l.Rule.Action())
++	}
++	return F.ToString(l.Prefix, "[", l.Index, "] => ", l.Rule.Action())
++}
+diff --git a/route/rule/match_line_test.go b/route/rule/match_line_test.go
+new file mode 100644
+index 000000000..5f743bff1
+--- /dev/null
++++ b/route/rule/match_line_test.go
+@@ -0,0 +1,38 @@
++package rule
++
++import (
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	F "github.com/sagernet/sing/common/format"
++)
++
++type matchLineRule struct {
++	adapter.Rule
++	description string
++	described   *int
++}
++
++func (r matchLineRule) String() string {
++	*r.described++
++	return r.description
++}
++
++func (r matchLineRule) Action() adapter.RuleAction {
++	return &RuleActionReject{Method: "default"}
++}
++
++func TestMatchLine(t *testing.T) {
++	t.Parallel()
++	var described int
++	line := MatchLine{"match", 3, matchLineRule{description: "domain_suffix=example.org", described: &described}}
++	if described != 0 {
++		t.Fatalf("the rule was described before the line was formatted")
++	}
++	if got, want := F.ToString(line), "match[3] domain_suffix=example.org => reject"; got != want {
++		t.Fatalf("line %q, want %q", got, want)
++	}
++	if got, want := F.ToString(MatchLine{"pre-match", 0, matchLineRule{described: &described}}), "pre-match[0] => reject"; got != want {
++		t.Fatalf("line %q, want %q", got, want)
++	}
++}
+-- 
+2.53.0
+

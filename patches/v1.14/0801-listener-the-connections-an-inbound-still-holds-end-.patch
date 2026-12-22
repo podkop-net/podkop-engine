@@ -1,8 +1,7 @@
-From 18121a03afde993d0b55baf78d80bcd982dcc5a9 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Tue, 24 Nov 2026 23:26:55 +0300
-Subject: [PATCH 72/94] listener: the connections an inbound still holds end
- with it
+Subject: [PATCH] listener: the connections an inbound still holds end with it
 
 A TCP connection a listener accepted is ended by what the router dialed for it, or by its peer. One
 whose inbound still holds it has nothing dialed: a client of an HTTP proxy between two requests of a
@@ -27,6 +26,7 @@ A patch of its own (0801).
 Pdk-Feature: listener-held
 Pdk-Zone: core
 Pdk-Layer: 08
+Pdk-Patch: 0801
 ---
  common/listener/listener.go               |   5 +-
  common/listener/listener_accepted.go      |  64 +++++++++++

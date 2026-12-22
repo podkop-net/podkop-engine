@@ -1,8 +1,8 @@
-From 5e04c77998af4f1ef8f053a5d327b58acd123923 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 06/94] route, hooks in upstream files: the DNS of a NAT
- session answered off the reading loop
+Subject: [PATCH] route, hooks in upstream files: the DNS of a NAT session
+ answered off the reading loop
 
 The lines of upstream files that "route: the DNS of a NAT session answered off the reading loop"
 needs; the feature itself is its patch of layer 03, in files of its own.
@@ -10,6 +10,7 @@ needs; the feature itself is its patch of layer 03, in files of its own.
 Pdk-Feature: dns-nat
 Pdk-Zone: core
 Pdk-Layer: 02
+Pdk-Patch: 0202
 ---
  route/dns.go | 10 +++++++---
  1 file changed, 7 insertions(+), 3 deletions(-)

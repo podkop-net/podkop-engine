@@ -1,8 +1,7 @@
-From 672543f82e2d3dce6349fb6df4028438778227e1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 46/94] urltest: the group of this fork, in a package of its
- own
+Subject: [PATCH] urltest: the group of this fork, in a package of its own
 
 The urltest group of podkop-engine in protocol/group/urltestgroup, registered for the type urltest
 in place of upstream's (protocol/group/urltest.go stays as upstream has it): one tester for all
@@ -92,6 +91,7 @@ Since r33:
 Pdk-Feature: urltest
 Pdk-Zone: groups
 Pdk-Layer: 04
+Pdk-Patch: 0410
 ---
  common/urltest/download.go                    |  208 ++++
  common/urltest/download_test.go               |  240 ++++

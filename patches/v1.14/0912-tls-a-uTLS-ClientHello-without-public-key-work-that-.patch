@@ -1,7 +1,7 @@
-From f584907e6dc3824bdca9e04b3ffe638c9170aa9d Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Wed, 16 Dec 2026 13:45:32 +0300
-Subject: [PATCH 85/94] tls: a uTLS ClientHello without public-key work that is
+Subject: [PATCH] tls: a uTLS ClientHello without public-key work that is
  thrown away
 
 Three things a uTLS hello did on every connection and discarded:
@@ -32,19 +32,42 @@ hello without X25519MLKEM768, built the way its callers build it.
 Measured on a Filogic 820 (2026-12-16): the GREASE setup alone is 1.2 ms of
 the 15.3 ms the engine spends on a REALITY connection.
 
+0917 of r34, tls: the GREASE ECH key of a Firefox hello is random bytes, as Firefox sends it:
+
+Since r33 the engine fills the encapsulated key of the GREASE ECH extension itself, with the
+public key of a fresh X25519 key pair (fillGREASEECHKey), for every fingerprint: BoringSSL
+makes the key of its GREASE so, and uTLS took the key from a whole HPKE setup. Firefox sends
+random bytes there. An X25519 key is a number below 2^255 written from the low byte, so the
+top bit of its last byte is never set; in the hellos recorded on 2026-12-17 it was set in 11
+of 20 of Firefox 162.0.1 and 148.0, in none of the 37 Firefox hellos of uTLS (podkop-engine
+r33 and Xray-core 26.11.9 alike) and in none of the 35 of Chrome 159 and Edge 159. An
+observer that reads the bit tells the firefox of uTLS from Firefox after a few hellos.
+
+The hellos of Firefox now get 32 random bytes; the others keep the X25519 key. A Firefox
+connection is spared the scalar multiplication of the key pair, about 0.6 ms on a Filogic 820
+(the micro-benchmark of 2026-12-16).
+
+Test: TestGREASEECHKeyOfFirefoxIsRandom, 64 hellos of each: the bit set in some firefox keys
+and clear in others, never set in the keys of chrome, edge159 and chrome_pq; with the X25519
+key for firefox (the control) it fails.
+
+The test of the uTLS copy (0914 of r34, now in 0002), the case p256 of TestNewUClientHandshake, is
+here: it needs the test this patch makes.
+
 Pdk-Feature: utls-hello-keys
 Pdk-Zone: protocols
 Pdk-Layer: 09
+Pdk-Patch: 0912
 ---
  common/tls/hello_watch_linux_test.go |   2 +-
  common/tls/reality_client.go         |   2 +-
  common/tls/utls_cipher_order_test.go |   2 +-
  common/tls/utls_client.go            |   2 +-
  common/tls/utls_fallback_test.go     |   2 +-
- common/tls/utls_handshake_test.go    | 137 +++++++++++++++++++
- common/tls/utls_spec.go              | 112 +++++++++++-----
- common/tls/utls_spec_test.go         | 189 ++++++++++++++++++++++++++-
- 8 files changed, 406 insertions(+), 42 deletions(-)
+ common/tls/utls_handshake_test.go    | 142 ++++++++++++++++++
+ common/tls/utls_spec.go              | 127 ++++++++++++----
+ common/tls/utls_spec_test.go         | 217 ++++++++++++++++++++++++++-
+ 8 files changed, 454 insertions(+), 42 deletions(-)
  create mode 100644 common/tls/utls_handshake_test.go
 
 diff --git a/common/tls/hello_watch_linux_test.go b/common/tls/hello_watch_linux_test.go
@@ -74,10 +97,10 @@ index debbed2f2..b23b13755 100644
  		return nil, err
  	}
 diff --git a/common/tls/utls_cipher_order_test.go b/common/tls/utls_cipher_order_test.go
-index e4e578394..f57717025 100644
+index 39c16bb3f..7eeebe1a2 100644
 --- a/common/tls/utls_cipher_order_test.go
 +++ b/common/tls/utls_cipher_order_test.go
-@@ -88,7 +88,7 @@ func buildHello(t *testing.T, name string, chachaFirst bool) []byte {
+@@ -93,7 +93,7 @@ func buildHello(t *testing.T, name string, chachaFirst bool) []byte {
  	id, err := uTLSClientHelloID(name)
  	require.NoError(t, err, name)
  	cryptotest.SetGlobalRandom(t, 20261205)
@@ -87,10 +110,10 @@ index e4e578394..f57717025 100644
  	require.NoError(t, uConn.BuildHandshakeState(), name)
  	return uConn.HandshakeState.Hello.Raw
 diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
-index 7bff2d8d3..12c071f37 100644
+index cd1976a1e..c08076ce1 100644
 --- a/common/tls/utls_client.go
 +++ b/common/tls/utls_client.go
-@@ -106,7 +106,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
+@@ -107,7 +107,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -100,10 +123,10 @@ index 7bff2d8d3..12c071f37 100644
  		return nil, err
  	}
 diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
-index 3404de52f..3a949817c 100644
+index 2962e097c..09a3af9d9 100644
 --- a/common/tls/utls_fallback_test.go
 +++ b/common/tls/utls_fallback_test.go
-@@ -859,7 +859,7 @@ func TestUTLSFallbackCache(t *testing.T) {
+@@ -1007,7 +1007,7 @@ func TestUTLSFallbackCache(t *testing.T) {
  // The ClientHello without the X25519MLKEM768 key share: the group is gone from the supported
  // groups and the key shares, X25519 stays, and the ClientHello fits a segment.
  func TestDropMLKEM(t *testing.T) {
@@ -114,10 +137,10 @@ index 3404de52f..3a949817c 100644
  	groups := func() (shares []utls.CurveID, supported []utls.CurveID) {
 diff --git a/common/tls/utls_handshake_test.go b/common/tls/utls_handshake_test.go
 new file mode 100644
-index 000000000..6ad7af6bd
+index 000000000..b6a2dbd01
 --- /dev/null
 +++ b/common/tls/utls_handshake_test.go
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,142 @@
 +//go:build with_utls
 +
 +package tls
@@ -142,8 +165,12 @@ index 000000000..6ad7af6bd
 +
 +// The hellos whose keys are made another way than before complete a TLS 1.3 handshake with
 +// the keys they announce, against the standard library's server: with the hybrid share, with
-+// the X25519 share alone (for Firefox the key it shares with the hybrid one), and as the
-+// fallback hello without X25519MLKEM768, built the way its callers build it.
++// the X25519 share alone (for Firefox the key it shares with the hybrid one), as the
++// fallback hello without X25519MLKEM768, built the way its callers build it, and with P-256.
++// Firefox sends a P-256 share of its own; uTLS kept the private key of the first classical
++// share only, and a server that picked the P-256 one failed the handshake ("tls: invalid
++// server key share") until podkop-net/utls v1.9.0-alpha.1-pdk.1. The others offer P-256
++// without a share and get to it through a HelloRetryRequest.
 +func TestNewUClientHandshake(t *testing.T) {
 +	certificate := handshakeCertificate(t)
 +	for _, name := range []string{"chrome", "firefox", "safari", "edge"} {
@@ -157,6 +184,7 @@ index 000000000..6ad7af6bd
 +			{"hybrid", false, stdtls.X25519MLKEM768},
 +			{"x25519", false, stdtls.X25519},
 +			{"fallback", true, stdtls.X25519},
++			{"p256", false, stdtls.CurveP256},
 +		} {
 +			t.Run(name+"/"+test.label, func(t *testing.T) {
 +				spec, err := utls.UTLSIdToSpec(id)
@@ -256,7 +284,7 @@ index 000000000..6ad7af6bd
 +	return stdtls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 +}
 diff --git a/common/tls/utls_spec.go b/common/tls/utls_spec.go
-index e2862a257..5a6d5a9ff 100644
+index e2862a257..f9edcd03d 100644
 --- a/common/tls/utls_spec.go
 +++ b/common/tls/utls_spec.go
 @@ -3,6 +3,8 @@
@@ -284,7 +312,7 @@ index e2862a257..5a6d5a9ff 100644
  	var spec *utls.ClientHelloSpec
  	switch {
  	case id == helloFirefox148:
-@@ -51,17 +58,77 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chach
+@@ -51,17 +58,92 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, chach
  			orderWithoutAESHardware(spec)
  		}
  	}
@@ -298,7 +326,7 @@ index e2862a257..5a6d5a9ff 100644
  	}
 -	if id == helloFirefox148 {
 -		reuseHybridX25519KeyShare(uConn)
-+	err = fillGREASEECHKey(uConn.Extensions)
++	err = fillGREASEECHKey(uConn.Extensions, id.Client == helloFirefox148.Client)
 +	if err != nil {
 +		return nil, err
  	}
@@ -315,10 +343,25 @@ index e2862a257..5a6d5a9ff 100644
 +// makes it for its own GREASE. It is made after ApplyPreset, so what the preset draws (the
 +// key shares, the random, the session ID, the order of Chrome's extensions) is drawn as
 +// before.
-+func fillGREASEECHKey(extensions []utls.TLSExtension) error {
++//
++// Firefox fills the field with random bytes (random: the hello of Firefox). An X25519 key is
++// a number below 2^255 written from the low byte: the top bit of its last byte is never set.
++// In the hellos recorded on 2026-12-17 that bit was set in 11 of 20 of Firefox 162.0.1 and
++// 148.0, in none of 37 of the Firefox hellos of uTLS (podkop-engine r33, Xray-core 26.11.9),
++// in none of 35 of Chrome 159 and Edge 159. Random bytes also spare the scalar
++// multiplication of a key pair (about 0.6 ms on a Filogic 820).
++func fillGREASEECHKey(extensions []utls.TLSExtension, random bool) error {
 +	for _, extension := range extensions {
 +		grease, isGREASE := extension.(*utls.GREASEEncryptedClientHelloExtension)
 +		if !isGREASE || len(grease.EncapsulatedKey) > 0 {
++			continue
++		}
++		if random {
++			grease.EncapsulatedKey = make([]byte, 32)
++			_, err := rand.Read(grease.EncapsulatedKey)
++			if err != nil {
++				return err
++			}
 +			continue
 +		}
 +		key, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -364,7 +407,7 @@ index e2862a257..5a6d5a9ff 100644
  // randomizedSpec is the "randomized" Client Hello of this process, as uTLS builds it from
  // the seed, with the X25519MLKEM768 key share sent exactly when the group is offered (as
  // proposed in refraction-networking/utls#415). uTLS draws the two independently: a group
-@@ -100,28 +167,9 @@ func randomizedSpec(id utls.ClientHelloID, nextProtos []string) (*utls.ClientHel
+@@ -100,28 +182,9 @@ func randomizedSpec(id utls.ClientHelloID, nextProtos []string) (*utls.ClientHel
  	return &spec, nil
  }
  
@@ -396,7 +439,7 @@ index e2862a257..5a6d5a9ff 100644
  func firefox148Spec() *utls.ClientHelloSpec {
  	return &utls.ClientHelloSpec{
  		TLSVersMin: utls.VersionTLS12,
-@@ -169,11 +217,13 @@ func firefox148Spec() *utls.ClientHelloSpec {
+@@ -169,11 +232,13 @@ func firefox148Spec() *utls.ClientHelloSpec {
  				utls.ECDSAWithSHA1,
  			}},
  			&utls.SCTExtension{},
@@ -416,7 +459,7 @@ index e2862a257..5a6d5a9ff 100644
  				utls.VersionTLS13,
  				utls.VersionTLS12,
 diff --git a/common/tls/utls_spec_test.go b/common/tls/utls_spec_test.go
-index 435569d3e..8c6ef8e4c 100644
+index 435569d3e..86a9c7a92 100644
 --- a/common/tls/utls_spec_test.go
 +++ b/common/tls/utls_spec_test.go
 @@ -4,6 +4,7 @@ package tls
@@ -453,7 +496,7 @@ index 435569d3e..8c6ef8e4c 100644
  			require.NoError(t, err, name)
  			return uConn
  		}
-@@ -45,7 +50,179 @@ func TestNewUClientHelloUnchanged(t *testing.T) {
+@@ -45,7 +50,207 @@ func TestNewUClientHelloUnchanged(t *testing.T) {
  			again := build(makeByID)
  			require.True(t, bytes.Equal(byID, again), "%s: the test is not deterministic, two hellos by ID differ: %d and %d bytes, first difference at byte %d", name, len(byID), len(again), firstDifference(byID, again))
  			bySpec := build(makeBySpec)
@@ -550,6 +593,34 @@ index 435569d3e..8c6ef8e4c 100644
 +	}
 +}
 +
++// The GREASE ECH key of the hellos of Firefox is random bytes, as Firefox sends it; the one of
++// the Chrome family an X25519 key, as BoringSSL sends it. The top bit of the last byte tells
++// them apart: never set in an X25519 key, set in half of the random keys (all 64 keys of
++// firefox alike by chance: once in 2^63).
++func TestGREASEECHKeyOfFirefoxIsRandom(t *testing.T) {
++	for _, name := range []string{"firefox", "chrome", "edge159", "chrome_pq"} {
++		id, err := uTLSClientHelloID(name)
++		require.NoError(t, err, name)
++		var set int
++		for range 64 {
++			uConn, err := newUClient(nil, &utls.Config{ServerName: "example.com"}, id, false, false)
++			require.NoError(t, err, name)
++			grease, has := extensionOf[*utls.GREASEEncryptedClientHelloExtension](uConn)
++			require.True(t, has, "%s: no GREASE ECH extension", name)
++			require.Len(t, grease.EncapsulatedKey, 32, name)
++			if grease.EncapsulatedKey[31]&0x80 != 0 {
++				set++
++			}
++		}
++		if name == "firefox" {
++			require.NotZero(t, set, "%s: the key is an X25519 key", name)
++			require.NotEqual(t, 64, set, name)
++		} else {
++			require.Zero(t, set, "%s: the key is not an X25519 key", name)
++		}
++	}
++}
++
 +// Firefox sends one X25519 key twice: in the X25519MLKEM768 key share and in the X25519 one.
 +// uTLS makes it once from the mark in the specification.
 +func TestFirefoxKeyShareReuse(t *testing.T) {
@@ -634,7 +705,7 @@ index 435569d3e..8c6ef8e4c 100644
  		}
  	}
  }
-@@ -89,7 +266,7 @@ func TestNewUClientSpecReleased(t *testing.T) {
+@@ -89,7 +294,7 @@ func TestNewUClientSpecReleased(t *testing.T) {
  			return utls.UClient(nil, config, id)
  		})
  		bySpec := held(name, func(config *utls.Config) *utls.UConn {

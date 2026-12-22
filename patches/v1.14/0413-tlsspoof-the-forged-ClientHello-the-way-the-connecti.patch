@@ -1,8 +1,8 @@
-From 02f6d842147b35ed780ad2c21f33320faa90d949 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 49/94] tlsspoof: the forged ClientHello the way the connection
- goes, REALITY takes it
+Subject: [PATCH] tlsspoof: the forged ClientHello the way the connection goes,
+ REALITY takes it
 
 The forged ClientHello of tls.spoof goes out the way the connection goes and nothing else does;
 REALITY takes the spoof options.
@@ -12,21 +12,122 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
   94d0be40d reality: take the tls spoof options
   0b4b1e56c tlsspoof: what the review of the forged ClientHello showed
 
+Since r35 this patch has the lines of tls.spoof that sat in the patches beside it: REALITY no longer
+refuses the options (0401), the forged ClientHello goes before the real one on its connection
+(0417), and spoofingConfig tells which client configurations may send one (0414). The refusal of
+tls.spoof through a detour to a proxy outbound stays in the dial loop of 0414.
+
 Pdk-Feature: tlsspoof
 Pdk-Zone: protocols
 Pdk-Layer: 04
+Pdk-Patch: 0413
 ---
+ common/tls/client.go                     |  10 +
+ common/tls/ech.go                        |   6 +
+ common/tls/ktls.go                       |   6 +
+ common/tls/reality_client.go             |  13 +-
  common/tls/reality_spoof_test.go         |  36 ++++
+ common/tls/utls_client.go                |   4 +
  common/tlsspoof/endpoints.go             |   5 +-
  common/tlsspoof/integration_unix_test.go |  10 +
  common/tlsspoof/packet_vectors_test.go   |  46 +++++
  common/tlsspoof/raw_linux.go             | 206 ++++++++++++++------
  common/tlsspoof/raw_linux_test.go        | 236 +++++++++++++++++++++++
- 6 files changed, 482 insertions(+), 57 deletions(-)
+ 11 files changed, 518 insertions(+), 60 deletions(-)
  create mode 100644 common/tls/reality_spoof_test.go
  create mode 100644 common/tlsspoof/packet_vectors_test.go
  create mode 100644 common/tlsspoof/raw_linux_test.go
 
+diff --git a/common/tls/client.go b/common/tls/client.go
+index 1d4826501..5d6c594f9 100644
+--- a/common/tls/client.go
++++ b/common/tls/client.go
+@@ -43,6 +43,16 @@ func parseTLSSpoofOptions(serverName string, options option.OutboundTLSOptions)
+ 	return spoof, method, nil
+ }
+ 
++// spoofingConfig is a client configuration that may send a forged ClientHello first
++// (podkop-engine). A configuration that wraps another answers for it.
++type spoofingConfig interface {
++	spoofs() bool
++}
++
++func (c *STDClientConfig) spoofs() bool {
++	return c.spoof != ""
++}
++
+ func applyTLSSpoof(conn net.Conn, spoof string, method tlsspoof.Method) (net.Conn, error) {
+ 	if spoof == "" {
+ 		return conn, nil
+diff --git a/common/tls/ech.go b/common/tls/ech.go
+index 97b7d7c81..187b40f57 100644
+--- a/common/tls/ech.go
++++ b/common/tls/ech.go
+@@ -263,6 +263,12 @@ func (s *ECHClientConfig) Clone() Config {
+ 	}
+ }
+ 
++// spoofs answers for the configuration it wraps (podkop-engine).
++func (s *ECHClientConfig) spoofs() bool {
++	spoofing, canSpoof := s.ECHCapableConfig.(spoofingConfig)
++	return canSpoof && spoofing.spoofs()
++}
++
+ func UnmarshalECHKeys(raw []byte) ([]tls.EncryptedClientHelloKey, error) {
+ 	var keys []tls.EncryptedClientHelloKey
+ 	rawString := cryptobyte.String(raw)
+diff --git a/common/tls/ktls.go b/common/tls/ktls.go
+index dd564f534..8f8a24a96 100644
+--- a/common/tls/ktls.go
++++ b/common/tls/ktls.go
+@@ -38,6 +38,12 @@ func (w *KTLSClientConfig) Clone() Config {
+ 	}
+ }
+ 
++// spoofs answers for the configuration it wraps (podkop-engine).
++func (w *KTLSClientConfig) spoofs() bool {
++	spoofing, canSpoof := w.Config.(spoofingConfig)
++	return canSpoof && spoofing.spoofs()
++}
++
+ type KTlSServerConfig struct {
+ 	ServerConfig
+ 	logger             logger.ContextLogger
+diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
+index 83a106ee4..904c3ba83 100644
+--- a/common/tls/reality_client.go
++++ b/common/tls/reality_client.go
+@@ -57,9 +57,6 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+ 	if options.UTLS == nil || !options.UTLS.Enabled {
+ 		return nil, E.New("uTLS is required by reality client")
+ 	}
+-	if options.Spoof != "" || options.SpoofMethod != "" {
+-		return nil, E.New("spoof is unsupported in reality")
+-	}
+ 
+ 	classicFingerprint, err := checkRealityFingerprint(options.UTLS.Fingerprint)
+ 	if err != nil {
+@@ -161,6 +158,12 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+ 	uConfig.InsecureSkipVerify = true
+ 	uConfig.SessionTicketsDisabled = true
+ 	uConfig.VerifyPeerCertificate = verifier.VerifyPeerCertificate
++	// the forged ClientHello goes before the real one on the same connection, as with any
++	// other TLS client; REALITY authenticates by the real one
++	conn, err := applyTLSSpoof(conn, e.uClient.spoof, e.uClient.spoofMethod)
++	if err != nil {
++		return nil, err
++	}
+ 	uConn, err := newUClient(conn, uConfig, e.uClient.id)
+ 	if err != nil {
+ 		return nil, err
+@@ -384,3 +387,7 @@ func (c *realityClientConnWrapper) ReaderReplaceable() bool {
+ func (c *realityClientConnWrapper) WriterReplaceable() bool {
+ 	return false
+ }
++
++func (e *RealityClientConfig) spoofs() bool {
++	return e.uClient.spoof != ""
++}
 diff --git a/common/tls/reality_spoof_test.go b/common/tls/reality_spoof_test.go
 new file mode 100644
 index 000000000..8151dd42c
@@ -68,6 +169,18 @@ index 000000000..8151dd42c
 +	options.SpoofMethod = "wrong-everything"
 +	_, err = NewClient(context.Background(), logger, "192.0.2.1", options)
 +	require.ErrorContains(t, err, "unknown method")
++}
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index 7ac276e0f..9394d8ede 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -456,3 +456,7 @@ func uTLSClientHelloID(name string) (utls.ClientHelloID, error) {
+ 		return utls.ClientHelloID{}, E.New("unknown uTLS fingerprint: ", name)
+ 	}
+ }
++
++func (c *UTLSClientConfig) spoofs() bool {
++	return c.spoof != ""
 +}
 diff --git a/common/tlsspoof/endpoints.go b/common/tlsspoof/endpoints.go
 index 2cc8df122..74c6a8ad0 100644

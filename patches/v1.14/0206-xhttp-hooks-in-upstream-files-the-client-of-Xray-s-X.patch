@@ -1,8 +1,8 @@
-From bf1f603817cca56385f1fad23108b5b57d4a646a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:19 +0300
-Subject: [PATCH 10/94] xhttp, hooks in upstream files: the client of Xray's
- XHTTP transport
+Subject: [PATCH] xhttp, hooks in upstream files: the client of Xray's XHTTP
+ transport
 
 The lines of upstream files that "xhttp: the client of Xray's XHTTP transport" needs; the feature
 itself is its patch of layer 03, in files of its own.
@@ -10,12 +10,13 @@ itself is its patch of layer 03, in files of its own.
 Pdk-Feature: xhttp
 Pdk-Zone: protocols
 Pdk-Layer: 02
+Pdk-Patch: 0206
 ---
  constant/v2ray.go            | 1 +
- go.mod                       | 1 +
+ go.mod                       | 2 +-
  option/v2ray_transport.go    | 8 +++++++-
  transport/v2ray/transport.go | 5 +++++
- 4 files changed, 14 insertions(+), 1 deletion(-)
+ 4 files changed, 14 insertions(+), 2 deletions(-)
 
 diff --git a/constant/v2ray.go b/constant/v2ray.go
 index c3089a6cf..1811df5f2 100644
@@ -28,7 +29,7 @@ index c3089a6cf..1811df5f2 100644
 +	V2RayTransportTypeXHTTP       = "xhttp"
  )
 diff --git a/go.mod b/go.mod
-index 8e07d3143..03b1cabe4 100644
+index b7c5f4a42..79cacdf82 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -18,6 +18,7 @@ require (
@@ -39,6 +40,14 @@ index 8e07d3143..03b1cabe4 100644
  	github.com/libdns/acmedns v0.5.0
  	github.com/libdns/alidns v1.0.6
  	github.com/libdns/cloudflare v0.2.2
+@@ -122,7 +123,6 @@ require (
+ 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+ 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
+ 	github.com/klauspost/compress v1.19.1 // indirect
+-	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
+ 	github.com/koron/go-ssdp v0.0.4 // indirect
+ 	github.com/kr/fs v0.1.0 // indirect
+ 	github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138 // indirect
 diff --git a/option/v2ray_transport.go b/option/v2ray_transport.go
 index 8788151e0..9059c215c 100644
 --- a/option/v2ray_transport.go

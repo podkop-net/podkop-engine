@@ -1,8 +1,7 @@
-From 332442008635174219a65ddd3da2f09961346279 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 15 Nov 2026 12:55:34 +0300
-Subject: [PATCH 69/94] urltest: the loss of members over QUIC (hysteria2,
- tuic)
+Subject: [PATCH] urltest: the loss of members over QUIC (hysteria2, tuic)
 
 The loss mode counted a member's loss by the retransmissions of a TCP connection of its own to
 the server. A member over QUIC has none: its connections are streams of one QUIC connection, so
@@ -48,6 +47,7 @@ packets a router too slow for the server's rate drops before quic-go reads them.
 Pdk-Feature: urltest-quic-loss
 Pdk-Zone: core
 Pdk-Layer: 06
+Pdk-Patch: 0603
 ---
  adapter/quic_stats.go                         |  27 ++
  common/urltest/loss.go                        |   5 +

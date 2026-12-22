@@ -37,7 +37,7 @@ this form.
 
 | API | Patch | Since | What podkop-exp does with it |
 |---|---|---|---|
-| `(*box.Box).StartWithoutClose() error` | 0420 | r16 | starts an instance; a start that fails leaves the box to the caller to close |
+| `(*box.Box).StartWithoutClose() error` | 0205 | r16 | starts an instance; a start that fails leaves the box to the caller to close |
 | `(*box.Box).UpdateOutbounds(outbounds []option.Outbound, remove []string, limit int) (box.OutboundUpdate, error)`, `box.OutboundUpdate{Added, Replaced, Removed, Kept}`, `box.ErrTooManyKept` | 0314 | r19 | replaces servers while the box runs ([FEATURES.md](FEATURES.md#outbounds-replaced-while-sing-box-runs)) |
 | `(*route.Router).UpdateRuleSets(ctx) (rule.RuleSetUpdateSummary, error)`, `rule.RuleSetUpdateSummary{Total, Loaded, Failed}` | 0402 | r15 | updates the lists on request |
 | `(*fakeip.TableStore).Peek(domain string, isIPv6 bool) (netip.Addr, bool)` (package `dns/transport/fakeip`) | 0405 | r25 | the FakeIP address of a name, without giving one |
@@ -98,26 +98,26 @@ How the program reaches them, which decides how a change shows up:
   or socket memory reaches the kernel's mark of pressure (0909, `route/conn_guard.go`); a program
   that holds idle connections through the box on purpose sees them closed then. The guard reads
   MemAvailable of the system: in a container it does not see the container's memory limit. The window of an
-  XHTTP stream follows the memory available when its connection opens (0908).
+  XHTTP stream follows the memory available when its connection opens (0306).
 - **By behaviour**, since r31: FakeIP addresses do not begin at the first address of the range
   when nothing was saved (a cache in memory, a new cache file): a program, or its tests, must take
   any address of the range for a FakeIP address (podkop-exp's tests looked for `198.18.` in a range
   of `198.18.0.0/15`). On a CPU without AES hardware the Client Hello of the fingerprints `chrome`
   and `edge` offers ChaCha20-Poly1305 first to TLS servers (0904; `tls.utls.cipher_order`
   `aes_first` is the hello of before), and since r34 to REALITY ones too while the fingerprint
-  fallback follows the dial (0918; `edge159` as well). A group on a fallback tests its outbounds while connections come to it, and takes one
+  fallback follows the dial (0904; `edge159` as well). A group on a fallback tests its outbounds while connections come to it, and takes one
   back within seconds of its first answer, not at the next round. A group compares the member it
   uses by the least of the medians its rounds stored in the last 5 minutes (0910), so the delay a
   program reads of that member (the Clash API, the history) is not always the one compared.
 - **By behaviour**, since r34: with REALITY on a CPU without AES hardware the fingerprint fallback
-  has other candidates (0918). Its ChaCha20-first candidates are named `<fingerprint> (ChaCha20-Poly1305
+  has other candidates (0904). Its ChaCha20-first candidates are named `<fingerprint> (ChaCha20-Poly1305
   first)` or `<fingerprint> without X25519MLKEM768 (ChaCha20-Poly1305 first)` in its log lines and
   in the cache file, where a name without the suffix keeps r33's meaning (AES-GCM first); the block
   detector (`LoadDetectOutcome`) is told the fingerprint without the order, in the forms of before
   (the configured fingerprint, with or without ` without X25519MLKEM768`, or `firefox`). A URL test
   group with `udp_test` closes the UDP connections of a member found UDP-down that have received
-  nothing since its test began (0919): a UDP flow a program holds through such a member is closed.
-  The fingerprints `chrome` and `firefox` send other hellos (0915–0917). sing-box 1.14.10 refuses
+  nothing since its test began (0905): a UDP flow a program holds through such a member is closed.
+  The fingerprints `chrome` and `firefox` send other hellos (0912, 0915). sing-box 1.14.10 refuses
   unknown fields in the rule actions `route-options` and `reject` and in the DNS rule action
   `route-options`: a check of a configuration with one fails with `unknown field …`.
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
@@ -155,7 +155,7 @@ by its `engine.Check`):
 | `tls.spoof` on a REALITY client | 0413 | r13 |
 | `tls.record_fragment` on a REALITY client | 0417 | r24 |
 | urltest `udp_test` | 0905 | r31 |
-| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34) | 0904, 0918 | r31 |
+| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34) | 0904 | r31 |
 | `tls.utls.fingerprint` `edge159` (from a link's `fp=edge159`) | 0915 | r34 |
 | selector `interrupt_exist_connections` (upstream's option; a server chosen by hand takes the open connections) | — | podkop-exp 0.8.25 |
 
@@ -182,7 +182,7 @@ podkop-exp sets:
 `SING_BOX_RULESET_RECOVERED_HOOK` belong to the init script of the package and are not used. A
 variable read once at the start cannot be set by the program itself with `os.Setenv`: it goes into
 the environment of the process. `XCRYPTO_CHACHA20_MIPS` (since r34, `r1` or `go`), read once at the
-start by the x/crypto copy on mipsle (0921), is not set either: the form of ChaCha20 is taken from
+start by the x/crypto copy on mipsle (0002), is not set either: the form of ChaCha20 is taken from
 the `isa` line of `/proc/cpuinfo`, and the variable is there for a CPU whose kernel names its release
 wrongly, and for checks. The form taken is not logged.
 
@@ -257,8 +257,8 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   podkop-exp has a `godebug` block in its `go.mod`.
 - **The `replace` lines** of the fork's `go.mod` (sing-vmess, quic-go and sing-quic of
   podkop-net/FiyeroT; since r34 also uTLS, `github.com/metacubex/utls =>
-  github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2` (0914), and x/crypto, `golang.org/x/crypto =>
-  github.com/podkop-net/crypto v0.57.0-pdk.3` (0921)): a replace counts only in the main module, so
+  github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2` (0002), and x/crypto, `golang.org/x/crypto =>
+  github.com/podkop-net/crypto v0.57.0-pdk.3` (0002)): a replace counts only in the main module, so
   the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
   Without the uTLS line the program builds stock uTLS, whose `firefox` fails against a server that
   picks its P-256 key share and whose `safari` fails against a server that sends OCSP and SCT in

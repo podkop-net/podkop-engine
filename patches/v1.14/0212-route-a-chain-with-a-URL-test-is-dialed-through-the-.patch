@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 12 Nov 2026 21:41:20 +0300
+Subject: [PATCH] route: a chain with a URL test is dialed through the URL test
+
+A chain whose detour is a URL test is dialed through the URL test: the router and the connection
+manager give the dial to the first URL test group of the chain (dialTarget), and the group judges
+the failures of its members itself, where sing-box dials the member past the group and takes its
+test result away.
+
+Up to r34 the two calls of dialTarget in route.go sat in the patch of the FakeIP addresses without a
+record (0406). On the candidate of r18 without them a dead server was left after 188 s instead of 12
+(lab stand utfail.sh, 2026-10-27).
+
+Made of these commits of the earlier series (branch archive/r25-1.14-commits):
+  4da83d812 route: a chain with a URL test is dialed through the URL test
+
+0315 of r34, route: a connection a block outbound refused is logged at debug:
+
+A connection the block outbound refused is logged at debug.
+
+Made of these commits of the earlier series (branch archive/r25-1.14-commits):
+  4afd29d33 route: a connection a block outbound refused is logged at debug
+
+Pdk-Feature: route-chain
+Pdk-Zone: core
+Pdk-Layer: 02
+Pdk-Patch: 0212
+---
+ adapter/experimental.go         | 11 ++++++
+ route/choice.go                 | 39 +++++++++++++++++++
+ route/choice_test.go            | 55 +++++++++++++++++++++++++++
+ route/conn.go                   | 22 +++--------
+ route/conn_podkop.go            | 21 +++++++++++
+ route/route.go                  | 24 ++++++++++--
+ route/route_dial_target_test.go | 66 +++++++++++++++++++++++++++++++++
+ 7 files changed, 217 insertions(+), 21 deletions(-)
+ create mode 100644 route/choice.go
+ create mode 100644 route/choice_test.go
+ create mode 100644 route/conn_podkop.go
+ create mode 100644 route/route_dial_target_test.go
+
+diff --git a/adapter/experimental.go b/adapter/experimental.go
+index 7df508d49..c314a79f1 100644
+--- a/adapter/experimental.go
++++ b/adapter/experimental.go
+@@ -160,3 +160,14 @@ type URLTestGroup interface {
+ 	URLTest(ctx context.Context) (map[string]uint16, error)
+ 	PerformUpdateCheck()
+ }
++
++// OutboundChooser is a group that chooses the outbound of each connection itself
++// (podkop-engine): its choice for one connection may be another than Selected tells, the
++// member of a balance the source of the connection falls on, or another member while the
++// test of the selected one is pending. The router asks for the choice when it routes a
++// connection, puts it in the chain it records, and dials through the group with the context
++// it got back: the group then dials the outbound it chose, so that the records name the
++// outbound the connection went through. nil when the group has no outbound for the network.
++type OutboundChooser interface {
++	ChooseOutbound(ctx context.Context, network string) (context.Context, Outbound)
++}
+diff --git a/route/choice.go b/route/choice.go
+new file mode 100644
+index 000000000..64b324c6b
+--- /dev/null
++++ b/route/choice.go
+@@ -0,0 +1,39 @@
++package route
++
++import (
++	"context"
++	"strings"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing/common"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// resolveConnection is resolveOutbound for a connection about to be dialed (podkop-engine).
++// A group that chooses the outbound of each connection itself (adapter.OutboundChooser) is
++// asked for the outbound of this one, where resolveOutbound takes what the group shows as
++// selected: the chain, which the records of the connection are made of, then names the
++// outbound the connection is dialed through. The context returned carries the choice to the
++// dial through the group.
++func resolveConnection(ctx context.Context, outbound adapter.Outbound, network string) (context.Context, []adapter.Outbound, error) {
++	chain := []adapter.Outbound{outbound}
++	for {
++		group, isGroup := outbound.(adapter.OutboundGroup)
++		if !isGroup {
++			break
++		}
++		if chooser, chooses := outbound.(adapter.OutboundChooser); chooses {
++			ctx, outbound = chooser.ChooseOutbound(ctx, network)
++		} else {
++			outbound = group.Selected(network)
++		}
++		if outbound == nil {
++			return ctx, nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", group.Tag())
++		}
++		chain = append(chain, outbound)
++	}
++	if !common.Contains(outbound.Network(), network) {
++		return ctx, nil, E.New(strings.ToUpper(network), " is not supported by outbound: ", outbound.Tag())
++	}
++	return ctx, chain, nil
++}
+diff --git a/route/choice_test.go b/route/choice_test.go
+new file mode 100644
+index 000000000..1ba14507d
+--- /dev/null
++++ b/route/choice_test.go
+@@ -0,0 +1,55 @@
++package route
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++type choiceContextKey struct{}
++
++// choosingURLTest shows one member as selected and chooses another for a connection, as
++// a URL test that balances does.
++type choosingURLTest struct {
++	fakeURLTest
++	chosen adapter.Outbound
++}
++
++func (g choosingURLTest) ChooseOutbound(ctx context.Context, network string) (context.Context, adapter.Outbound) {
++	return context.WithValue(ctx, choiceContextKey{}, g.chosen), g.chosen
++}
++
++// The chain of a connection names the outbound its group chose for it, not the one the group
++// shows as selected, and the context that goes to the dial carries the choice. A chain
++// resolved for anything else (resolveOutbound) goes by what is selected, as before.
++func TestResolveConnection(t *testing.T) {
++	shown, chosen := fakeOutbound{typ: "vless"}, fakeOutbound{typ: "trojan"}
++	group := choosingURLTest{fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, shown}}, chosen}
++	selector := fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, group}}
++	var _ adapter.OutboundChooser = group
++
++	ctx, chain, err := resolveConnection(context.Background(), selector, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{selector, group, chosen}, chain)
++	require.Equal(t, adapter.Outbound(chosen), ctx.Value(choiceContextKey{}))
++	require.Equal(t, adapter.Outbound(group), dialTarget(chain))
++
++	chain, err = resolveOutbound(selector, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{selector, group, shown}, chain)
++
++	// a group that chooses nothing for the network: no chain
++	none := choosingURLTest{fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, shown}}, nil}
++	_, _, err = resolveConnection(context.Background(), none, N.NetworkUDP)
++	require.ErrorContains(t, err, "UDP is not supported by outbound: urltest")
++
++	// without a group that chooses: as resolveOutbound
++	plain := fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, shown}}
++	_, chain, err = resolveConnection(context.Background(), plain, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{plain, shown}, chain)
++}
+diff --git a/route/conn.go b/route/conn.go
+index 66bdcf0a7..465733af8 100644
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -7,7 +7,6 @@ import (
+ 	"net"
+ 	"net/netip"
+ 	"os"
+-	"slices"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
+@@ -129,7 +128,7 @@ func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, co
+ 		err = E.Cause(err, "open connection to ", remoteString, dialerString)
+ 		m.deleteURLTestHistory(metadata.OutboundChain, err)
+ 		N.CloseOnHandshakeFailure(conn, onClose, err)
+-		m.logger.ErrorContext(ctx, err)
++		m.logDialError(ctx, this, err)
+ 		return
+ 	}
+ 	err = N.ReportConnHandshakeSuccess(conn, remoteConn)
+@@ -227,7 +226,7 @@ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dial
+ 			err = E.Cause(err, "listen packet connection", dialerString)
+ 			m.deleteURLTestHistory(metadata.OutboundChain, err)
+ 			N.CloseOnHandshakeFailure(conn, onClose, err)
+-			m.logger.ErrorContext(ctx, err)
++			m.logDialError(ctx, this, err)
+ 			return
+ 		}
+ 		if destinationAddress == metadata.Destination.Addr {
+@@ -287,21 +286,10 @@ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dial
+ 	go m.packetConnectionCopy(ctx, destination, conn, true, &done, onClose)
+ }
+ 
++// deleteURLTestHistory is left to the URL test group: a connection of a chain with one is
++// dialed through it (dialTarget), and it judges the failures of its members itself, a failure of
++// the destination or of the network of the router not taken for one of the member.
+ func (m *ConnectionManager) deleteURLTestHistory(chain []adapter.Outbound, err error) {
+-	if E.IsClosedOrCanceled(err) {
+-		return
+-	}
+-	urlTestGroups := common.FilterIsInstance(chain, func(it adapter.Outbound) (adapter.URLTestGroup, bool) {
+-		group, isURLTestGroup := it.(adapter.URLTestGroup)
+-		return group, isURLTestGroup
+-	})
+-	if len(urlTestGroups) == 0 {
+-		return
+-	}
+-	m.urlTestHistory.DeleteURLTestHistory(chain[len(chain)-1].Tag())
+-	for _, group := range slices.Backward(urlTestGroups) {
+-		group.PerformUpdateCheck()
+-	}
+ }
+ 
+ func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) {
+diff --git a/route/conn_podkop.go b/route/conn_podkop.go
+new file mode 100644
+index 000000000..7453d4bc0
+--- /dev/null
++++ b/route/conn_podkop.go
+@@ -0,0 +1,21 @@
++package route
++
++import (
++	"context"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// logDialError logs a connection that could not be opened. One a block outbound refused was
++// refused on purpose, as the reject action refuses (logged at debug there): a section of
++// podkop whose group has no server goes to a block outbound, and an error line a connection
++// would flood the log (podkop-engine).
++func (m *ConnectionManager) logDialError(ctx context.Context, this N.Dialer, err error) {
++	if outbound, isOutbound := this.(adapter.Outbound); isOutbound && outbound.Type() == C.TypeBlock {
++		m.logger.DebugContext(ctx, err)
++		return
++	}
++	m.logger.ErrorContext(ctx, err)
++}
+diff --git a/route/route.go b/route/route.go
+index 729deba24..b0f10bb12 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -147,7 +147,8 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 	if selectedRule == nil {
+ 		selectedOutbound = r.outbound.Default()
+ 	}
+-	chain, err := resolveOutbound(selectedOutbound, N.NetworkTCP)
++	// podkop-engine: the outbound of this connection, chosen once (choice.go)
++	ctx, chain, err := resolveConnection(ctx, selectedOutbound, N.NetworkTCP)
+ 	if err != nil {
+ 		buf.ReleaseMulti(buffers)
+ 		return err
+@@ -165,7 +166,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 	}
+ 	ctx = interrupt.ContextWithIsExternalConnection(ctx, true)
+ 	onClose = registerInterrupt(chain, conn, onClose)
+-	outbound := chain[len(chain)-1]
++	outbound := dialTarget(chain)
+ 	if outboundHandler, isHandler := outbound.(adapter.ConnectionHandler); isHandler {
+ 		outboundHandler.NewConnection(ctx, conn, metadata, onClose)
+ 	} else {
+@@ -193,6 +194,20 @@ func resolveOutbound(outbound adapter.Outbound, network string) ([]adapter.Outbo
+ 	return chain, nil
+ }
+ 
++// dialTarget is the outbound of a chain a routed connection is dialed through: the first URL
++// test group of the chain, else the last outbound. The URL test of podkop-engine judges the
++// dials of its members itself (a member that fails or does not answer is tested out of turn and
++// left at once, a fallback taken, a member whose test is pending not used): a dial of the member
++// past the group, as sing-box 1.14.4 makes it, would leave all of that out.
++func dialTarget(chain []adapter.Outbound) adapter.Outbound {
++	for _, outbound := range chain {
++		if _, isURLTestGroup := outbound.(adapter.URLTestGroup); isURLTestGroup {
++			return outbound
++		}
++	}
++	return chain[len(chain)-1]
++}
++
+ func registerInterrupt(chain []adapter.Outbound, closer io.Closer, onClose N.CloseHandlerFunc) N.CloseHandlerFunc {
+ 	var removers []func()
+ 	for _, outbound := range chain {
+@@ -305,7 +320,8 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+ 	if selectedRule == nil || selectReturn {
+ 		selectedOutbound = r.outbound.Default()
+ 	}
+-	chain, err := resolveOutbound(selectedOutbound, N.NetworkUDP)
++	// podkop-engine: the outbound of this connection, chosen once (choice.go)
++	ctx, chain, err := resolveConnection(ctx, selectedOutbound, N.NetworkUDP)
+ 	if err != nil {
+ 		N.ReleaseMultiPacketBuffer(packetBuffers)
+ 		return err
+@@ -327,7 +343,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+ 	}
+ 	ctx = interrupt.ContextWithIsExternalConnection(ctx, true)
+ 	onClose = registerInterrupt(chain, conn, onClose)
+-	outbound := chain[len(chain)-1]
++	outbound := dialTarget(chain)
+ 	if outboundHandler, isHandler := outbound.(adapter.PacketConnectionHandler); isHandler {
+ 		outboundHandler.NewPacketConnection(ctx, conn, metadata, onClose)
+ 	} else {
+diff --git a/route/route_dial_target_test.go b/route/route_dial_target_test.go
+new file mode 100644
+index 000000000..2d94585bc
+--- /dev/null
++++ b/route/route_dial_target_test.go
+@@ -0,0 +1,66 @@
++package route
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	E "github.com/sagernet/sing/common/exceptions"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++type fakeSelector struct{ fakeGroup }
++
++type fakeURLTest struct{ fakeGroup }
++
++func (fakeURLTest) URLTest(context.Context) (map[string]uint16, error) { return nil, nil }
++func (fakeURLTest) PerformUpdateCheck()                                {}
++
++// A routed connection of a chain with a URL test is dialed through the URL test, which judges
++// the dials of its members; other chains through their last outbound, as sing-box dials them.
++func TestDialTarget(t *testing.T) {
++	member := fakeOutbound{typ: "vless"}
++	urltest := fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, member}}
++	selector := fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, urltest}}
++	var _ adapter.URLTestGroup = urltest
++
++	chain, err := resolveOutbound(selector, N.NetworkTCP)
++	require.NoError(t, err)
++	require.Equal(t, []adapter.Outbound{selector, urltest, member}, chain)
++	require.Equal(t, adapter.Outbound(urltest), dialTarget(chain))
++
++	// a member chosen by hand in the selector
++	selector = fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, member}}
++	chain, err = resolveOutbound(selector, N.NetworkUDP)
++	require.NoError(t, err)
++	require.Equal(t, adapter.Outbound(member), dialTarget(chain))
++	require.Equal(t, adapter.Outbound(member), dialTarget([]adapter.Outbound{member}))
++}
++
++type countingURLTest struct {
++	fakeGroup
++	checks *int
++}
++
++func (countingURLTest) URLTest(context.Context) (map[string]uint16, error) { return nil, nil }
++func (g countingURLTest) PerformUpdateCheck()                              { *g.checks++ }
++
++// A failed dial of a chain with a URL test is the group's to judge (it was dialed through it):
++// sing-box 1.14.5 takes the result of the last outbound of the chain away and asks each URL test of
++// the chain to select again, here the history stays as it is and no group is asked.
++func TestFailedDialLeftToTheURLTest(t *testing.T) {
++	history := urltest.NewHistoryStorage()
++	history.StoreURLTestHistory("vless", &adapter.URLTestHistory{Time: time.Now(), Delay: 100})
++	checks := 0
++	member := fakeOutbound{typ: "vless"}
++	group := countingURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, member}, &checks}
++	var _ adapter.URLTestGroup = group
++	manager := &ConnectionManager{urlTestHistory: history}
++	manager.deleteURLTestHistory([]adapter.Outbound{group, member}, E.New("connection refused"))
++	require.NotNil(t, history.LoadURLTestHistory("vless"))
++	require.Zero(t, checks)
++}
+-- 
+2.53.0
+

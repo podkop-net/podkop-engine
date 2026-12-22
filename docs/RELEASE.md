@@ -14,19 +14,22 @@
    ```sh
    git checkout -b pe-1.14 v1.14.10
    git am -3 /path/podkop-engine/patches/v1.14/*.patch     # конфликты — поправить, git am --continue
-   git format-patch v1.14.10 -o /path/podkop-engine/patches/v1.14/   # заменить старые файлы
+   /path/podkop-engine/scripts/export-patches.sh . pe-1.14 1.14      # заменить старые файлы
    ```
    Форк — это тег плюс патчи и ничего больше: ветка `podkop-engine-<ветка>` в podkop-net/sing-box
-   продвигается только коммитами, которые становятся патчами этого репозитория. На 1.12 и 1.13
-   новые коммиты форка — новые файлы в конце серии (`git format-patch v1.14.10..<коммит>`); старые
+   продвигается только коммитами, которые становятся патчами этого репозитория. На 1.12
+   новые коммиты форка — новые файлы в конце серии (`git format-patch v1.12.25..<коммит>`); старые
    файлы при этом меняются только в счётчике `[PATCH n/N]`.
    На 1.14 (с r25) серия — один патч на функцию, по слоям (`00xx`–`09xx`, см. [PATCHES.md](PATCHES.md)):
    исправление функции вливается в её патч (`git commit --fixup` и `git rebase --autosquash`),
-   новая функция — новый патч в своём слое. Файлы — `git format-patch --no-renames` (quilt пакета
-   не читает переименований git), номер файла — слой·100 + место в слое; проверка —
-   `scripts/check-fork.sh`. Перенос на новый тег: `git rebase --onto <тег> <прежний тег>` и сверка
+   новая функция — новый патч со следующим свободным номером с 1001. Номер — это имя патча, а не его
+   место: он записан в сообщении коммита строкой `Pdk-Patch: NNNN`, не меняется, когда соседний патч
+   уходит, и второй раз не используется (таблица «Retired numbers» в PATCHES.md). Файлы делает
+   `scripts/export-patches.sh` (`git format-patch --no-renames`: quilt пакета не читает переименований
+   git); он останавливается, если номера нет, он повторён, идёт не по порядку или уже выбыл. Проверка —
+   `scripts/check-fork.sh` и `scripts/check-numbers.sh` (номера патчей в документации). Перенос на новый тег: `git rebase --onto <тег> <прежний тег>` и сверка
    `git range-diff` старой и новой серий; конфликты бывают в патчах, которые правят файлы upstream: слои 00 (`include/`, `go.mod`), 02 и 04–09 (слой 03 — только новые файлы).
-   Для патча include (0035 в r9) проверить, не появились ли в `include/registry.go` новые
+   Для патча include (0001; 0035 в r9) проверить, не появились ли в `include/registry.go` новые
    регистрации: новый тип выхода — в `include/podkop_full.go` и `podkop_full_stub.go`, новый вход,
    DNS-сервер или служба — в `podkop_slim.go` и `podkop_slim_stub.go` (иначе он молча попадёт в
    `podkop-engine`); и что `cmd/sing-box/cmd_api*.go` по-прежнему исчерпывают CLI `api` (на 1.14
@@ -44,7 +47,7 @@
    [podkop-net/sing-quic](https://github.com/podkop-net/sing-quic),
    [podkop-net/utls](https://github.com/podkop-net/utls) и
    [podkop-net/crypto](https://github.com/podkop-net/crypto): директивы `replace` в `go.mod`,
-   патчи `go.mod: …`. Исправление в библиотеке — это коммит в ветке форка (ветка названа по версии sing-box,
+   патч 0002. Исправление в библиотеке — это коммит в ветке форка (ветка названа по версии sing-box,
    для которой сделан тег: sing-vmess и quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.9`, с r32;
    uTLS — `pdk-1.14.9`, с r34; x/crypto — по своей версии, `pdk-v0.57.0`, с r34),
    новый тег (sing-vmess: `v0.2.9-pdk.N`, quic-go: `v0.61.0-sing-box-mod.16-pdk.N`, sing-quic:

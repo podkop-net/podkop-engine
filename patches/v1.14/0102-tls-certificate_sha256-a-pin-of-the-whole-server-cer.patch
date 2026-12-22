@@ -1,7 +1,7 @@
-From 48b81122c18c328a38824fec1b71ca04e9756b31 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 21 Nov 2026 14:00:56 +0300
-Subject: [PATCH 04/94] tls: certificate_sha256, a pin of the whole server
+Subject: [PATCH] tls: certificate_sha256, a pin of the whole server
  certificate
 
 Upstream e7ad8a875 (sing-box 1.15.0-alpha.13), carried back as it is: certificate_sha256 for
@@ -13,6 +13,7 @@ cannot be made from it.
 Pdk-Feature: backport-certificate-sha256
 Pdk-Zone: core
 Pdk-Layer: 01
+Pdk-Patch: 0102
 ---
  common/httpclient/apple_transport_darwin.go   | 113 +++++++----
  common/httpclient/apple_transport_darwin.h    |  10 +-

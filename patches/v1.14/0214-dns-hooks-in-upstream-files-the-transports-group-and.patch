@@ -1,7 +1,7 @@
-From 1a59eeea5f94c01b5a726d033634c755d50f2f5b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 18/94] dns, hooks in upstream files: the transports group and
+Subject: [PATCH] dns, hooks in upstream files: the transports group and
  provider
 
 The lines of upstream files that "dns: the transports group and provider" needs; the feature itself
@@ -10,6 +10,7 @@ is its patch of layer 03, in files of its own.
 Pdk-Feature: dns-group
 Pdk-Zone: core
 Pdk-Layer: 02
+Pdk-Patch: 0214
 ---
  constant/dns.go     | 10 ++++++++++
  dns/router.go       |  4 +++-

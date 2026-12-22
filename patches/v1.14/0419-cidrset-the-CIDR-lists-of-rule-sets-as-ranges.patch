@@ -1,7 +1,7 @@
-From a7c78a002867c247bdb95d768507df890703556a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 55/94] cidrset: the CIDR lists of rule-sets as ranges
+Subject: [PATCH] cidrset: the CIDR lists of rule-sets as ranges
 
 The CIDR lists of rule-sets kept as sorted ranges of their own.
 
@@ -12,6 +12,7 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
 Pdk-Feature: cidrset
 Pdk-Zone: core
 Pdk-Layer: 04
+Pdk-Patch: 0419
 ---
  common/cidrset/cidrset.go      | 376 +++++++++++++++++++++++++++++++++
  common/cidrset/cidrset_test.go | 227 ++++++++++++++++++++

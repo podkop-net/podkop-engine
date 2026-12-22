@@ -5,9 +5,9 @@ name: fork
 # the first gate of build.yml.
 on:
   push:
-    paths: ["patches/**", "versions.env", "scripts/check-fork.sh", ".github/workflows/fork.yml"]
+    paths: ["patches/**", "versions.env", "docs/**", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
   pull_request:
-    paths: ["patches/**", "versions.env", "scripts/check-fork.sh", ".github/workflows/fork.yml"]
+    paths: ["patches/**", "versions.env", "docs/**", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
   workflow_call:
     inputs:
       lines:
@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: tag + patches == fork commit
         run: scripts/check-fork.sh ${{ inputs.lines }}
+      - name: the patch numbers the docs name
+        run: scripts/check-numbers.sh
       - name: The lines with a fork commit
         id: lines
         env:

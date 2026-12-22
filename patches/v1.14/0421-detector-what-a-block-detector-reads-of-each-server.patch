@@ -1,7 +1,7 @@
-From a5339fbbed5bad77df451088dba34c9ca0ab40fa Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 57/94] detector: what a block detector reads of each server
+Subject: [PATCH] detector: what a block detector reads of each server
 
 What the handshakes, the flows and the download tests of each server came to, for a block detector
 of the program that runs the box.
@@ -15,9 +15,13 @@ since (Manager.CloseThrough, for the URL test group of 0410). It replaces CloseS
 the outbound a connection went out through: that also closed what other groups took through the
 same outbound, and missed what went through a member that is a group.
 
+Since r35 the recorder of a handshake while the fingerprint fallback is off is all here; its fields
+and its call sat in 0401 and 0414. What the fallback itself records stays in 0414.
+
 Pdk-Feature: detector
 Pdk-Zone: core
 Pdk-Layer: 04
+Pdk-Patch: 0421
 ---
  adapter/detect_outcome.go                     |  15 +
  adapter/detect_outcome_test.go                |  17 +
@@ -26,7 +30,8 @@ Pdk-Layer: 04
  common/tls/client.go                          |   7 +
  common/tls/detect_outcome.go                  | 158 +++++
  common/tls/detect_outcome_test.go             | 578 ++++++++++++++++++
- common/tls/reality_client.go                  |  67 ++
+ common/tls/dial_fallback.go                   |   8 +
+ common/tls/reality_client.go                  |  78 ++-
  common/trafficcontrol/detect_flows_test.go    | 522 ++++++++++++++++
  common/trafficcontrol/manager.go              | 283 +++++++++
  common/trafficcontrol/tracker.go              | 125 +++-
@@ -37,7 +42,7 @@ Pdk-Layer: 04
  .../group/urltestgroup/urltest_detect_test.go | 188 ++++++
  route/conn.go                                 |   8 +
  route/conn_podkop_test.go                     | 190 ++++++
- 18 files changed, 2402 insertions(+), 3 deletions(-)
+ 19 files changed, 2420 insertions(+), 4 deletions(-)
  create mode 100644 adapter/detect_outcome.go
  create mode 100644 adapter/detect_outcome_test.go
  create mode 100644 common/tls/detect_outcome.go
@@ -929,11 +934,30 @@ index 000000000..73f0f1cb4
 +	reality.recordDetectOutcome(context.Background(), M.ParseSocksaddrHostPort("192.0.2.1", 443), nil)
 +	require.Nil(t, reality.outcome.cache)
 +}
+diff --git a/common/tls/dial_fallback.go b/common/tls/dial_fallback.go
+index 7ff5d41b0..73f254c9b 100644
+--- a/common/tls/dial_fallback.go
++++ b/common/tls/dial_fallback.go
+@@ -75,6 +75,14 @@ func (d *defaultDialer) dialFallback(ctx context.Context, destination M.Socksadd
+ 		}
+ 		tlsConn, err := aTLS.ClientHandshake(ctx, conn, config)
+ 		unanswered := watch.stop()
++		if fallback == nil && !tunnel {
++			// the fallback is off, so nothing else records the outcome for the block detector.
++			// Only for a direct dial: a handshake through a detour times out on the tunnel, not
++			// on the server's path, so recording it would feed the detector a false failure.
++			if recorder, ok := d.config.(detectRecorder); ok {
++				recorder.recordDetectOutcome(ctx, destination, err)
++			}
++		}
+ 		// a handshake that completed in the instant the watch gave the connection up has
+ 		// a closed socket under it
+ 		if err == nil && !unanswered {
 diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
-index 7f81b3b02..c02bef9a7 100644
+index f25325260..c02bef9a7 100644
 --- a/common/tls/reality_client.go
 +++ b/common/tls/reality_client.go
-@@ -17,11 +17,13 @@ import (
+@@ -17,16 +17,19 @@ import (
  	"encoding/base64"
  	"encoding/binary"
  	"encoding/hex"
@@ -947,7 +971,13 @@ index 7f81b3b02..c02bef9a7 100644
  	"reflect"
  	"strings"
  	"time"
-@@ -36,6 +38,7 @@ import (
+ 	"unsafe"
+ 
++	"github.com/sagernet/sing-box/adapter"
+ 	tf "github.com/sagernet/sing-box/common/tlsfragment"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
+@@ -35,6 +38,7 @@ import (
  	"github.com/sagernet/sing/common/logger"
  	M "github.com/sagernet/sing/common/metadata"
  	aTLS "github.com/sagernet/sing/common/tls"
@@ -955,7 +985,33 @@ index 7f81b3b02..c02bef9a7 100644
  
  	utls "github.com/metacubex/utls"
  	"golang.org/x/crypto/hkdf"
-@@ -195,6 +198,66 @@ func (e *RealityClientConfig) SetServerName(serverName string) {
+@@ -52,6 +56,12 @@ type RealityClientConfig struct {
+ 	classicFingerprint string
+ 	// that fingerprint is one the fingerprint fallback has gone on to, not the configured one
+ 	classicFallback bool
++	// the configured fingerprint name, for the block detector's key when the fallback is off
++	// (podkop-engine); it defaults to "chrome", as the fallback does
++	fingerprint string
++	// what the block detector reads of the server when the fallback is off, shared with the
++	// clones (podkop-engine)
++	outcome *detectOutcomeWriter
+ }
+ 
+ // REALITY servers since Xray-core v26.9.8 (XTLS/REALITY@8cdf7bf) take a Client Hello
+@@ -154,7 +164,11 @@ func newRealityClient(ctx context.Context, logger logger.ContextLogger, serverAd
+ 		return nil, E.New("invalid short_id")
+ 	}
+ 
+-	realityConfig := &RealityClientConfig{ctx: ctx, uClient: uClient.(*UTLSClientConfig), publicKey: publicKey, shortID: shortID}
++	realityConfig := &RealityClientConfig{ctx: ctx, uClient: uClient.(*UTLSClientConfig), publicKey: publicKey, shortID: shortID, outcome: new(detectOutcomeWriter)}
++	realityConfig.fingerprint = options.UTLS.Fingerprint
++	if realityConfig.fingerprint == "" {
++		realityConfig.fingerprint = "chrome"
++	}
+ 	if classicFingerprint {
+ 		realityConfig.classicFingerprint = options.UTLS.Fingerprint
+ 		if logger != nil {
+@@ -184,6 +198,66 @@ func (e *RealityClientConfig) SetServerName(serverName string) {
  	e.uClient.SetServerName(serverName)
  }
  
@@ -1022,12 +1078,10 @@ index 7f81b3b02..c02bef9a7 100644
  func (e *RealityClientConfig) NextProtos() []string {
  	return e.uClient.NextProtos()
  }
-@@ -393,6 +456,10 @@ func (e *RealityClientConfig) Clone() Config {
- 		e.uClient.Clone().(*UTLSClientConfig),
- 		e.publicKey,
+@@ -384,6 +458,8 @@ func (e *RealityClientConfig) Clone() Config {
  		e.shortID,
-+		e.classicFingerprint,
-+		e.classicFallback,
+ 		e.classicFingerprint,
+ 		e.classicFallback,
 +		e.fingerprint,
 +		e.outcome,
  	}

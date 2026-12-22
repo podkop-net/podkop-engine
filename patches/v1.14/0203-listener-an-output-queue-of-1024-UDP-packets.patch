@@ -1,7 +1,7 @@
-From bf76d1bf9b7e0b30b1da45a73425509cde55af88 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
-Date: Thu, 12 Nov 2026 21:41:20 +0300
-Subject: [PATCH 22/94] listener: an output queue of 1024 UDP packets
+Date: Thu, 12 Nov 2026 21:41:19 +0300
+Subject: [PATCH] listener: an output queue of 1024 UDP packets
 
 The output queue of a UDP listener holds 1024 packets instead of 64.
 
@@ -10,12 +10,50 @@ Made of these commits of the earlier series (branch archive/r25-1.14-commits):
 
 Pdk-Feature: listener-udp
 Pdk-Zone: core
-Pdk-Layer: 03
+Pdk-Layer: 02
+Pdk-Patch: 0203
 ---
+ common/listener/listener.go          |   2 +-
+ common/listener/listener_udp.go      |  11 +++
  common/listener/listener_udp_test.go | 127 +++++++++++++++++++++++++++
- 1 file changed, 127 insertions(+)
+ 3 files changed, 139 insertions(+), 1 deletion(-)
  create mode 100644 common/listener/listener_udp_test.go
 
+diff --git a/common/listener/listener.go b/common/listener/listener.go
+index 1e47610ba..c584ad37d 100644
+--- a/common/listener/listener.go
++++ b/common/listener/listener.go
+@@ -98,7 +98,7 @@ func (l *Listener) Start() error {
+ 			return E.Errors(err, l.Close())
+ 		}
+ 		l.packetOutboundClosed = make(chan struct{})
+-		l.packetOutbound = make(chan *N.PacketBuffer, 64)
++		l.packetOutbound = make(chan *N.PacketBuffer, udpOutputQueueSize)
+ 		go l.loopUDPIn()
+ 		if !l.disablePacketOutput {
+ 			go l.loopUDPOut()
+diff --git a/common/listener/listener_udp.go b/common/listener/listener_udp.go
+index 4b7970929..a4bfa2432 100644
+--- a/common/listener/listener_udp.go
++++ b/common/listener/listener_udp.go
+@@ -21,6 +21,17 @@ import (
+ 
+ const udpOutputBatchSize = 128
+ 
++// udpOutputQueueSize is how many packets may wait for the output loop, the one goroutine
++// that writes them to the socket; a packet that finds the queue full is dropped. Packets
++// are made on every core at once, so the queue has to hold what they make while the output
++// loop wakes up or is busy with a write. It held 64: less than a resolver in front has in
++// flight (dnsmasq: 150) and less than the kernel hands the listener in one go (its receive
++// buffer holds a few hundred small packets), so a burst of 70 DNS answers already lost
++// some, and a lost DNS answer costs the client its timeout, seconds. Writers do not wait
++// for room instead: under a flood of queries the waiting writers would be a queue without
++// a bound.
++const udpOutputQueueSize = 1024
++
+ func (l *Listener) ListenUDP() (net.PacketConn, error) {
+ 	return l.ListenUDPWithConfig(net.ListenConfig{})
+ }
 diff --git a/common/listener/listener_udp_test.go b/common/listener/listener_udp_test.go
 new file mode 100644
 index 000000000..d0e60f662

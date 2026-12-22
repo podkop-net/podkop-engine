@@ -1,8 +1,8 @@
-From b82036edbf97e321d7017320231f960544dba773 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 5 Dec 2026 00:57:07 +0300
-Subject: [PATCH 78/94] urltest: a verdict of the UDP of each member, and a
- choice for UDP that passes over a member whose UDP does not get through
+Subject: [PATCH] urltest: a verdict of the UDP of each member, and a choice
+ for UDP that passes over a member whose UDP does not get through
 
 The members of a group are tested over TCP, and the choice for UDP was the
 choice for TCP. A member whose TCP works and whose UDP does not get through (a
@@ -41,22 +41,39 @@ a test decides.
 
 Without the option nothing changes.
 
+0919 of r34, urltest: close the silent UDP connections of a member whose UDP does not get through:
+
+The UDP test of the group (udp_test) passes over a member whose UDP does not get through in the
+choice for UDP, and leaves its TCP alone. The member keeps its URL test result, so closeSilent
+never looks at it: a UDP connection open through it stayed there for as long as the device sent,
+and the keepalive of a WireGuard or AmneziaWG tunnel makes that forever (podkop-experimental
+chat, 2026-12-18).
+
+closeUDPDown closes, once for each failed UDP test of a member, the UDP connections open through
+it that have received nothing since the test began (the test's time limit before its result). A
+connection that still receives stays: the test asks DNS servers, and a member may fail it while
+UDP to other hosts gets through. Nothing is closed while the choice for UDP is itself a member
+whose UDP is down, as when every outbound is so.
+
 Pdk-Feature: urltest-udp
 Pdk-Zone: groups
 Pdk-Layer: 09
+Pdk-Patch: 0905
 ---
  common/urltest/history_detail.go              |  36 +-
  common/urltest/udp.go                         | 104 +++++
  common/urltest/udp_test.go                    | 216 ++++++++++
  option/group.go                               |   4 +
  protocol/group/urltestgroup/swap.go           |  63 ++-
- protocol/group/urltestgroup/urltest.go        |  21 +-
+ protocol/group/urltestgroup/urltest.go        |  22 +-
  .../group/urltestgroup/urltest_balance.go     |  14 +-
+ protocol/group/urltestgroup/urltest_close.go  |  60 ++-
+ .../group/urltestgroup/urltest_close_test.go  |  80 ++++
  .../group/urltestgroup/urltest_download.go    |  10 +-
- protocol/group/urltestgroup/urltest_member.go |   4 +
+ protocol/group/urltestgroup/urltest_member.go |   8 +-
  protocol/group/urltestgroup/urltest_udp.go    | 374 ++++++++++++++++++
  .../group/urltestgroup/urltest_udp_test.go    | 325 +++++++++++++++
- 11 files changed, 1160 insertions(+), 11 deletions(-)
+ 13 files changed, 1301 insertions(+), 15 deletions(-)
  create mode 100644 common/urltest/udp.go
  create mode 100644 common/urltest/udp_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_udp.go
@@ -595,7 +612,7 @@ index 0f81dc359..778464bb8 100644
  
  func (c *usePacketConn) Upstream() any {
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index e3aff3ebd..b7a42ce58 100644
+index e3aff3ebd..17d83df91 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
 @@ -57,6 +57,7 @@ type URLTest struct {
@@ -668,6 +685,14 @@ index e3aff3ebd..b7a42ce58 100644
  	return result, err
  }
  
+@@ -1028,6 +1047,7 @@ func (g *URLTestGroup) updateSelection() {
+ 	g.retryBlock()
+ 	g.closeUnanswered()
+ 	g.closeSilent()
++	g.closeUDPDown()
+ 	g.closeReturned()
+ }
+ 
 diff --git a/protocol/group/urltestgroup/urltest_balance.go b/protocol/group/urltestgroup/urltest_balance.go
 index 1e2bb46b9..1ea579bbb 100644
 --- a/protocol/group/urltestgroup/urltest_balance.go
@@ -699,6 +724,188 @@ index 1e2bb46b9..1ea579bbb 100644
  			continue
  		}
  		if loss, known := view[tag]; known && loss.excess > g.loss.threshold {
+diff --git a/protocol/group/urltestgroup/urltest_close.go b/protocol/group/urltestgroup/urltest_close.go
+index 5f7bde7b6..10b2fda59 100644
+--- a/protocol/group/urltestgroup/urltest_close.go
++++ b/protocol/group/urltestgroup/urltest_close.go
+@@ -49,7 +49,19 @@ import (
+ // the cost is one reconnection of what was open through the worse member. UDP loses nothing: the
+ // next datagram makes a new flow through the choice.
+ //
+-// Both find the connections in the records of the box (common/trafficcontrol), when it keeps them.
++// The UDP of a member stopped getting through while its TCP works (closeUDPDown). The UDP test
++// (urltest_udp.go) passes over such a member in the choice for UDP, and its TCP stays: the member
++// keeps its URL test result, so closeSilent never looks at it. What is open through it for UDP would
++// stay there for as long as the device sends, the keepalive of a tunnel again (a WireGuard tunnel of
++// the rule's devices, the same as in issue #10, but on a server whose UDP is filtered and whose TCP
++// is not). The UDP connections open through the member that have received nothing since its test
++// began are closed, once for each failed test of it: at the first, and at each test of a round
++// that finds it still down. A connection that still receives stays: the test asks DNS servers, and
++// a member may fail it while UDP to other hosts gets through. Nothing is closed while the choice for
++// UDP is itself a member whose UDP is down (every outbound is so, and UDP follows the choice for
++// TCP): there is no better way for those connections to go.
++//
++// All three find the connections in the records of the box (common/trafficcontrol), when it keeps them.
+ // It does with the Clash API, which podkop always has. They go by the chain of a connection: the
+ // member the group took it through is the outbound right before the group in it. Matching by the
+ // outbound a connection went out through would close those that other groups took through the same
+@@ -57,10 +69,10 @@ import (
+ // is the member of every rule that goes through it. It would also miss what went through a member
+ // that is a group by its other servers.
+ //
+-// Both close only connections made by the router. The connections the box makes itself (DNS
++// All three close only connections made by the router. The connections the box makes itself (DNS
+ // through the group, a detour) are closed at every change of the choice already, by the interrupt
+ // group. A group that carries connections is not idle (loopCheck): its rounds go on, so that the
+-// two changes are seen while only a lasting connection goes through it.
++// changes are seen while only a lasting connection goes through it.
+ 
+ // closeSilent closes what is open through the members the group has left after they lost their
+ // test result, and has received nothing since they stopped answering. Once for each time a member
+@@ -97,6 +109,48 @@ func (g *URLTestGroup) closeSilent() {
+ 	}
+ }
+ 
++// closeUDPDown closes the UDP connections open through the members whose UDP does not get through
++// while their TCP works, and that have received nothing since the test that found it began. Once
++// for each failed test of a member. Under updateAccess, after the selection, which has passed over
++// those members for UDP.
++func (g *URLTestGroup) closeUDPDown() {
++	if g.flows == nil || g.tag == "" || len(g.udpServers) == 0 {
++		return
++	}
++	selectedUDP := g.selectedOutboundUDP.Load()
++	if selectedUDP == nil || g.udpDown(group.RealTag(selectedUDP, N.NetworkUDP)) {
++		return
++	}
++	for _, member := range g.members {
++		if member == selectedUDP || !watchResponses(member) {
++			continue
++		}
++		tag := group.RealTag(member, N.NetworkUDP)
++		if tag == "" || !g.alive(tag) {
++			// a member down altogether is closeSilent's
++			continue
++		}
++		result, tested := g.history.LoadUDPResult(tag)
++		if !tested || result.Passed {
++			continue
++		}
++		state := g.state(tag)
++		if handled, done := state.udpClosed.load(); done && !result.At.After(handled) {
++			continue
++		}
++		state.udpClosed.store(result.At)
++		// the test ended at At, after its time limit without an answer: it began that much before
++		silentSince := result.At.Add(-g.udpTimeout)
++		through := member.Tag()
++		go func() {
++			// a close may wait: not under the lock of the selection
++			if closed := g.flows.CloseThrough(g.tag, []string{through}, N.NetworkUDP, silentSince); closed > 0 {
++				g.logger.Info("outbound ", through, ": UDP does not get through: closed ", closed, " UDP connections through it that have received nothing since")
++			}
++		}()
++	}
++}
++
+ // carriesConnections tells whether a connection can stay open through the member: none does
+ // through block, which refuses it, or through the DNS outbound, which answers it at once.
+ func carriesConnections(member adapter.Outbound) bool {
+diff --git a/protocol/group/urltestgroup/urltest_close_test.go b/protocol/group/urltestgroup/urltest_close_test.go
+index cbf9b9b4e..6bf3e225b 100644
+--- a/protocol/group/urltestgroup/urltest_close_test.go
++++ b/protocol/group/urltestgroup/urltest_close_test.go
+@@ -12,6 +12,7 @@ import (
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/adapter/outbound"
+ 	"github.com/sagernet/sing-box/common/trafficcontrol"
++	"github.com/sagernet/sing-box/common/urltest"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing/common/buf"
+ 	"github.com/sagernet/sing/common/bufio"
+@@ -495,3 +496,82 @@ func TestCarryingGroupIsNotIdle(t *testing.T) {
+ 	time.Sleep(3 * interval)
+ 	require.Equal(t, before, tests.Load(), "rounds of an idle group")
+ }
++
++// udpDownAt gives the member a failed UDP test that ended now, as a test of the group writes it,
++// and has the group select again.
++func udpDownAt(t *testing.T, group *URLTestGroup, tag string) {
++	t.Helper()
++	group.history.StoreUDPResult(tag, urltest.UDPResult{At: time.Now(), Passed: false})
++	settle(t, group)
++}
++
++// The UDP of a member stops getting through while its TCP works: the choice for UDP passes over
++// it, and what is open through it for UDP and has received nothing since its test began is
++// closed. A UDP connection that received while the test ran or after stays; so do its TCP
++// connections, the UDP connections of the member UDP goes to, and those another group took
++// through the same server. Before, the UDP verdict closed nothing: a tunnel open through the
++// member stayed on it for as long as its keepalive went on (chat 1836904).
++func TestCloseUDPDownSilentOnes(t *testing.T) {
++	stand := newUDPStand(t)
++	flows := watchTestFlows(stand.group)
++	var kept []trafficcontrol.Tracker
++	// to be closed: one that received before the test began, one that received nothing ever
++	receive(t, record(t, flows, N.NetworkUDP, testGroupTag, "a", "a"))
++	record(t, flows, N.NetworkUDP, testGroupTag, "a", "a")
++	tcp := record(t, flows, N.NetworkTCP, testGroupTag, "a", "a")
++	receive(t, tcp)
++	kept = append(kept, tcp,
++		record(t, flows, N.NetworkUDP, testGroupTag, "b", "b"),
++		record(t, flows, N.NetworkUDP, "other", "a", "a"))
++	// the test begins (udpTimeout before it ends: 300 ms here)
++	time.Sleep(stand.group.udpTimeout + 200*time.Millisecond)
++	during := record(t, flows, N.NetworkUDP, testGroupTag, "a", "a")
++	receive(t, during)
++	time.Sleep(stand.group.udpTimeout / 2)
++	active := record(t, flows, N.NetworkUDP, testGroupTag, "a", "a")
++	receive(t, active)
++	kept = append(kept, during, active)
++	udpDownAt(t, stand.group, "a")
++	tcpTag, udpTag := selectedTags(stand.group)
++	require.Equal(t, [2]string{"a", "b"}, [2]string{tcpTag, udpTag})
++	waitOpen(t, flows, kept, "the silent UDP connections of the member stay open, or others were closed")
++}
++
++// The look is made once for each failed test: a UDP connection that received while the first test
++// ran stays, and is closed by the next test that fails, when it has received nothing since.
++func TestCloseUDPDownAgainAtTheNextTest(t *testing.T) {
++	stand := newUDPStand(t)
++	flows := watchTestFlows(stand.group)
++	other := record(t, flows, N.NetworkUDP, testGroupTag, "b", "b")
++	conn := record(t, flows, N.NetworkUDP, testGroupTag, "a", "a")
++	receive(t, conn)
++	udpDownAt(t, stand.group, "a")
++	waitOpen(t, flows, []trafficcontrol.Tracker{other, conn}, "a UDP connection that received while the test ran was closed")
++	// a selection without a new test closes nothing more
++	time.Sleep(stand.group.udpTimeout + 200*time.Millisecond)
++	settle(t, stand.group)
++	time.Sleep(100 * time.Millisecond)
++	require.ElementsMatch(t, ids([]trafficcontrol.Tracker{other, conn}), openOnes(flows), "closed without a new test")
++	// the test of a round finds it still down
++	udpDownAt(t, stand.group, "a")
++	waitOpen(t, flows, []trafficcontrol.Tracker{other}, "the UDP connection silent since the first test stays open after the second")
++}
++
++// When the UDP of every outbound is down, UDP follows the choice for TCP: there is no better way,
++// and nothing is closed.
++func TestCloseUDPDownEverywhereKeeps(t *testing.T) {
++	stand := newUDPStand(t)
++	flows := watchTestFlows(stand.group)
++	open := []trafficcontrol.Tracker{
++		record(t, flows, N.NetworkUDP, testGroupTag, "a", "a"),
++		record(t, flows, N.NetworkUDP, testGroupTag, "b", "b"),
++	}
++	time.Sleep(stand.group.udpTimeout + 200*time.Millisecond)
++	stand.group.history.StoreUDPResult("a", urltest.UDPResult{At: time.Now(), Passed: false})
++	stand.group.history.StoreUDPResult("b", urltest.UDPResult{At: time.Now(), Passed: false})
++	settle(t, stand.group)
++	_, udpTag := selectedTags(stand.group)
++	require.Equal(t, "a", udpTag)
++	time.Sleep(100 * time.Millisecond)
++	require.ElementsMatch(t, ids(open), openOnes(flows), "a UDP connection was closed while there is no better way")
++}
 diff --git a/protocol/group/urltestgroup/urltest_download.go b/protocol/group/urltestgroup/urltest_download.go
 index 3a3be515b..759b94800 100644
 --- a/protocol/group/urltestgroup/urltest_download.go
@@ -722,10 +929,19 @@ index 3a3be515b..759b94800 100644
  		return candidate, true
  	}
 diff --git a/protocol/group/urltestgroup/urltest_member.go b/protocol/group/urltestgroup/urltest_member.go
-index 678832b06..52e7126e6 100644
+index 678832b06..850181ef1 100644
 --- a/protocol/group/urltestgroup/urltest_member.go
 +++ b/protocol/group/urltestgroup/urltest_member.go
-@@ -55,6 +55,10 @@ type memberState struct {
+@@ -49,12 +49,18 @@ type memberState struct {
+ 	// (urltest_dead.go); under deadAccess
+ 	deadRounds int
+ 	deadUntil  time.Time
+-	// the failure after which its silent connections were closed (closeSilent)
++	// the failure after which its silent connections were closed (closeSilent), and the failed
++	// UDP test after which its silent UDP connections were (closeUDPDown)
+ 	silentClosed stamp
++	udpClosed    stamp
+ 	// the loss probe before a switch to it (urltest_loss.go): since when one runs, and when
  	// the last one began
  	switchProbe  stamp
  	switchProbed stamp

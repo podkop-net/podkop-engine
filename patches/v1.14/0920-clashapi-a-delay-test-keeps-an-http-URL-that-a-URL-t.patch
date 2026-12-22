@@ -1,8 +1,8 @@
-From 94d2b5eda969707de9d42c212a1fb34545a049d1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sun, 20 Dec 2026 17:21:06 +0300
-Subject: [PATCH 93/94] clashapi: a delay test keeps an http:// URL that a URL
- test group of the outbound tests with
+Subject: [PATCH] clashapi: a delay test keeps an http:// URL that a URL test
+ group of the outbound tests with
 
 The Clash API tests a delay with the default URL of the engine in place of any http:// URL
 (upstream 9d32fc9bd): a dashboard asks with a plain-HTTP default of its own. A URL that the
@@ -20,6 +20,7 @@ that a URL test group holding it tests with, the others are tested with the defa
 Pdk-Feature: clashapi-delay-link
 Pdk-Zone: groups
 Pdk-Layer: 09
+Pdk-Patch: 0920
 ---
  experimental/clashapi/api_meta_group.go     |  44 ++++++-
  experimental/clashapi/proxies.go            |  32 ++++-

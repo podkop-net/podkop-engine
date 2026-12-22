@@ -1,8 +1,8 @@
-From 2397f87209f77bcbcc54112b37f0a8e6f9ea7466 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Sat, 14 Nov 2026 11:24:11 +0300
-Subject: [PATCH 64/94] warm: the deep paths of a new UDP session and of its
- DNS exchange on goroutines kept warm
+Subject: [PATCH] warm: the deep paths of a new UDP session and of its DNS
+ exchange on goroutines kept warm
 
 A new goroutine starts with a small stack, and the runtime keeps no grown stack for the next one:
 a path deeper than that stack copies the stack larger every time it runs on a new goroutine. Every
@@ -27,6 +27,7 @@ after the load.
 Pdk-Feature: warm-goroutines
 Pdk-Zone: core
 Pdk-Layer: 05
+Pdk-Patch: 0504
 ---
  common/warm/warm.go        | 87 ++++++++++++++++++++++++++++++++++++++
  common/warm/warm_test.go   | 84 ++++++++++++++++++++++++++++++++++++

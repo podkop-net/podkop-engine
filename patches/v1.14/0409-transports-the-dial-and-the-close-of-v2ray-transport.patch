@@ -1,7 +1,7 @@
-From cfea5949fd4aeb12f06d31a8dd1822b47ee3afc1 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Thu, 12 Nov 2026 21:41:21 +0300
-Subject: [PATCH 45/94] transports: the dial and the close of v2ray transports
+Subject: [PATCH] transports: the dial and the close of v2ray transports
 
 A failed HTTP/2 dial frees the handshake write with its error; QUIC streams and gRPC lite wait for
 data without a buffer; the end of the dial context reaches the upgrade of websocket and httpupgrade;
@@ -20,6 +20,7 @@ patch's line for it is gone, its cancel of the request stays.
 Pdk-Feature: transport
 Pdk-Zone: protocols
 Pdk-Layer: 04
+Pdk-Patch: 0409
 ---
  adapter/v2ray.go                          |   8 ++
  common/readwait/peek.go                   | 101 +++++++++++++++

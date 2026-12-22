@@ -8,7 +8,7 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 
 | Path | What |
 |---|---|
-| `patches/v1.14`, `patches/v1.12` | the patches to the upstream tag (`git format-patch --no-renames`); 1.13 was in the tree until r25 (removed in r26; its last release is r18) |
+| `patches/v1.14`, `patches/v1.12` | the patches to the upstream tag (`scripts/export-patches.sh`); 1.13 was in the tree until r25 (removed in r26; its last release is r18) |
 | `versions.env` | everything the build depends on: the lines (`LINES`), the upstream versions and sha256 of their archives, the revision of the package, the fork commit, Go, lld, the SDK releases |
 | `openwrt/podkop-engine/Makefile` | the package; `BUILD_VARIANT` gives `podkop-engine` (tag `podkop_slim`) and `podkop-engine-full` (`podkop_full`) |
 | `openwrt/podkop-engine/files/` | `sing-box.init` and `sing-box.conf` (from OpenWrt's `net/sing-box`), `lists-recovered` (the hook run when the lists come after a start without them), `failsafe` and `podkop-engine.init` (the failsafe service), `podkop-engine.uci-defaults` (new options after an upgrade), `config.json` (a minimal config both packages accept) |
@@ -16,10 +16,12 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 | `scripts/sdk-build.sh` | the build in an OpenWrt SDK image, one or several lines |
 | `scripts/gen-matrix.py` | pkgarch → SDK image, for CI |
 | `scripts/check-fork.sh` | the fork commit equals the upstream tag plus the patches, and each copy a `replace` of the fork's `go.mod` names with a `-pdk.N` version is based on the version the fork requires |
+| `scripts/export-patches.sh` | the patch files from a branch of the fork, each named by the `Pdk-Patch:` trailer of its commit |
+| `scripts/check-numbers.sh` | every patch number the docs name is a file of `patches/` or, where the past is told, a retired number of PATCHES.md |
 | `scripts/release.sh` | the release drafts: packages, `SHA256SUMS` and the notes from the CHANGELOG entry |
 | `lab/` | the package test in OpenWrt and the REALITY stand (Xray servers and clients against sing-box) |
 | `.github/workflows/build.yml` | run by hand: build → test → release drafts |
-| `.github/workflows/fork.yml` | `check-fork.sh`, on a push or pull request that changes the patches, `versions.env`, `check-fork.sh` or `fork.yml`, and as the first job of `build.yml`; then the fork's own `go test` with the tags of the packages, of podkop-engine-full and the full tags, `-race`, and under qemu-user the big-endian MIPS test of `common/probesock` and x/crypto's ChaCha20 and Poly1305 tests for 32-bit MIPS in each form |
+| `.github/workflows/fork.yml` | `check-fork.sh` and `check-numbers.sh`, on a push or pull request that changes the patches, `versions.env`, the docs, one of the two scripts or `fork.yml`, and as the first job of `build.yml`; then the fork's own `go test` with the tags of the packages, of podkop-engine-full and the full tags, `-race`, and under qemu-user the big-endian MIPS test of `common/probesock` and x/crypto's ChaCha20 and Poly1305 tests for 32-bit MIPS in each form |
 
 The same Go is used for every build: `lang/golang` of openwrt/packages, pinned in `versions.env`
 (Go 1.26.12). `.ipk` packages are built in the SDK of OpenWrt 24.10, `.apk` in the SDK of 25.12;
