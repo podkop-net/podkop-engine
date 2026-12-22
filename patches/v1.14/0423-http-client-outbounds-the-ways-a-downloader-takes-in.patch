@@ -37,6 +37,17 @@ followed as before. The removal is for a later release.
 Checked: TestFallbackDeprecated, which fails without either of the two warnings, and the tests
 of the fallbacks as they were.
 
+Since r35, http client: the warning of a deprecated fallback says where outbounds may stand
+
+The warning told every client with fallback to use outbounds instead. outbounds is an option of a
+client in http_clients only: on a client written inline, in a rule-set for example, the start is
+refused ("an http client with outbounds is one of http_clients, named by its tag"). Somebody who did
+there what the line says had a configuration that no longer started. The line now names a client of
+http_clients with outbounds, and so does the documentation.
+
+Checked: TestFallbackDeprecated has the text and the refusal of the inline outbounds; with the text of
+before it fails, and the other tests of common/httpclient and route/rule pass (golang:1.26.12, x86_64).
+
 Pdk-Feature: http-client-downloader
 Pdk-Zone: core
 Pdk-Layer: 04
@@ -45,8 +56,8 @@ Pdk-Patch: 0423
  adapter/http.go                               |  48 ++
  common/httpclient/downloader.go               | 634 ++++++++++++++++++
  common/httpclient/downloader_test.go          | 351 ++++++++++
- common/httpclient/fallback.go                 |  17 +
- common/httpclient/fallback_test.go            |  50 ++
+ common/httpclient/fallback.go                 |  18 +
+ common/httpclient/fallback_test.go            |  53 ++
  common/httpclient/manager.go                  |  22 +-
  docs/configuration/shared/http-client.md      |  32 +
  option/http.go                                |   8 +-
@@ -56,7 +67,7 @@ Pdk-Patch: 0423
  route/rule/rule_set_remote_fallback.go        |  39 ++
  route/rule/rule_set_remote_fallback_test.go   |  35 +
  route/rule/rule_set_remote_fetch.go           |  90 ++-
- 14 files changed, 1520 insertions(+), 24 deletions(-)
+ 14 files changed, 1524 insertions(+), 24 deletions(-)
  create mode 100644 common/httpclient/downloader.go
  create mode 100644 common/httpclient/downloader_test.go
  create mode 100644 route/rule/rule_set_remote_downloader_test.go
@@ -1125,7 +1136,7 @@ index 000000000..62e1b677c
 +	require.Equal(t, int32(2), transport.closes.Load(), "closed once the hold is released, once")
 +}
 diff --git a/common/httpclient/fallback.go b/common/httpclient/fallback.go
-index f1f7fca91..8be03a9a7 100644
+index f1f7fca91..32b0ae54b 100644
 --- a/common/httpclient/fallback.go
 +++ b/common/httpclient/fallback.go
 @@ -1,6 +1,9 @@
@@ -1138,13 +1149,14 @@ index f1f7fca91..8be03a9a7 100644
  	"github.com/sagernet/sing-box/adapter"
  	"github.com/sagernet/sing-box/option"
  	E "github.com/sagernet/sing/common/exceptions"
-@@ -8,6 +11,20 @@ import (
+@@ -8,6 +11,21 @@ import (
  
  var _ adapter.HTTPClientFallbacks = (*Manager)(nil)
  
 +// fallbackDeprecated is what a client with fallback is told: a client with outbounds does the
-+// same with one client, and remembers which way brought the last file.
-+const fallbackDeprecated = "fallback is deprecated and will be removed in a later podkop-engine release, use outbounds instead"
++// same with one client, and remembers which way brought the last file. It has to be one of
++// http_clients: outbounds on a client written inline is refused at the start (ResolveDownloader).
++const fallbackDeprecated = "fallback is deprecated and will be removed in a later podkop-engine release, use a client of http_clients with outbounds instead"
 +
 +// warnFallbacks names the clients that still use fallback, once each and in the order of their
 +// tags. A client nothing uses is named too: it is refused as well once the option is gone.
@@ -1160,7 +1172,7 @@ index f1f7fca91..8be03a9a7 100644
  // client for nil: the shared transports of the tags its Fallback names, in their order.
  func (m *Manager) ResolveFallbacks(options *option.HTTPClientOptions) ([]adapter.HTTPFallback, error) {
 diff --git a/common/httpclient/fallback_test.go b/common/httpclient/fallback_test.go
-index d66cc8674..3163a5c85 100644
+index d66cc8674..40c99604f 100644
 --- a/common/httpclient/fallback_test.go
 +++ b/common/httpclient/fallback_test.go
 @@ -1,8 +1,11 @@
@@ -1175,7 +1187,7 @@ index d66cc8674..3163a5c85 100644
  
  	"github.com/sagernet/sing-box/adapter"
  	"github.com/sagernet/sing-box/log"
-@@ -59,6 +62,53 @@ func TestResolveFallbacks(t *testing.T) {
+@@ -59,6 +62,56 @@ func TestResolveFallbacks(t *testing.T) {
  	require.Empty(t, fallbacks)
  }
  
@@ -1208,7 +1220,7 @@ index d66cc8674..3163a5c85 100644
 +	for _, stage := range adapter.ListStartStages {
 +		require.NoError(t, manager.Start(stage, scope))
 +	}
-+	const deprecated = "fallback is deprecated and will be removed in a later podkop-engine release, use outbounds instead"
++	const deprecated = "fallback is deprecated and will be removed in a later podkop-engine release, use a client of http_clients with outbounds instead"
 +	require.Equal(t, []string{"http_client[lists]: " + deprecated, "http_client[unused]: " + deprecated}, lines())
 +	// still in force
 +	_, err := manager.ResolveFallbacks(&option.HTTPClientOptions{Tag: "unused"})
@@ -1224,6 +1236,9 @@ index d66cc8674..3163a5c85 100644
 +	_, err = manager.ResolveTransport(context.Background(), logger, inline)
 +	require.ErrorContains(t, err, "missing outbound manager")
 +	require.Equal(t, []string{"http_client: " + deprecated}, lines())
++	// why the line says where: outbounds in the place of an inline fallback does not start
++	_, err = manager.ResolveDownloader(&option.HTTPClientOptions{Outbounds: badoption.Listable[string]{"a"}})
++	require.ErrorContains(t, err, "one of http_clients")
 +}
 +
  // the option round-trips through JSON, by tag or inline
@@ -1311,7 +1326,7 @@ index 3981e53b9..9168fc824 100644
  		return nil, E.Cause(err, "create shared http_client[", tag, "]")
  	}
 diff --git a/docs/configuration/shared/http-client.md b/docs/configuration/shared/http-client.md
-index c3c77bb42..103889aa4 100644
+index c3c77bb42..f6e6de23e 100644
 --- a/docs/configuration/shared/http-client.md
 +++ b/docs/configuration/shared/http-client.md
 @@ -19,6 +19,7 @@ When object:
@@ -1329,8 +1344,8 @@ index c3c77bb42..103889aa4 100644
 +!!! failure "Deprecated in podkop-engine r35"
 +
 +    `fallback` is deprecated and will be removed in a later release of podkop-engine, use
-+    [outbounds](#outbounds): one client with the outbounds instead of one client per outbound.
-+    It still works, and is reported with a warning at the start.
++    [outbounds](#outbounds): one client of top-level `http_clients` with the outbounds instead of
++    one client per outbound. It still works, and is reported with a warning at the start.
 +
  Tags of shared HTTP clients defined in top-level `http_clients`, tried in order when a download
  through this client fails.

@@ -2,7 +2,7 @@
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
 nothing else. The 1.14 line is `v1.14.10` plus the 75 patches of `patches/v1.14`: the commit
-`ad65e3193a4525ab4caa381f5dd99472c1c9508b` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+`9d432fb24aaecbdccb145bf0da3dac950f84af3a` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -829,7 +829,8 @@ small features are whole in this layer and follow the list.
   or 410 over HTTPS) ends the download of a rule-set: no other way and no fallback client is tried,
   and the way that brought the answer is not held to have failed.
 - r35: a warning at the start for each client that still has `fallback` (0422), and for one written
-  inline where it is used.
+  inline where it is used. It names a client of `http_clients` with `outbounds`: on an inline client
+  `outbounds` is refused at the start.
 
 #### 0424 socks, http: a proxy that accepts and answers nothing ends the dial after the TCP timeout
 `proxy-handshake-timeout` · since r31 · [patch](../patches/v1.14/0424-socks-http-a-proxy-that-accepts-and-answers-nothing-.patch)
