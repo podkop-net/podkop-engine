@@ -1,13 +1,13 @@
 name: fork
 
 # The fork must be the upstream tag plus patches/ and nothing else (scripts/check-fork.sh), and
-# its own tests must pass (job test). Runs on every change of the patches or versions.env, and as
-# the first gate of build.yml.
+# its own tests must pass (job test). Runs on every change of the patches, of versions.env or of a
+# page scripts/check-numbers.sh reads, and as the first gate of build.yml.
 on:
   push:
-    paths: ["patches/**", "versions.env", "docs/**", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
+    paths: ["patches/**", "versions.env", "docs/**", "README*.md", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
   pull_request:
-    paths: ["patches/**", "versions.env", "docs/**", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
+    paths: ["patches/**", "versions.env", "docs/**", "README*.md", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
   workflow_call:
     inputs:
       lines:

@@ -21,7 +21,7 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 | `scripts/release.sh` | the release drafts: packages, `SHA256SUMS` and the notes from the CHANGELOG entry |
 | `lab/` | the package test in OpenWrt and the REALITY stand (Xray servers and clients against sing-box) |
 | `.github/workflows/build.yml` | run by hand: build → test → release drafts |
-| `.github/workflows/fork.yml` | `check-fork.sh` and `check-numbers.sh`, on a push or pull request that changes the patches, `versions.env`, the docs, one of the two scripts or `fork.yml`, and as the first job of `build.yml`; then the fork's own `go test` with the tags of the packages, of podkop-engine-full and the full tags, `-race`, and under qemu-user the big-endian MIPS test of `common/probesock` and x/crypto's ChaCha20 and Poly1305 tests for 32-bit MIPS in each form |
+| `.github/workflows/fork.yml` | `check-fork.sh` and `check-numbers.sh`, on a push or pull request that changes the patches, `versions.env`, the docs and READMEs, one of the two scripts or `fork.yml`, and as the first job of `build.yml`; then the fork's own `go test` with the tags of the packages, of podkop-engine-full and the full tags, `-race`, and under qemu-user the big-endian MIPS test of `common/probesock` and x/crypto's ChaCha20 and Poly1305 tests for 32-bit MIPS in each form |
 
 The same Go is used for every build: `lang/golang` of openwrt/packages, pinned in `versions.env`
 (Go 1.26.12). `.ipk` packages are built in the SDK of OpenWrt 24.10, `.apk` in the SDK of 25.12;
