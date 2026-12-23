@@ -55,9 +55,11 @@ for LINE in "$@"; do
     echo "$LINE: v$v + $n patches == fork $fc (tree $got)"
     # a copy of a module (replace A => B <base>-pdk.N) must be based on the version of A the fork
     # requires: else a later bump of A (a security release) builds and still links the old copy.
-    # A pseudo-version of A names no release to compare with: reported, not checked.
+    # A pseudo-version of A names no release to compare the name of the copy with: there versions.env
+    # says what the copy was made for (COPY_BASES).
     G show "$fc:go.mod" > "$tmp/go.mod-$key"
-    if ! awk -v line="$LINE" '
+    if ! awk -v line="$LINE" -v bases="$(echo "${COPY_BASES:-}" | tr '\n' ' ')" '
+      BEGIN { for (i = split(bases, list, " "); i > 0; i--) { at = index(list[i], "="); made[substr(list[i], 1, at - 1)] = substr(list[i], at + 1) } }
       $1 == "require" && $2 == "(" { inreq = 1; next }
       inreq && $1 == ")" { inreq = 0; next }
       inreq && NF >= 2 { req[$1] = $2; next }
@@ -68,13 +70,27 @@ for LINE in "$@"; do
         for (a in rep) {
           split(rep[a], r, " "); base = r[2]; sub(/-pdk\.[0-9]+$/, "", base)
           if (!(a in req)) { printf "%s: %s is replaced but not required\n", line, a; bad = 1; continue }
-          if (req[a] ~ /[0-9]{14}-[0-9a-f]{12}$/) { printf "%s: %s %s is a pseudo-version: the base of %s not checked\n", line, a, req[a], rep[a]; continue }
+          if (req[a] ~ /[0-9]{14}-[0-9a-f]{12}$/) {
+            copy = r[1] "@" r[2]
+            if (!(copy in made)) { printf "%s: %s %s is a pseudo-version, and COPY_BASES in versions.env does not say what its copy %s was made for\n", line, a, req[a], rep[a]; bad = 1; continue }
+            base = made[copy]
+          }
           if (req[a] != base) { printf "%s: %s %s is required, but its copy %s is based on %s\n", line, a, req[a], rep[a], base; bad = 1; continue }
           printf "%s: %s %s => %s\n", line, a, req[a], rep[a]
         }
         exit bad
       }' "$tmp/go.mod-$key" >&2; then
       echo "$LINE: a copy in the fork's go.mod is not based on the version the fork requires" >&2; status=1
+    fi
+    # the end-to-end tests are a module of their own, and Go reads the replaces of the main module alone:
+    # test/go.mod has to name the same copies, or the tests build other code (from r35 on it names them)
+    copies() { sed -n 's/^replace \(.*=> .*-pdk\.[0-9]*\)$/\1/p' | sort; }
+    copies < "$tmp/go.mod-$key" > "$tmp/copies-$key"
+    G show "$fc:test/go.mod" | copies > "$tmp/copies-test-$key"
+    if [ ! -s "$tmp/copies-test-$key" ]; then
+      echo "$LINE: test/go.mod names no copies" >&2
+    elif ! diff "$tmp/copies-$key" "$tmp/copies-test-$key" >&2; then
+      echo "$LINE: test/go.mod does not name the copies of the fork's go.mod (< go.mod, > test/go.mod)" >&2; status=1
     fi
   else
     echo "$LINE: MISMATCH v$v + $n patches gives tree $got, fork $fc has $want" >&2
