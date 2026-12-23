@@ -1843,7 +1843,8 @@ earlier run and says so.
   as failures of each server, and passed one that another group had found again over for up to 7 more. In
   the model (17 scenes of a line that returns, 200 runs of each release) the connections fared the same. The
   tests: 0.2 % more in walks of two hours, up to 2 % in the minutes after an outage, 6 % when a client then
-  tests every server.
+  tests every server; 1 % fewer in five minutes when many servers come back at once (ten groups on 30
+  servers, 1600 runs of each release).
 
 #### 1018 urltest: one member is tested out of turn, and a group tells whether its rounds run
 `urltest-test-member` · since r35 · [patch](../patches/v1.14/1018-urltest-one-member-is-tested-out-of-turn-and-a-group.patch)

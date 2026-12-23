@@ -66,10 +66,10 @@ this form.
 | `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | the results of the servers, since podkop-exp 0.8.28: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
 | `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | `LoadUDPResult`, from podkop-exp 0.8.29 on (not released): whether the UDP of a server gets through, as the group found it |
 | `(*urltestgroup.URLTest).TestLinks() []string` | 0920 | r34 | not used: the URLs the group tests with (a copy); the Clash API keeps an `http://` one of them in a delay test of a member |
-| `urltestgroup.TestMember(ctx context.Context, manager adapter.OutboundManager, tag string, force bool) urltestgroup.MemberTest`, `MemberTest{Result MemberResult, Delay uint16}`; `MemberPassed`, `MemberFailed`, `MemberNotFinished`, `MemberNotTested`, `MemberNoGroup` | 1018 | r35 | not used yet (meant for podkop-exp 0.8.29): the URL test group that holds the outbound tests it once, with its own URLs and limits, and writes the result ([below](#a-test-of-one-member)) |
-| `urltestgroup.RoundsRun(manager adapter.OutboundManager, tag string) bool`, `(*urltestgroup.URLTest).ExtraRound(repeat bool) bool` | 1018 | r35 | not used yet: whether the rounds of a group run or it rests, and one round of a group at rest |
-| `urltestgroup.NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time)` | 1018 | r35 | not used yet: tells the tester of a connection to a server made past it, so that its next test keeps its distance |
-| `*dialer.UnansweredError{Err error}` (package `common/dialer`, `Unwrap`) | 1019 | r35 | not used: the error of a dial for whose destination's name no DNS server gave a reply. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and their errors do not carry it |
+| `urltestgroup.TestMember(ctx context.Context, manager adapter.OutboundManager, tag string, force bool) urltestgroup.MemberTest`, `MemberTest{Result MemberResult, Delay uint16}`; `MemberPassed`, `MemberFailed`, `MemberNotFinished`, `MemberNotTested`, `MemberNoGroup` | 1018 | r35 | from podkop-exp 0.8.29 on (not released): the URL test group that holds the outbound tests it once, with its own URLs and limits, and writes the result ([below](#a-test-of-one-member)) |
+| `urltestgroup.RoundsRun(manager adapter.OutboundManager, tag string) bool`, `(*urltestgroup.URLTest).ExtraRound(repeat bool) bool` | 1018 | r35 | from podkop-exp 0.8.29 on (not released): whether the rounds of a group run or it rests, and one round of a group at rest |
+| `urltestgroup.NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time)` | 1018 | r35 | from podkop-exp 0.8.29 on (not released): tells the tester of a connection to a server made past it, so that its next test keeps its distance |
+| `*dialer.UnansweredError{Err error}` (package `common/dialer`, `Unwrap`) | 1019 | r35 | from podkop-exp 0.8.29 on (not released): the error of a dial for whose destination's name no DNS server gave a reply. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and their errors do not carry it |
 | `tor.Restricted(options option.TorOutboundOptions) error` (package `protocol/tor`), `(*tor.Outbound).Refused() error` | 1012 | r35 | `Restricted`, from podkop-exp 0.8.29 on (not released): what of the options of a tor outbound sing-box does not permit, nil for nothing, so that the outbound is left out and its user is told ([below](#by-behaviour-since-r35)). It does not look at the setting, and the package brings the outbound itself into the program: podkop-exp imports it in the build with Tor only |
 | `option.TorUnrestricted` (a `bool` type) | 1012 | r35 | in the context of the box, given by `box.New` from `experimental.tor_unrestricted`; an outbound made outside a box ([below](#by-behaviour-since-r35)) needs it there |
 | `option.NaiveMaxInsecureConcurrency` (4) | 1014 | r35 | not used: the most connections a NaiveProxy outbound opens |
@@ -177,8 +177,9 @@ How the program reaches them, which decides how a change shows up:
 ### A test of one member
 
 `TestMember` finds the group that holds the outbound, itself or through a group in it; for the tag of a group
-it tests the outbound its connections go to now. It runs on the context of the group: when `ctx` is over it
-returns `MemberNotFinished`, and the test goes on and writes what it finds.
+it tests the outbound the group has chosen, the `now` of the Clash API. (While that one has no result, a group with
+a download check can send its connections elsewhere.) It runs on the context of the group: when `ctx` is over
+it returns `MemberNotFinished`, and the test goes on and writes what it finds.
 
 - `force` true is for a user who waits: the test is made whatever the rounds do. Give `ctx` 35 s, a silent
   server takes up to 30.
