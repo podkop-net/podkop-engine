@@ -88,13 +88,11 @@ for LINE in "$@"; do
       echo "$LINE: LICENSE.cronet is not of cronet-go/lib $cronet, which the fork requires: scripts/cronet-license.py" >&2; status=1
     fi
     # the end-to-end tests are a module of their own, and Go reads the replaces of the main module alone:
-    # test/go.mod has to name the same copies, or the tests build other code (from r35 on it names them)
+    # test/go.mod has to name the same copies, or the tests build other code or none at all (since r35)
     copies() { sed -n 's/^replace \(.*=> .*-pdk\.[0-9]*\)$/\1/p' | sort; }
     copies < "$tmp/go.mod-$key" > "$tmp/copies-$key"
     G show "$fc:test/go.mod" | copies > "$tmp/copies-test-$key"
-    if [ ! -s "$tmp/copies-test-$key" ]; then
-      echo "$LINE: test/go.mod names no copies" >&2
-    elif ! diff "$tmp/copies-$key" "$tmp/copies-test-$key" >&2; then
+    if ! diff "$tmp/copies-$key" "$tmp/copies-test-$key" >&2; then
       echo "$LINE: test/go.mod does not name the copies of the fork's go.mod (< go.mod, > test/go.mod)" >&2; status=1
     fi
   else
