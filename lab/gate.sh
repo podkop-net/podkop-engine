@@ -9,9 +9,9 @@
 # The third pass (since r31): the clients of r31 and later with utls.cipher_order chacha20_first,
 # the fingerprint chrome as on a CPU without AES hardware (ChaCha20-Poly1305 first). The targets of
 # the stand go by the order of the client and take ChaCha20-Poly1305, which the REALITY servers of
-# Xray-core 25.4.30 and older refuse: FAIL is expected there with either target, PASS from 25.5.16
-# on. That is why the engine sends this hello to a REALITY server only when it is asked for
-# (cipher_order chacha20_first), and by the CPU (auto) to TLS servers only.
+# Xray-core 25.4.30 and older refuse: a client of r31 to r34 is expected to FAIL there with either
+# target, and to PASS from 25.5.16 on. A client of r35 and later goes on to the hello such a server
+# takes, without the fingerprint fallback too (patch 1001): it FAILs only where the plain pass does.
 # The fourth pass (since r34): the clients of r34 and later with chacha20_first and the
 # fingerprint fallback on (SING_BOX_UTLS_FALLBACK=1), chrome and edge: what auto does with REALITY
 # on a CPU without AES hardware while the fallback is on, as podkop turns it on. The walk of the
@@ -57,7 +57,8 @@ for img in pe-lab pe-lab-bookworm; do
   while read -r xv client fp res _; do
     case $res in PASS|FAIL) ;; *) continue;; esac
     rows=$((rows+1)); expect=PASS
-    if [ $pass != walk ] && { [ "$img" = pe-lab ] || [ $pass = chacha ]; }; then
+    rel=${client##*-r}; rel=${rel%%+*} # of <name>-r35+chacha20_first
+    if [ $pass != walk ] && { [ "$img" = pe-lab ] || { [ $pass = chacha ] && [ "$rel" -lt 35 ]; }; }; then
       case $xv in 24.*|25.[0-4].*) expect=FAIL;; esac
     fi
     if [ "$res" != "$expect" ]; then
