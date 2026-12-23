@@ -204,7 +204,7 @@ index 71cd89adc..76e9a3bf7 100644
  	return outbound, nil
  }
 diff --git a/protocol/ssh/outbound_test.go b/protocol/ssh/outbound_test.go
-index 52aa1c7bd..0e9ac3379 100644
+index 8465bec7b..91b63a755 100644
 --- a/protocol/ssh/outbound_test.go
 +++ b/protocol/ssh/outbound_test.go
 @@ -2,7 +2,11 @@ package ssh
@@ -227,7 +227,7 @@ index 52aa1c7bd..0e9ac3379 100644
  	E "github.com/sagernet/sing/common/exceptions"
  	F "github.com/sagernet/sing/common/format"
  	M "github.com/sagernet/sing/common/metadata"
-@@ -751,3 +756,67 @@ func TestHostKeyWarning(t *testing.T) {
+@@ -752,3 +757,67 @@ func TestHostKeyWarning(t *testing.T) {
  		require.Len(t, logger.warnings("host_key"), 2)
  	})
  }

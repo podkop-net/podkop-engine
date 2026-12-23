@@ -1,0 +1,367 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 01:28:30 +0300
+Subject: [PATCH] dns: an answer over HTTPS or HTTP/3 is read up to the largest
+ size of a DNS message
+
+The transports over HTTPS and HTTP/3 made a buffer of as many bytes as the Content-Length of the answer said, in a
+goroutine where nothing recovers a panic. On a 32-bit system a length above 2 GB ended the process ("makeslice: len out
+of range"), on a 64-bit one a length near 2^63 did, and 3 GB took the memory there is. An answer without a length was
+read until it ended or the query gave up after 10 s: from a server that sends 20 MB/s the process grew from 20 MB to
+270 to 400 MB, and a compressed answer that unpacks to 200 MB brought it to 550 MB. Only the server that was asked can
+send such an answer; nobody on the way can write into its TLS connection. sing-box 1.14.11 does the same.
+
+An answer of more than 65535 bytes, the largest a DNS message can be, is refused now: with a Content-Length before a
+buffer is made, without one as soon as it has grown too long. The body is closed, which takes the stream back from
+the server; over HTTP/2 and HTTP/3 the connection goes on with the other queries on it, over HTTP/1.1 it is closed.
+An answer of exactly 65535 bytes is taken as before, also a compressed one that has this size when unpacked.
+
+Test: the largest answer with and without a length, one byte more, a length of 2^63-1 and a body that does not end, over
+HTTP/2, HTTP/1.1 and HTTP/3; after each the next query is answered, over HTTP/2 and HTTP/3 on the same connection.
+Without the change the length of 2^63-1 ends the test process.
+
+Pdk-Feature: doh-answer-size
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1032
+---
+ dns/transport/https.go                |   8 +-
+ dns/transport/https_size_test.go      | 112 ++++++++++++++++++++
+ dns/transport/quic/http3.go           |   8 +-
+ dns/transport/quic/http3_size_test.go | 147 ++++++++++++++++++++++++++
+ 4 files changed, 273 insertions(+), 2 deletions(-)
+ create mode 100644 dns/transport/https_size_test.go
+ create mode 100644 dns/transport/quic/http3_size_test.go
+
+diff --git a/dns/transport/https.go b/dns/transport/https.go
+index a1e1edc48..b68a4ddb2 100644
+--- a/dns/transport/https.go
++++ b/dns/transport/https.go
+@@ -283,6 +283,9 @@ func (t *HTTPSTransport) exchange(ctx context.Context, message *mDNS.Msg) (*mDNS
+ 	if response.StatusCode != http.StatusOK {
+ 		return nil, E.New("unexpected status: ", response.Status)
+ 	}
++	if response.ContentLength > mDNS.MaxMsgSize {
++		return nil, E.New("response too large: ", response.ContentLength, " bytes")
++	}
+ 	var responseMessage mDNS.Msg
+ 	if response.ContentLength > 0 {
+ 		responseBuffer := buf.NewSize(int(response.ContentLength))
+@@ -293,10 +296,13 @@ func (t *HTTPSTransport) exchange(ctx context.Context, message *mDNS.Msg) (*mDNS
+ 		}
+ 		err = responseMessage.Unpack(responseBuffer.Bytes())
+ 	} else {
+-		rawMessage, err = io.ReadAll(response.Body)
++		rawMessage, err = io.ReadAll(io.LimitReader(response.Body, mDNS.MaxMsgSize+1))
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if len(rawMessage) > mDNS.MaxMsgSize {
++			return nil, E.New("response too large: more than ", mDNS.MaxMsgSize, " bytes")
++		}
+ 		err = responseMessage.Unpack(rawMessage)
+ 	}
+ 	if err != nil {
+diff --git a/dns/transport/https_size_test.go b/dns/transport/https_size_test.go
+new file mode 100644
+index 000000000..76ff0e1dc
+--- /dev/null
++++ b/dns/transport/https_size_test.go
+@@ -0,0 +1,112 @@
++package transport
++
++import (
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// dohAnswerOfSize is an answer for q.example.com of exactly size bytes.
++func dohAnswerOfSize(t *testing.T, size int) []byte {
++	var query, reply mDNS.Msg
++	query.SetQuestion("q.example.com.", mDNS.TypeA)
++	reply.SetReply(&query)
++	record := &mDNS.NULL{Hdr: mDNS.RR_Header{Name: "q.example.com.", Rrtype: mDNS.TypeNULL, Class: mDNS.ClassINET, Ttl: 60}}
++	reply.Answer = append(reply.Answer, record)
++	record.Data = strings.Repeat("x", size-reply.Len())
++	packed, err := reply.Pack()
++	require.NoError(t, err)
++	require.Len(t, packed, size)
++	return packed
++}
++
++// An answer is read up to the largest size of a DNS message and not beyond: neither the length the
++// server names nor a body that does not end takes memory. What is refused is let go: the server stops
++// sending it, and the next query is answered, over HTTP/2 on the same connection.
++func TestHTTPSResponseSize(t *testing.T) {
++	t.Parallel()
++	small := dohAnswerOfSize(t, 512)
++	for _, test := range []struct {
++		name    string
++		size    int
++		length  int64 // the Content-Length, 0 for none
++		endless bool
++		refused bool
++	}{
++		{name: "largest", size: mDNS.MaxMsgSize, length: mDNS.MaxMsgSize},
++		{name: "largest without a length", size: mDNS.MaxMsgSize},
++		{name: "too large", size: mDNS.MaxMsgSize + 1, length: mDNS.MaxMsgSize + 1, refused: true},
++		{name: "too large without a length", size: mDNS.MaxMsgSize + 1, refused: true},
++		{name: "wrong length", size: 512, length: 1<<63 - 1, refused: true},
++		{name: "without an end", size: mDNS.MaxMsgSize + 1, endless: true, refused: true},
++	} {
++		body := dohAnswerOfSize(t, test.size)
++		for _, isHTTP2 := range []bool{true, false} {
++			protocol := "HTTP/1.1"
++			if isHTTP2 {
++				protocol = "HTTP/2"
++			}
++			t.Run(test.name+", "+protocol, func(t *testing.T) {
++				t.Parallel()
++				var requests, connections atomic.Int32
++				released := make(chan struct{})
++				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					io.Copy(io.Discard, r.Body)
++					w.Header().Set("Content-Type", MimeType)
++					if requests.Add(1) > 1 {
++						w.Write(small)
++						return
++					}
++					if test.length > 0 {
++						w.Header().Set("Content-Length", strconv.FormatInt(test.length, 10))
++					}
++					w.Write(body)
++					if test.endless {
++						w.(http.Flusher).Flush()
++						<-r.Context().Done()
++						close(released)
++					}
++				}))
++				server.EnableHTTP2 = isHTTP2
++				server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
++					if state == http.StateNew {
++						connections.Add(1)
++					}
++				}
++				server.StartTLS()
++				t.Cleanup(server.Close)
++				transport := newTestHTTPS(t, &dohServer{Server: server})
++				response, err := testDoHQuery(t, transport, "q.example.com")
++				if test.refused {
++					require.ErrorContains(t, err, "response too large")
++				} else {
++					require.NoError(t, err)
++					require.Equal(t, test.size, response.Len())
++				}
++				if test.endless {
++					select {
++					case <-released:
++					case <-time.After(5 * time.Second):
++						t.Fatal("the server still sends")
++					}
++				}
++				response, err = testDoHQuery(t, transport, "q.example.com")
++				require.NoError(t, err)
++				require.Len(t, response.Answer, 1)
++				if isHTTP2 {
++					require.EqualValues(t, 1, connections.Load())
++				}
++				require.EqualValues(t, 2, requests.Load())
++			})
++		}
++	}
++}
+diff --git a/dns/transport/quic/http3.go b/dns/transport/quic/http3.go
+index 228eafeab..4566039df 100644
+--- a/dns/transport/quic/http3.go
++++ b/dns/transport/quic/http3.go
+@@ -194,6 +194,9 @@ func (t *HTTP3Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS
+ 	if response.StatusCode != http.StatusOK {
+ 		return nil, E.New("unexpected status: ", response.Status)
+ 	}
++	if response.ContentLength > mDNS.MaxMsgSize {
++		return nil, E.New("response too large: ", response.ContentLength, " bytes")
++	}
+ 	var responseMessage mDNS.Msg
+ 	if response.ContentLength > 0 {
+ 		responseBuffer := buf.NewSize(int(response.ContentLength))
+@@ -204,10 +207,13 @@ func (t *HTTP3Transport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS
+ 		}
+ 		err = responseMessage.Unpack(responseBuffer.Bytes())
+ 	} else {
+-		rawMessage, err = io.ReadAll(response.Body)
++		rawMessage, err = io.ReadAll(io.LimitReader(response.Body, mDNS.MaxMsgSize+1))
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if len(rawMessage) > mDNS.MaxMsgSize {
++			return nil, E.New("response too large: more than ", mDNS.MaxMsgSize, " bytes")
++		}
+ 		err = responseMessage.Unpack(rawMessage)
+ 	}
+ 	if err != nil {
+diff --git a/dns/transport/quic/http3_size_test.go b/dns/transport/quic/http3_size_test.go
+new file mode 100644
+index 000000000..30c43109f
+--- /dev/null
++++ b/dns/transport/quic/http3_size_test.go
+@@ -0,0 +1,147 @@
++package quic
++
++import (
++	"context"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/quic-go"
++	"github.com/sagernet/quic-go/http3"
++	"github.com/sagernet/sing-box/common/tls"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing-box/dns/transport"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// An answer over HTTP/3 is read up to the largest size of a DNS message and not beyond, as one over
++// HTTP/2 is, and the connection stays (TestHTTPSResponseSize).
++func TestHTTP3ResponseSize(t *testing.T) {
++	t.Parallel()
++	answer := func(size int) []byte {
++		var query, reply mDNS.Msg
++		query.SetQuestion("q.example.com.", mDNS.TypeA)
++		reply.SetReply(&query)
++		record := &mDNS.NULL{Hdr: mDNS.RR_Header{Name: "q.example.com.", Rrtype: mDNS.TypeNULL, Class: mDNS.ClassINET, Ttl: 60}}
++		reply.Answer = append(reply.Answer, record)
++		record.Data = strings.Repeat("x", size-reply.Len())
++		packed, err := reply.Pack()
++		require.NoError(t, err)
++		require.Len(t, packed, size)
++		return packed
++	}
++	small := answer(512)
++	for _, test := range []struct {
++		name    string
++		size    int
++		length  int64 // the Content-Length, 0 for none
++		endless bool
++		refused bool
++	}{
++		{name: "largest", size: mDNS.MaxMsgSize, length: mDNS.MaxMsgSize},
++		{name: "largest without a length", size: mDNS.MaxMsgSize},
++		{name: "too large", size: mDNS.MaxMsgSize + 1, length: mDNS.MaxMsgSize + 1, refused: true},
++		{name: "wrong length", size: 512, length: 1<<63 - 1, refused: true},
++		{name: "without an end", size: mDNS.MaxMsgSize + 1, endless: true, refused: true},
++	} {
++		body := answer(test.size)
++		t.Run(test.name, func(t *testing.T) {
++			t.Parallel()
++			var requests, connections atomic.Int32
++			released := make(chan struct{})
++			// httptest only provides the certificate here
++			certificateServer := httptest.NewUnstartedServer(nil)
++			certificateServer.StartTLS()
++			serverTLS := certificateServer.TLS.Clone()
++			certificateServer.Close()
++			serverTLS.NextProtos = []string{http3.NextProtoH3}
++			packetConn, err := net.ListenPacket("udp", "127.0.0.1:0")
++			require.NoError(t, err)
++			server := &http3.Server{
++				TLSConfig: serverTLS,
++				ConnContext: func(ctx context.Context, _ *quic.Conn) context.Context {
++					connections.Add(1)
++					return ctx
++				},
++				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					io.Copy(io.Discard, r.Body)
++					w.Header().Set("Content-Type", transport.MimeType)
++					if requests.Add(1) > 1 {
++						w.Write(small)
++						return
++					}
++					if test.length > 0 {
++						w.Header().Set("Content-Length", strconv.FormatInt(test.length, 10))
++					}
++					w.Write(body)
++					if test.endless {
++						w.(http.Flusher).Flush()
++						<-r.Context().Done()
++						close(released)
++					}
++				}),
++			}
++			go server.Serve(packetConn)
++			t.Cleanup(func() {
++				server.Close()
++				packetConn.Close()
++			})
++			address := M.SocksaddrFromNet(packetConn.LocalAddr())
++			tlsConfig, err := tls.NewClient(context.Background(), log.NewNOPFactory().Logger(), address.AddrString(),
++				option.OutboundTLSOptions{Enabled: true, Insecure: true})
++			require.NoError(t, err)
++			tlsConfig.SetNextProtos([]string{http3.NextProtoH3})
++			client := &HTTP3Transport{
++				TransportAdapter: dns.NewTransportAdapter(C.DNSTypeHTTP3, "test", nil),
++				logger:           log.NewNOPFactory().Logger(),
++				dialer:           N.SystemDialer,
++				destination:      &url.URL{Scheme: "https", Host: address.String(), Path: "/dns-query"},
++				headers:          http.Header{},
++				serverAddr:       address,
++				tlsConfig:        tlsConfig,
++			}
++			client.transport = client.newTransport()
++			t.Cleanup(func() { client.transport.Close() })
++			ask := func() (*mDNS.Msg, error) {
++				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++				defer cancel()
++				message := new(mDNS.Msg)
++				message.SetQuestion("q.example.com.", mDNS.TypeA)
++				return client.Exchange(ctx, message)
++			}
++			response, err := ask()
++			if test.refused {
++				require.ErrorContains(t, err, "response too large")
++			} else {
++				require.NoError(t, err)
++				require.Equal(t, test.size, response.Len())
++			}
++			if test.endless {
++				select {
++				case <-released:
++				case <-time.After(5 * time.Second):
++					t.Fatal("the server still sends")
++				}
++			}
++			response, err = ask()
++			require.NoError(t, err)
++			require.Len(t, response.Answer, 1)
++			require.EqualValues(t, 1, connections.Load())
++			require.EqualValues(t, 2, requests.Load())
++		})
++	}
++}
+-- 
+2.53.0
+

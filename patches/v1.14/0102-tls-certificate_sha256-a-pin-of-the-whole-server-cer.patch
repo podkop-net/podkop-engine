@@ -10,19 +10,31 @@ VerifyPinnedCertificate next to the public-key pins. A pin of the whole certific
 Xray (pinnedPeerCertSha256, "pcs" in links) and Hysteria ("pinSHA256") take; a public-key pin
 cannot be made from it.
 
+Since r35, tls: client_certificate_sha256 asks for the client's certificate also without client_authentication
+
+An inbound with client_certificate_sha256 and no client_authentication asked for no certificate and served
+every client. Upstream b56c82600 (sing-box 1.14.9) made its own three options ask for one by themselves, and
+this option was not in that condition. It is now, as on upstream's branch testing (54b3041d6).
+
+A configuration that names client_certificate_sha256 together with client_certificate or
+client_certificate_path is refused, and so is one that names it for a REALITY server, both as with
+client_certificate_public_key_sha256: until now the hash was passed over without a word.
+
 Pdk-Feature: backport-certificate-sha256
 Pdk-Zone: core
 Pdk-Layer: 01
 Pdk-Patch: 0102
 ---
- common/httpclient/apple_transport_darwin.go   | 113 +++++++----
+ common/httpclient/apple_transport_darwin.go   | 113 ++++++----
  common/httpclient/apple_transport_darwin.h    |  10 +-
  common/httpclient/apple_transport_darwin.m    |  12 +-
- .../httpclient/apple_transport_darwin_test.go |  66 ++++++-
+ .../httpclient/apple_transport_darwin_test.go |  66 +++++-
  common/tls/apple_client_platform.go           |   4 +-
- common/tls/pinned_certificate_test.go         | 175 ++++++++++++++++++
- common/tls/std_client.go                      |  33 ++--
- common/tls/std_server.go                      |  11 +-
+ common/tls/pinned_certificate_test.go         | 206 ++++++++++++++++++
+ common/tls/reality_client_certificate_test.go |  25 +++
+ common/tls/reality_server.go                  |   1 +
+ common/tls/std_client.go                      |  33 +--
+ common/tls/std_server.go                      |  17 +-
  common/tls/system_client.go                   |   4 +-
  common/tls/system_client_engine.go            |   5 +-
  common/tls/utls_client.go                     |   6 +-
@@ -32,10 +44,11 @@ Pdk-Patch: 0102
  docs/configuration/shared/http-client.zh.md   |   1 +
  docs/configuration/shared/tls.md              |  40 +++-
  docs/configuration/shared/tls.zh.md           |  40 +++-
- docs/schema.json                              |  74 ++++++++
+ docs/schema.json                              |  74 +++++++
  option/tls.go                                 |   2 +
- 19 files changed, 553 insertions(+), 86 deletions(-)
+ 21 files changed, 613 insertions(+), 89 deletions(-)
  create mode 100644 common/tls/pinned_certificate_test.go
+ create mode 100644 common/tls/reality_client_certificate_test.go
 
 diff --git a/common/httpclient/apple_transport_darwin.go b/common/httpclient/apple_transport_darwin.go
 index 41bdbb6b8..008c36844 100644
@@ -405,10 +418,10 @@ index 462780ee6..597a38908 100644
  			C.box_apple_tls_client_free(client)
 diff --git a/common/tls/pinned_certificate_test.go b/common/tls/pinned_certificate_test.go
 new file mode 100644
-index 000000000..b78a73e33
+index 000000000..a0cf8d773
 --- /dev/null
 +++ b/common/tls/pinned_certificate_test.go
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,206 @@
 +package tls
 +
 +import (
@@ -584,6 +597,80 @@ index 000000000..b78a73e33
 +		Certificates:       []stdtls.Certificate{otherCertificate.Certificate},
 +	}))
 +}
++
++// The option alone, without client_authentication, asks for the certificate, as client_certificate_public_key_sha256 does.
++func TestServerClientCertificateSHA256Alone(t *testing.T) {
++	t.Parallel()
++	serverCertificate := newPinnedTestCertificate(t, "localhost")
++	clientCertificate := newPinnedTestCertificate(t, "client")
++	otherCertificate := newPinnedTestCertificate(t, "other")
++	clientHash := sha256.Sum256(clientCertificate.Leaf.Raw)
++	serverOptions := option.InboundTLSOptions{
++		Enabled:                 true,
++		ServerName:              "localhost",
++		Certificate:             badoption.Listable[string]{serverCertificate.certificatePEM},
++		Key:                     badoption.Listable[string]{serverCertificate.privateKeyPEM},
++		ClientCertificateSHA256: badoption.Listable[[]byte]{clientHash[:]},
++	}
++	require.NoError(t, acceptPinnedTestClient(t, serverOptions, &stdtls.Config{
++		InsecureSkipVerify: true,
++		Certificates:       []stdtls.Certificate{clientCertificate.Certificate},
++	}))
++	require.Error(t, acceptPinnedTestClient(t, serverOptions, &stdtls.Config{
++		InsecureSkipVerify: true,
++		Certificates:       []stdtls.Certificate{otherCertificate.Certificate},
++	}))
++	require.Error(t, acceptPinnedTestClient(t, serverOptions, &stdtls.Config{
++		InsecureSkipVerify: true,
++	}))
++
++	serverOptions.ClientCertificate = badoption.Listable[string]{clientCertificate.certificatePEM}
++	_, err := NewServer(context.Background(), log.NewNOPFactory().Logger(), serverOptions)
++	require.ErrorContains(t, err, "conflict")
++}
+diff --git a/common/tls/reality_client_certificate_test.go b/common/tls/reality_client_certificate_test.go
+new file mode 100644
+index 000000000..db48eedcf
+--- /dev/null
++++ b/common/tls/reality_client_certificate_test.go
+@@ -0,0 +1,25 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json/badoption"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A REALITY server cannot ask for a certificate: the option is refused as the others of client authentication are, and not
++// passed over.
++func TestRealityServerClientCertificateSHA256(t *testing.T) {
++	t.Parallel()
++	_, err := NewRealityServer(context.Background(), log.NewNOPFactory().Logger(), option.InboundTLSOptions{
++		Enabled:                 true,
++		ClientCertificateSHA256: badoption.Listable[[]byte]{make([]byte, 32)},
++	})
++	require.ErrorContains(t, err, "client authentication is unavailable in reality")
++}
+diff --git a/common/tls/reality_server.go b/common/tls/reality_server.go
+index d9db122c6..8d7db05ec 100644
+--- a/common/tls/reality_server.go
++++ b/common/tls/reality_server.go
+@@ -82,6 +82,7 @@ func NewRealityServer(ctx context.Context, logger log.ContextLogger, options opt
+ 	if tls.ClientAuthType(options.ClientAuthentication) != tls.NoClientCert ||
+ 		len(options.ClientCertificate) > 0 ||
+ 		len(options.ClientCertificatePath) > 0 ||
++		len(options.ClientCertificateSHA256) > 0 ||
+ 		len(options.ClientCertificatePublicKeySHA256) > 0 {
+ 		return nil, E.New("client authentication is unavailable in reality")
+ 	}
 diff --git a/common/tls/std_client.go b/common/tls/std_client.go
 index 64a6e3022..2a67f4f72 100644
 --- a/common/tls/std_client.go
@@ -653,9 +740,27 @@ index 64a6e3022..2a67f4f72 100644
 +		", public key sha256 ", base64.StdEncoding.EncodeToString(publicKeyHash[:]))
  }
 diff --git a/common/tls/std_server.go b/common/tls/std_server.go
-index 111c39326..7e3bf70d1 100644
+index 111c39326..07fb8cd19 100644
 --- a/common/tls/std_server.go
 +++ b/common/tls/std_server.go
+@@ -416,14 +416,14 @@ func NewSTDServer(ctx context.Context, logger log.ContextLogger, options option.
+ 			tlsConfig.Certificates = []tls.Certificate{keyPair}
+ 		}
+ 	}
+-	if len(options.ClientCertificate) > 0 || len(options.ClientCertificatePath) > 0 || len(options.ClientCertificatePublicKeySHA256) > 0 {
++	if len(options.ClientCertificate) > 0 || len(options.ClientCertificatePath) > 0 || len(options.ClientCertificateSHA256) > 0 || len(options.ClientCertificatePublicKeySHA256) > 0 {
+ 		if tlsConfig.ClientAuth == tls.NoClientCert {
+ 			tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
+ 		}
+ 	}
+ 	if tlsConfig.ClientAuth == tls.VerifyClientCertIfGiven || tlsConfig.ClientAuth == tls.RequireAndVerifyClientCert {
+-		if len(options.ClientCertificatePublicKeySHA256) > 0 && (len(options.ClientCertificate) > 0 || len(options.ClientCertificatePath) > 0) {
+-			return nil, E.New("client_certificate_public_key_sha256 is conflict with client_certificate or client_certificate_path")
++		if (len(options.ClientCertificateSHA256) > 0 || len(options.ClientCertificatePublicKeySHA256) > 0) && (len(options.ClientCertificate) > 0 || len(options.ClientCertificatePath) > 0) {
++			return nil, E.New("client_certificate_sha256 or client_certificate_public_key_sha256 is conflict with client_certificate or client_certificate_path")
+ 		}
+ 		if len(options.ClientCertificate) > 0 {
+ 			clientCertificateCA := x509.NewCertPool()
 @@ -444,22 +444,23 @@ func NewSTDServer(ctx context.Context, logger log.ContextLogger, options option.
  				}
  			}

@@ -9,7 +9,7 @@ connection to a DNS server over TCP or TLS for as long as the server does, when 
 with EDNS0 tcp-keepalive. When the path forgets an idle connection without a word (a NAT with a short
 memory, a filter, a server that moved), the next query is written into it and waits its whole 10 s, and
 the client gets SERVFAIL. With the real binary, a DNS over TLS server and a query every 15 s, every second
-query ended so; sing-box 1.14.7 to 1.14.10 answered each in 3 to 61 ms over a new connection.
+query ended so; the same engine on 1.14.10 answered each in 3 to 61 ms over a new connection.
 
 The bound of 1.14.7 to 1.14.10 is back: 10 s after the last answer, or the time the server names. The
 price is what it was: one more TLS handshake for a query that comes after 10 s of silence.

@@ -63,13 +63,13 @@ Pdk-Zone: protocols
 Pdk-Layer: 10
 ---
  protocol/ssh/outbound.go             | 316 +++++++++---
- protocol/ssh/outbound_test.go        | 717 +++++++++++++++++++++++++++
+ protocol/ssh/outbound_test.go        | 718 +++++++++++++++++++++++++++
  protocol/ssh/session.go              | 265 ++++++++++
  protocol/ssh/session_test.go         | 210 ++++++++
  protocol/ssh/tcp_state_linux.go      |  53 ++
  protocol/ssh/tcp_state_linux_test.go | 104 ++++
  protocol/ssh/tcp_state_other.go      |  12 +
- 7 files changed, 1612 insertions(+), 65 deletions(-)
+ 7 files changed, 1613 insertions(+), 65 deletions(-)
  create mode 100644 protocol/ssh/outbound_test.go
  create mode 100644 protocol/ssh/session.go
  create mode 100644 protocol/ssh/session_test.go
@@ -504,10 +504,10 @@ index f91615c37..1c698cc60 100644
  func (s *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 diff --git a/protocol/ssh/outbound_test.go b/protocol/ssh/outbound_test.go
 new file mode 100644
-index 000000000..b2a53d219
+index 000000000..1e14d5b27
 --- /dev/null
 +++ b/protocol/ssh/outbound_test.go
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,718 @@
 +package ssh
 +
 +import (
@@ -976,16 +976,17 @@ index 000000000..b2a53d219
 +		time.Sleep(59500 * time.Millisecond) // the watch asks half a second after the next channel
 +		for _, first := range []string{"slow.test", "echo.test"} {
 +			start := time.Now()
++			if first != "slow.test" {
++				// before the first caller starts: it could be served before the lock
++				server.stuck.Lock()
++				time.AfterFunc(40*time.Second, server.stuck.Unlock)
++			}
 +			var waiting sync.WaitGroup
 +			waiting.Go(func() {
 +				conn, err := open(outbound, first, patient)
 +				require.NoError(t, err)
 +				require.True(t, echoes(conn))
 +			})
-+			if first != "slow.test" {
-+				server.stuck.Lock()
-+				time.AfterFunc(40*time.Second, server.stuck.Unlock)
-+			}
 +			time.Sleep(time.Second)
 +			for range 8 {
 +				waiting.Go(func() {

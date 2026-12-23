@@ -734,10 +734,10 @@ index 000000000..81878772d
 +	require.NoError(t, err)
 +}
 diff --git a/common/tls/reality_server.go b/common/tls/reality_server.go
-index d9db122c6..5f4f0ccef 100644
+index 8d7db05ec..0b85f3831 100644
 --- a/common/tls/reality_server.go
 +++ b/common/tls/reality_server.go
-@@ -115,6 +115,11 @@ func NewRealityServer(ctx context.Context, logger log.ContextLogger, options opt
+@@ -116,6 +116,11 @@ func NewRealityServer(ctx context.Context, logger log.ContextLogger, options opt
  	} else {
  		for i, shortIDString := range options.Reality.ShortID {
  			var shortID [8]byte

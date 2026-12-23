@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 01:07:30 +0300
+Subject: [PATCH] rule-set: a list that comes without an ETag takes the old
+ ETag away
+
+A remote rule-set kept the ETag of the list before when the new answer (200) had none. It then held the new
+content with the ETag of the old one, in the cache file too. When the server had the old list again, it
+answered 304 to that ETag, and the content of the answer without an ETag stayed until the list changed at its
+source, also after a restart: a page served in place of a text list, a node of a CDN that leaves the ETag out
+once.
+
+The ETag is that of the content now, or none. A server that never sends an ETag is asked as before: without
+one, the whole list each time.
+
+Test: a list with an ETag, another one without, and the first again: a running set and one restarted from the
+cache file both take it. It fails without the change.
+
+Pdk-Feature: rule-set-etag
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1027
+---
+ route/rule/rule_set_remote_etag_test.go | 62 +++++++++++++++++++++++++
+ route/rule/rule_set_remote_fetch.go     |  7 ++-
+ 2 files changed, 65 insertions(+), 4 deletions(-)
+ create mode 100644 route/rule/rule_set_remote_etag_test.go
+
+diff --git a/route/rule/rule_set_remote_etag_test.go b/route/rule/rule_set_remote_etag_test.go
+new file mode 100644
+index 000000000..f94c70480
+--- /dev/null
++++ b/route/rule/rule_set_remote_etag_test.go
+@@ -0,0 +1,62 @@
++package rule
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A list that came without an ETag (another node of a CDN, a page in its place) does not keep
++// the ETag of the one before it: the server that has the list before again would answer "not
++// modified", and the content of the answer without an ETag would stay, also after a restart.
++func TestRemoteRuleSetWithoutETagForgetsTheOldOne(t *testing.T) {
++	var withoutETag atomic.Bool
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if withoutETag.Load() {
++			w.Write([]byte(`{"version":3,"rules":[{"domain_suffix":["second.example"]}]}`))
++			return
++		}
++		if r.Header.Get("If-None-Match") == `"first"` {
++			w.WriteHeader(http.StatusNotModified)
++			return
++		}
++		w.Header().Set("Etag", `"first"`)
++		w.Write([]byte(`{"version":3,"rules":[{"domain_suffix":["first.example"]}]}`))
++	}))
++	defer server.Close()
++	cache := &savingCache{saved: make(map[string]*adapter.SavedBinary)}
++	newSet := func() *RemoteRuleSet {
++		set := newTestRuleSet(server.URL)
++		set.options.Format = C.RuleSetFormatSource
++		set.cacheFile = cache
++		return set
++	}
++	has := func(set *RemoteRuleSet, name string) bool {
++		return set.content.Load().rules[0].Match(&adapter.InboundContext{Domain: name})
++	}
++	set := newSet()
++	require.NoError(t, set.fetch(context.Background(), false))
++	require.True(t, has(set, "first.example"))
++	require.Equal(t, `"first"`, cache.saved["test"].LastEtag)
++
++	withoutETag.Store(true)
++	require.NoError(t, set.fetch(context.Background(), false))
++	require.True(t, has(set, "second.example"))
++
++	withoutETag.Store(false)
++	restarted := newSet()
++	restarted.loadCached()
++	require.True(t, has(restarted, "second.example"))
++	for name, current := range map[string]*RemoteRuleSet{"running": set, "restarted": restarted} {
++		require.NoError(t, current.fetch(context.Background(), false))
++		require.True(t, has(current, "first.example"), name)
++		require.Equal(t, `"first"`, current.lastEtag, name)
++	}
++}
+diff --git a/route/rule/rule_set_remote_fetch.go b/route/rule/rule_set_remote_fetch.go
+index 5d8a1aa1a..e8780480b 100644
+--- a/route/rule/rule_set_remote_fetch.go
++++ b/route/rule/rule_set_remote_fetch.go
+@@ -356,10 +356,9 @@ func (s *RemoteRuleSet) apply(fetched *ruleSetFetched) error {
+ 		return s.ctx.Err()
+ 	}
+ 	s.fetchLoaded = true
+-	eTagHeader := response.Header.Get("Etag")
+-	if eTagHeader != "" {
+-		s.lastEtag = eTagHeader
+-	}
++	// an answer without an ETag has none: with that of the list before, a server that has the
++	// list before again would call it not modified, and this content would stay
++	s.lastEtag = response.Header.Get("Etag")
+ 	s.lastUpdated = time.Now()
+ 	if s.cacheFile != nil {
+ 		err = s.cacheFile.SaveRuleSet(s.tag, &adapter.SavedBinary{
+-- 
+2.53.0
+

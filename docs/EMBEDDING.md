@@ -178,9 +178,18 @@ How the program reaches them, which decides how a change shows up:
 - **sing-box 1.14.11**: the DNS server `fakeip` answers HTTPS and SVCB queries with NOERROR and no
   records; up to 1.14.10 it gave an error, SERVFAIL for the client. The addresses in the hints of an HTTPS
   answer are not in the reverse mapping any more, and the name in the ECH configuration of an HTTPS answer no
-  longer stands for the site when a connection to it is matched with the rules. A WebSocket transport with TLS and without
-  a `Host` header sends the server name of TLS. A `wireguard` endpoint (not in the packages) can be used
-  after `PostStart` only.
+  longer stands for the site when a connection to it is matched with the rules; for a FakeIP address the asked name
+  does (1026). A WebSocket transport with TLS and without a `Host` header sends the server name of TLS, and without
+  a server name the address without its port. A `wireguard` endpoint in user space (not in the packages) can be
+  used after `PostStart` only.
+- **Rules and FakeIP** (1026): the items that match names try the name a FakeIP address was given for beside the
+  sniffed one. A program that calls the rules itself gets this with `InboundContext.FakeIP` and
+  `Destination.Fqdn` set. `adapter.InboundListenAddress` is implemented by `tproxy` and `redirect` too (1028):
+  what they would dial back to themselves ends with an error and one line in the log.
+- **Lists and the cache file** (1030, 1031): `srs.Read` and `srs.ReadSets` give an error for a file whose checksum is
+  wrong. A `local` rule-set with such a file fails the start of the box: read it before, as podkop-exp does, or
+  leave it out. A damaged cache file is replaced in more cases than before, and its FakeIP addresses and choices
+  are lost with it, as with every replaced one.
 - **AnyTLS, SSH and NaiveProxy** (1002 to 1007, 1014, 1015): connections a program holds through a server
   can be closed where they stood still before: after 30 s without a sign of life of an SSH server, and an
   unread NaiveProxy download when the others need its room.
@@ -296,7 +305,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.11-pdk-r35`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.11-pdk-05d021020f52`) and reads both up to `-pdk-`.
+(`1.14.11-pdk-e3b4eb31bf4e`) and reads both up to `-pdk-`.
 
 ## Clash API
 

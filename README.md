@@ -50,7 +50,8 @@ Who uses it:
 - **Outbounds replaced while sing-box runs**, so a changed subscription cuts no open connection
   (for programs that embed the engine, such as podkop-exp).
 - **FakeIP** answers from memory and saves in the background. A connection to a FakeIP address
-  without a record goes by the sniffed domain.
+  without a record goes by the sniffed domain. Since r35 (not released) a connection that shows another
+  name than the one its address was given for is matched by both.
 - **Memory:** the Go memory limit follows the memory the system can still give. Idle TLS, QUIC
   and gRPC connections wait for data without holding a buffer. When the system runs short of
   memory, the relayed connections idle longest are closed.
@@ -96,7 +97,7 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 - Tags are `v<sing-box version>-r<revision>`, for example `v1.14.11-r35`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.11, 96 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.11, 102 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
 - `sing-box version` prints `1.14.11-pdk-r35` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch

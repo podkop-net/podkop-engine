@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 01:07:30 +0300
+Subject: [PATCH] route: the name a FakeIP address was given for is matched
+ beside the sniffed one
+
+A client asks for a name, gets a FakeIP address and connects to it. The items of a rule that match names
+(domain, domain_suffix, domain_keyword, domain_regex, also those of a rule-set) looked at the name the client
+shows in its first bytes and took the name the address was given for only when it shows none. When the two
+differ and the shown one is in no rule, the connection went out by `final`: with the usual list of names for a
+proxy, directly, to the real address of the listed site. Such clients are proxy programs whose server has a
+listed name and whose hello shows another one, an HTTP proxy that is reached by its name, a name with a dot
+at the end, and a site behind the outer name of ECH.
+
+The items now try the shown name first and then the name the address was given for. The order of the rules
+decides as before: a rule further up that has the shown name keeps the connection, and an inverted rule is
+not met when either name is in its list.
+
+Nothing changes for a connection to any other address (a comparison of one byte in an item that did not
+match), for a client that shows the name it asked for or none, for a connection a rule has given another
+destination (override_address), and for DNS rules: a lookup made on behalf of such a connection, that of the
+proxy server for example, is matched by its own name (tested). adguard rule-sets and preferred_by look at the
+shown name only, as before.
+
+Tests: every item, a rule-set, an inverted and a logical rule; without the change they fail.
+
+Pdk-Feature: fakeip-asked-name
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1026
+---
+ dns/fakeip_connection_test.go              |  49 +++++++++
+ route/rule/rule_item_domain.go             |   6 +-
+ route/rule/rule_item_domain_fakeip.go      |  32 ++++++
+ route/rule/rule_item_domain_fakeip_test.go | 111 +++++++++++++++++++++
+ route/rule/rule_item_domain_keyword.go     |   8 ++
+ route/rule/rule_item_domain_regex.go       |   8 ++
+ 6 files changed, 213 insertions(+), 1 deletion(-)
+ create mode 100644 dns/fakeip_connection_test.go
+ create mode 100644 route/rule/rule_item_domain_fakeip.go
+ create mode 100644 route/rule/rule_item_domain_fakeip_test.go
+
+diff --git a/dns/fakeip_connection_test.go b/dns/fakeip_connection_test.go
+new file mode 100644
+index 000000000..061084b24
+--- /dev/null
++++ b/dns/fakeip_connection_test.go
+@@ -0,0 +1,49 @@
++package dns
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json/badoption"
++	M "github.com/sagernet/sing/common/metadata"
++
++	mDNS "github.com/miekg/dns"
++	"github.com/stretchr/testify/require"
++)
++
++// A name looked up on behalf of a FakeIP connection (that of the proxy server the connection
++// goes through) is matched by itself: the DNS rules do not see the name the FakeIP address was
++// given for, which the domain items of the route rules try too.
++func TestDNSRulesDoNotSeeTheNameOfAFakeIPConnection(t *testing.T) {
++	t.Parallel()
++	listed := &fakeDNSTransport{tag: "listed", address: netip.MustParseAddr("192.0.2.1")}
++	final := &fakeDNSTransport{tag: "final", address: netip.MustParseAddr("192.0.2.9")}
++	router := raceTestRouter(t, listed, final)
++	rule := routeRule("listed", false)
++	rule.Type = C.RuleTypeDefault
++	rule.DefaultOptions.DomainSuffix = badoption.Listable[string]{"listed.example"}
++	router.rules = raceTestRules(t, []option.DNSRule{rule})
++	ctx := adapter.WithContext(context.Background(), &adapter.InboundContext{
++		Domain:                   "shown.example",
++		Destination:              M.Socksaddr{Fqdn: "u.listed.example", Port: 443},
++		RouteOriginalDestination: M.Socksaddr{Fqdn: "u.listed.example", Port: 80},
++		FakeIP:                   true,
++	})
++	addresses, err := router.Lookup(ctx, "proxy.example", adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only})
++	require.NoError(t, err)
++	require.Equal(t, []netip.Addr{final.address}, addresses)
++	response, err := router.Exchange(ctx, &mDNS.Msg{
++		MsgHdr:   mDNS.MsgHdr{Id: 1, RecursionDesired: true},
++		Question: []mDNS.Question{{Name: "proxy.example.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}},
++	}, adapter.DNSQueryOptions{})
++	require.NoError(t, err)
++	require.Equal(t, final.address, responseAddress(t, response))
++	require.Zero(t, listed.queryCount.Load())
++	addresses, err = router.Lookup(ctx, "u.listed.example", adapter.DNSQueryOptions{Strategy: C.DomainStrategyIPv4Only})
++	require.NoError(t, err)
++	require.Equal(t, []netip.Addr{listed.address}, addresses)
++}
+diff --git a/route/rule/rule_item_domain.go b/route/rule/rule_item_domain.go
+index b241c1898..d473b12dd 100644
+--- a/route/rule/rule_item_domain.go
++++ b/route/rule/rule_item_domain.go
+@@ -62,7 +62,11 @@ func (r *DomainItem) Match(metadata *adapter.InboundContext) bool {
+ 	if domainHost == "" {
+ 		return false
+ 	}
+-	return r.matcher.Match(strings.ToLower(domainHost))
++	if r.matcher.Match(strings.ToLower(domainHost)) {
++		return true
++	}
++	asked := askedDomain(metadata)
++	return asked != "" && r.matcher.Match(strings.ToLower(asked))
+ }
+ 
+ func (r *DomainItem) String() string {
+diff --git a/route/rule/rule_item_domain_fakeip.go b/route/rule/rule_item_domain_fakeip.go
+new file mode 100644
+index 000000000..6ca6164ab
+--- /dev/null
++++ b/route/rule/rule_item_domain_fakeip.go
+@@ -0,0 +1,32 @@
++package rule
++
++import (
++	"github.com/sagernet/sing-box/adapter"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++// askedDomain is the name the FakeIP address of a connection was given for, when the client
++// shows another one in its first bytes: a TLS client with a server name of its own, an HTTP
++// proxy that is reached by its name, a name with a dot at the end. The items of a rule that
++// match names try it after the shown one: the address was given because of this name, and it
++// is what the direct outbound would resolve and dial.
++//
++// It is empty for a connection to any other address, for a DNS query made on behalf of a
++// FakeIP connection (its metadata has no destination), and for a connection a rule has given
++// another destination.
++func askedDomain(metadata *adapter.InboundContext) string {
++	if !metadata.FakeIP {
++		return ""
++	}
++	return fakeIPDomain(metadata.Domain, metadata.Destination, metadata.RouteOriginalDestination)
++}
++
++func fakeIPDomain(shown string, destination M.Socksaddr, original M.Socksaddr) string {
++	if shown == "" || shown == destination.Fqdn {
++		return ""
++	}
++	if original.IsValid() && original.Fqdn != destination.Fqdn {
++		return ""
++	}
++	return destination.Fqdn
++}
+diff --git a/route/rule/rule_item_domain_fakeip_test.go b/route/rule/rule_item_domain_fakeip_test.go
+new file mode 100644
+index 000000000..f98fca5a3
+--- /dev/null
++++ b/route/rule/rule_item_domain_fakeip_test.go
+@@ -0,0 +1,111 @@
++package rule
++
++import (
++	"context"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json/badoption"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++)
++
++// fakeIPConnection is a connection to the FakeIP address of asked whose first bytes show shown.
++func fakeIPConnection(shown, asked string) *adapter.InboundContext {
++	return &adapter.InboundContext{
++		Domain:            shown,
++		Destination:       M.Socksaddr{Fqdn: asked, Port: 443},
++		OriginDestination: M.ParseSocksaddr("198.18.0.7:443"),
++		FakeIP:            true,
++	}
++}
++
++func routeRuleOf(t *testing.T, options option.RawDefaultRule) adapter.Rule {
++	rule, err := NewRule(context.Background(), log.NewNOPFactory().NewLogger("router"), option.Rule{
++		Type: C.RuleTypeDefault,
++		DefaultOptions: option.DefaultRule{
++			RawDefaultRule: options,
++			RuleAction:     option.RuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.RouteActionOptions{Outbound: "proxy"}},
++		},
++	}, true)
++	require.NoError(t, err)
++	return rule
++}
++
++// A connection to a FakeIP address belongs to the name the address was given for, also when
++// the client shows another name in its first bytes. For every other connection the shown name
++// alone counts, as before.
++func TestDomainItemsMatchTheNameOfAFakeIPAddress(t *testing.T) {
++	t.Parallel()
++	for name, options := range map[string]option.RawDefaultRule{
++		"domain":         {Domain: badoption.Listable[string]{"u.listed.example"}},
++		"domain_suffix":  {DomainSuffix: badoption.Listable[string]{"listed.example"}},
++		"domain_keyword": {DomainKeyword: badoption.Listable[string]{"listed"}},
++		"domain_regex":   {DomainRegex: badoption.Listable[string]{`^u\.listed\.example$`}},
++	} {
++		t.Run(name, func(t *testing.T) {
++			t.Parallel()
++			rule := routeRuleOf(t, options)
++			require.True(t, rule.Match(fakeIPConnection("", "u.listed.example")), "no name shown")
++			require.True(t, rule.Match(fakeIPConnection("u.listed.example", "u.listed.example")), "the same name")
++			require.True(t, rule.Match(fakeIPConnection("other.example", "u.listed.example")), "another name shown")
++			require.True(t, rule.Match(fakeIPConnection("other.example", "U.Listed.Example")), "asked in capitals")
++			require.True(t, rule.Match(fakeIPConnection("u.listed.example", "other.example")), "the shown name is in the rule")
++			require.False(t, rule.Match(fakeIPConnection("other.example", "another.example")), "neither name is in the rule")
++
++			// a SOCKS client that names its destination: no FakeIP address was given
++			named := fakeIPConnection("other.example", "u.listed.example")
++			named.FakeIP = false
++			require.False(t, rule.Match(named))
++			// a rule has sent the connection to another name (override_address), or to another port only
++			overridden := fakeIPConnection("other.example", "u.listed.example")
++			overridden.RouteOriginalDestination = M.Socksaddr{Fqdn: "another.example", Port: 443}
++			require.False(t, rule.Match(overridden))
++			overridden.RouteOriginalDestination = M.Socksaddr{Fqdn: "u.listed.example", Port: 80}
++			require.True(t, rule.Match(overridden))
++			// a DNS query made for the connection: the DNS router clears the destination
++			query := fakeIPConnection("proxy.example", "")
++			query.Destination = M.Socksaddr{}
++			require.False(t, rule.Match(query))
++		})
++	}
++}
++
++// The asked name counts wherever the shown one does: in the names of a rule set, in a rule
++// that is inverted, and in the parts of a logical rule.
++func TestNameOfAFakeIPAddressInOtherRules(t *testing.T) {
++	t.Parallel()
++	ctx := context.Background()
++	headless, err := NewHeadlessRule(ctx, option.HeadlessRule{
++		Type:           C.RuleTypeDefault,
++		DefaultOptions: option.DefaultHeadlessRule{DomainSuffix: badoption.Listable[string]{"listed.example"}},
++	})
++	require.NoError(t, err)
++	require.True(t, headless.Match(fakeIPConnection("other.example", "u.listed.example")))
++
++	// "everything but": a name of the exception, asked or shown, keeps the connection out
++	inverted := routeRuleOf(t, option.RawDefaultRule{DomainSuffix: badoption.Listable[string]{"listed.example"}, Invert: true})
++	require.False(t, inverted.Match(fakeIPConnection("other.example", "u.listed.example")))
++	require.False(t, inverted.Match(fakeIPConnection("u.listed.example", "other.example")))
++	require.True(t, inverted.Match(fakeIPConnection("other.example", "another.example")))
++
++	names := func(invert bool, suffix string) option.Rule {
++		return option.Rule{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultRule{RawDefaultRule: option.RawDefaultRule{DomainSuffix: badoption.Listable[string]{suffix}, Invert: invert}}}
++	}
++	logical, err := NewRule(ctx, log.NewNOPFactory().NewLogger("router"), option.Rule{
++		Type: C.RuleTypeLogical,
++		LogicalOptions: option.LogicalRule{
++			RawLogicalRule: option.RawLogicalRule{Mode: C.LogicalTypeAnd, Rules: []option.Rule{names(false, "listed.example"), names(true, "not.listed.example")}},
++			RuleAction:     option.RuleAction{Action: C.RuleActionTypeRoute, RouteOptions: option.RouteActionOptions{Outbound: "proxy"}},
++		},
++	}, true)
++	require.NoError(t, err)
++	require.True(t, logical.Match(fakeIPConnection("other.example", "u.listed.example")))
++	require.False(t, logical.Match(fakeIPConnection("other.example", "u.not.listed.example")))
++	require.False(t, logical.Match(fakeIPConnection("u.not.listed.example", "u.listed.example")))
++	require.False(t, logical.Match(fakeIPConnection("u.listed.example", "u.not.listed.example")), "asked for a name of the exception")
++}
+diff --git a/route/rule/rule_item_domain_keyword.go b/route/rule/rule_item_domain_keyword.go
+index 6e19a10cc..cbd74d5e3 100644
+--- a/route/rule/rule_item_domain_keyword.go
++++ b/route/rule/rule_item_domain_keyword.go
+@@ -26,6 +26,14 @@ func (r *DomainKeywordItem) Match(metadata *adapter.InboundContext) bool {
+ 	if domainHost == "" {
+ 		return false
+ 	}
++	if r.matchDomain(domainHost) {
++		return true
++	}
++	asked := askedDomain(metadata)
++	return asked != "" && r.matchDomain(asked)
++}
++
++func (r *DomainKeywordItem) matchDomain(domainHost string) bool {
+ 	domainHost = strings.ToLower(domainHost)
+ 	for _, keyword := range r.keywords {
+ 		if strings.Contains(domainHost, keyword) {
+diff --git a/route/rule/rule_item_domain_regex.go b/route/rule/rule_item_domain_regex.go
+index b9752a45a..02c7ecd0e 100644
+--- a/route/rule/rule_item_domain_regex.go
++++ b/route/rule/rule_item_domain_regex.go
+@@ -47,6 +47,14 @@ func (r *DomainRegexItem) Match(metadata *adapter.InboundContext) bool {
+ 	if domainHost == "" {
+ 		return false
+ 	}
++	if r.matchDomain(domainHost) {
++		return true
++	}
++	asked := askedDomain(metadata)
++	return asked != "" && r.matchDomain(asked)
++}
++
++func (r *DomainRegexItem) matchDomain(domainHost string) bool {
+ 	domainHost = strings.ToLower(domainHost)
+ 	for _, matcher := range r.matchers {
+ 		if matcher.MatchString(domainHost) {
+-- 
+2.53.0
+

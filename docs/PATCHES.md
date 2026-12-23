@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.11` plus the 96 patches of `patches/v1.14`: the commit
-`05d021020f5271fb7735f405ea6c1fe05656f3de` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.11` plus the 102 patches of `patches/v1.14`: the commit
+`e3b4eb31bf4ec8dc91419bdad5f55b5b4d9c92c5` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -24,8 +24,8 @@ The series was cut again after r34: 18 patches went into the patch of their feat
 sat in the patch of another feature moved home. That step changed no byte of what the series gives:
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
-library (cronet-go), and 21 new features and corrections came, from 1001 to 1025. No release has a
-patch 1008, 1020, 1021 or 1024: these numbers are left out, and the next new patch is 1026.
+library (cronet-go), and 27 new features and corrections came, from 1001 to 1032. No release has a
+patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out, and the next new patch is 1033.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -39,7 +39,7 @@ patch 1008, 1020, 1021 or 1024: these numbers are left out, and the next new pat
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025); same form as 05 |
+| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1032 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -63,7 +63,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.11 — 96 patches
+## 1.14.11 — 102 patches
 
 ### Layer 00: build
 
@@ -249,6 +249,10 @@ and is named under **embedding:** in the changelog entry of the release.
 - r34: sing-box 1.14.10 simplified the transports of its HTTP client; the pin sits in the new
   darwin transport (`common/httpclient/apple_transport_darwin.go`, code no CI of this repository
   compiles), and the white-box test of the region upstream deleted went with it.
+- r35: `client_certificate_sha256` alone makes an inbound ask for the certificate, as upstream's three options do
+  since 1.14.9 (b56c82600); up to r34 an inbound with it and without `client_authentication` served every client.
+  Beside `client_certificate` or `client_certificate_path`, and for a REALITY server, the configuration is
+  refused. Upstream has the same on its branch testing (54b3041d6).
 
 ### Layer 02: hooks in upstream files
 
@@ -1977,8 +1981,94 @@ earlier run and says so.
   and ends with SERVFAIL. The bound of sing-box 1.14.7 to 1.14.10 is back: 10 s after the last answer,
   or the time the server names.
 - The real binary in a container (x86-64), DNS over TLS, a query every 15 s, a path that forgets: with 1.14.11
-  every second query ended after 10 s without an answer, with r34 each was answered in 3 to 61 ms.
+  every second query ended after 10 s without an answer; the same engine on 1.14.10 answered each in 3 to 61 ms.
+  r34, in a run of its own (aarch64), needed 46 ms over TLS and 4 ms over TCP after such a silence.
 - The price is what it was up to r34: a TLS handshake more for a query after 10 s of silence.
+
+#### 1026 route: the name a FakeIP address was given for is matched beside the sniffed one
+`fakeip-asked-name` · since r35 · [patch](../patches/v1.14/1026-route-the-name-a-FakeIP-address-was-given-for-is-mat.patch)
+- A client asks for a name, gets a FakeIP address and shows another name in its first bytes: a proxy program
+  whose server has a listed name, an HTTP proxy reached by its name, a name with a dot at the end, the outer
+  name of ECH. The items `domain`, `domain_suffix`, `domain_keyword` and `domain_regex`, also those of a
+  rule-set, try the shown name first and then the name the address was given for. Before, a connection whose
+  shown name is in no rule went out by `final`.
+- The order of the rules decides: the first rule with either name. So a connection whose asked name is in a
+  direct rule goes directly, also when the rule of the shown name, or `final`, is a proxy. An inverted rule is
+  not met when either name is in it.
+- As before: every other address, a client that shows no other name, a connection with `override_address`, DNS
+  rules, `adguard` rule-sets and `preferred_by`.
+- The real binary in containers (x86-64), a listed name with FakeIP: with `Host: other.example`, and with the
+  listed name and a dot at the end, the connection went out directly before and through the proxy now.
+
+#### 1027 rule-set: a list that comes without an ETag takes the old ETag away
+`rule-set-etag` · since r35 · [patch](../patches/v1.14/1027-rule-set-a-list-that-comes-without-an-ETag-takes-the.patch)
+- After an answer (200) without an ETag a remote rule-set held the new content and the ETag of the list before,
+  in the cache file too. A server that had that list again answered 304, and the content of the answer without
+  an ETag stayed, also after a restart.
+- The real binary in containers: a list, another one without an ETag, the first again: the engine still had the
+  second after 32 s of updates every 5 s; now it has the first with the next update.
+- A cache file in which an earlier release stored such a pair keeps it until the list changes at its source:
+  nothing in the file tells it.
+
+#### 1028 route: tproxy and redirect tell their address to the guard against a loop
+`route-loop` · since r35 · [patch](../patches/v1.14/1028-route-tproxy-and-redirect-tell-their-address-to-the-.patch)
+- The guard of 0408 knew the address of a `direct` inbound only. An outbound whose server is the address of the
+  transparent inbound, or a name that resolves to it, made the engine connect to itself round after round until
+  no file was left.
+- A listener on 0.0.0.0 or `::` sees destinations on every host: the connection is refused only when its
+  destination is an address of this host with the inbound's own port. What passes to the same port of another
+  host goes on.
+- The real binary in containers (x86-64), a server at 127.0.0.1:1602, the address of `tproxy`: one connection
+  grew to 13,000 to 21,000 open files and 120 to 136 MB in 2 s; now it is refused once, with one line in the log.
+- Not covered: a loop through a proxy outbound (the guard looks at direct dials).
+
+#### 1030 cachefile: a damaged cache file that passes bbolt's check, or one of less than two pages, is replaced at the start
+`cachefile-check` · since r35 · [patch](../patches/v1.14/1030-cachefile-a-damaged-cache-file-that-passes-bbolt-s-c.patch)
+- A start checks the database and replaces a damaged one. bbolt's check does not look at the position and the
+  length of a value, nor into a small bucket (kept as a value inside a page). A file damaged there passed, and
+  the first reader died of a fault nothing recovers, or took memory without end, at every start until someone
+  deleted the file. bbolt's check itself took all of the memory when the number of the pages of its list of the
+  free pages was damaged. `experimental/cachefile/database_check.go` reads the heads of all pages and entries
+  before bbolt's check: a page inside the file, an entry inside its page and with a key, only buckets in the
+  root, a small bucket that is a single leaf inside its value. bbolt never writes anything else, so a sound file
+  always passes.
+- The built engines in a container (x86-64), one changed bit in the heads of a file of 700 FakeIP names (240
+  files): r34 did not start with 18 of them, at no start; now all start. With one changed bit in the number of
+  the pages of the list of the free pages (32 files) r34 took more than 1.5 GB with 8 of them and did not come
+  up; now it starts in 0.2 s with 32 MB.
+- The cost with 50,000 FakeIP names (a file of 8 MB): 0.15 ms beside the 2.0 ms of bbolt's check (aarch64), 0.5
+  ms beside 15 ms (mipsle, under qemu).
+- A file of less than two pages, which the first write of a new cache file leaves on a full filesystem, is
+  replaced too. Before, every start ran without a cache file from then on, also when there was room again.
+
+#### 1031 srs: the reader of a binary rule-set compares the checksum at its end
+`srs-checksum` · since r35 · [patch](../patches/v1.14/1031-srs-the-reader-of-a-binary-rule-set-compares-the-che.patch)
+- A binary rule-set (.srs) ends with a checksum, and the reader stopped before it. A file with a changed bit was
+  read whenever its rules still made sense, with names missing; a damaged kept copy of a remote rule-set stayed
+  in use, over restarts too, for as long as the server answered "not modified". Now the copy is refused with
+  "invalid checksum" and the rule-set is downloaded again, whole; until that download succeeds it is empty.
+- A local rule-set with a wrong checksum is an error, as any other file that cannot be read: at the start the
+  box does not start, at a reload the rules of before stay. (podkop-exp reads such a file itself first and
+  leaves it out with a notice.) A remote one that its server gives with a wrong checksum is not taken either.
+- What is behind the end of the file, or behind its last rule, is ignored as before. 4,700 rule-sets
+  (sing-geosite, sing-geoip, allow-domains, Re-filter and others, versions 1 to 3) and 4,000 of five other
+  projects were tried: all are read.
+- The checksum is short (Adler-32): of 4,368 files with one changed bit one was still taken. Rule-sets as text
+  have no checksum; a damaged kept copy of one is not noticed.
+
+#### 1032 dns: an answer over HTTPS or HTTP/3 is read up to the largest size of a DNS message
+`doh-answer-size` · since r35 · [patch](../patches/v1.14/1032-dns-an-answer-over-HTTPS-or-HTTP-3-is-read-up-to-the.patch)
+- The transports over HTTPS and HTTP/3 made a buffer of as many bytes as the server's Content-Length said. On a
+  32-bit system a length above 2 GB ended the process, on a 64-bit one a length near 2^63 did. An answer without
+  a length was read until it ended or the query gave up after 10 s, 270 to 400 MB at 20 MB/s. sing-box 1.14.11
+  does the same.
+- An answer of more than 65535 bytes, the largest a DNS message can be, is refused now, also when it is that long
+  only after it is unpacked. The server stops sending it, and the other queries on an HTTP/2 or HTTP/3 connection
+  go on. A refused answer counts as a failure of the server: after two in a row queries to it fail at once until
+  it answers (0901).
+- Only the server that was asked can send such an answer: it comes inside TLS.
+- The built engine in containers (x86-64, arm64, 32-bit ARM, mipsle under qemu), HTTP/2 and HTTP/1.1, nine kinds
+  of answer: with the patch it lived through all of them with at most 4 MB more memory.
 
 ## 1.12.25 — 2 patches
 
@@ -2002,7 +2092,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 |---|---|---|
 | `build-slim` | 0001 | `podkop_slim` and `podkop_full` sets of protocols |
 | `gomod` | 0002 | the copies of sing-vmess, quic-go, sing-quic, uTLS, cronet-go (r35) and x/crypto |
-| `backport-certificate-sha256` | 0102 | `certificate_sha256` of sing-box 1.15 |
+| `backport-certificate-sha256` | 0102 | `certificate_sha256` and `client_certificate_sha256` of sing-box 1.15 |
 | `dns-udp` | 0201, 0301 | a UDP socket per DNS query, resent at 1 s and 3 s |
 | `dns-nat` | 0202, 0302 | DNS of NAT sessions answered by a handler |
 | `listener-udp` | 0203 | UDP output queue of 1024 packets |
@@ -2026,7 +2116,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `fakeip` | 0405 | FakeIP table in memory, saved in the background |
 | `fakeip-route` | 0406 | the sniffed domain for a FakeIP address without a record |
 | `sniff` | 0407 | bounded, panic-safe sniffers |
-| `route-loop` | 0408 | no `direct` loop back to the inbound |
+| `route-loop` | 0408, 1028 | no `direct` loop back to the inbound, tproxy and redirect among them |
 | `transport` | 0409 | dial and close of v2ray transports |
 | `urltest` | 0410 | the urltest group of the fork |
 | `log` | 0411 | log formatting only for readers |
@@ -2083,6 +2173,11 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `tls-rest-dials` | 1022 | a dial that began before the fingerprint fallback rests connects once more |
 | `tls-fragment-nodelay` | 1023 | TCP_NODELAY stays on after a cut ClientHello |
 | `dns-idle` | 1025 | an idle connection to a DNS server used for 10 s at most |
+| `fakeip-asked-name` | 1026 | the asked name of a FakeIP address in the rules, beside the sniffed one |
+| `rule-set-etag` | 1027 | no ETag of an older list kept with a new content |
+| `cachefile-check` | 1030 | a damaged or cut cache file is replaced at the start |
+| `srs-checksum` | 1031 | the checksum of a binary rule-set is compared |
+| `doh-answer-size` | 1032 | an answer over HTTPS or HTTP/3 of at most 65535 bytes |
 
 ## Retired numbers
 

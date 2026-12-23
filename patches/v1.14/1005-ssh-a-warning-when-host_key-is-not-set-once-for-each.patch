@@ -81,10 +81,10 @@ index 1c698cc60..71cd89adc 100644
  			}
  			serverKey := key.Marshal()
 diff --git a/protocol/ssh/outbound_test.go b/protocol/ssh/outbound_test.go
-index b2a53d219..52aa1c7bd 100644
+index 1e14d5b27..8465bec7b 100644
 --- a/protocol/ssh/outbound_test.go
 +++ b/protocol/ssh/outbound_test.go
-@@ -715,3 +715,39 @@ func TestBadDestination(t *testing.T) {
+@@ -716,3 +716,39 @@ func TestBadDestination(t *testing.T) {
  		require.True(t, echoes(conn))
  	})
  }

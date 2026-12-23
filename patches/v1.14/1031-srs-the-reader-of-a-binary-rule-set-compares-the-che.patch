@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 01:50:56 +0300
+Subject: [PATCH] srs: the reader of a binary rule-set compares the checksum at
+ its end
+
+A binary rule-set is a zlib stream, with a checksum behind the last rule. The reader stopped after that rule
+and never came to it: a file with a changed bit was read whenever its rules still made sense, with names
+missing. The kept copy of a remote rule-set stayed so over restarts, because the server was asked with the mark
+of the sound list and answered "not modified". In a test 150 of the 150 names that only the damaged list had
+went past it, and nothing was logged.
+
+The reader reads on to the end of the stream now. A damaged copy is refused with "invalid checksum" and the
+rule-set is downloaded again, whole. What is behind the end of the stream, and what is behind the last rule in
+it, is ignored as before. All of 4,700 rule-sets that were tried (sing-geosite, sing-geoip,
+allow-domains, Re-filter, russia-v2ray-rules-dat and others, versions 1 to 3) are read.
+
+A local rule-set with a wrong checksum is an error too, as any other file that cannot be read: at the start the
+box does not start, at a reload the rules of before stay.
+
+The checksum is Adler-32, which is short: of 4,368 files with one changed bit one is still taken with a name
+exchanged; before, 1,117 were taken with names missing.
+
+Tests: one bit after the other of a rule-set, versions 1 to 5, bytes behind the end; a damaged copy of a remote
+rule-set. The first and the last fail without the change.
+
+Pdk-Feature: srs-checksum
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1031
+---
+ common/srs/binary.go                       |  6 ++
+ common/srs/checksum_test.go                | 79 ++++++++++++++++++++++
+ route/rule/rule_set_remote_damaged_test.go | 71 +++++++++++++++++++
+ 3 files changed, 156 insertions(+)
+ create mode 100644 common/srs/checksum_test.go
+ create mode 100644 route/rule/rule_set_remote_damaged_test.go
+
+diff --git a/common/srs/binary.go b/common/srs/binary.go
+index 0c93697a5..17330ff1d 100644
+--- a/common/srs/binary.go
++++ b/common/srs/binary.go
+@@ -99,6 +99,12 @@ func read(reader io.Reader, recover bool, sets bool) (ruleSetCompat option.Plain
+ 		}
+ 		ruleSetCompat.Options.Rules = append(ruleSetCompat.Options.Rules, rule)
+ 	}
++	// podkop-engine: the checksum of the content is behind the last rule, and only a read to the
++	// end compares it. A damaged file whose rules can still be read is refused.
++	_, err = io.Copy(io.Discard, bReader)
++	if err != nil {
++		err = E.Cause(err, "check the content")
++	}
+ 	return
+ }
+ 
+diff --git a/common/srs/checksum_test.go b/common/srs/checksum_test.go
+new file mode 100644
+index 000000000..1bf999351
+--- /dev/null
++++ b/common/srs/checksum_test.go
+@@ -0,0 +1,79 @@
++package srs
++
++import (
++	"bytes"
++	"compress/zlib"
++	"fmt"
++	"io"
++	"testing"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++
++	"github.com/stretchr/testify/require"
++)
++
++func checksumTestSet(t *testing.T, version uint8) ([]byte, []string) {
++	t.Helper()
++	var names []string
++	for i := range 200 {
++		names = append(names, fmt.Sprintf("name%d.example%d.org", i*7919%1000, i%9))
++	}
++	var file bytes.Buffer
++	require.NoError(t, Write(&file, option.PlainRuleSet{Rules: []option.HeadlessRule{
++		{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{DomainSuffix: names}},
++		{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{IPCIDR: []string{"192.0.2.0/24", "2001:db8::/32"}, Port: []uint16{443}}},
++	}}, version))
++	return file.Bytes(), names
++}
++
++// A file with one changed bit is refused, or it gives every name of the sound file, but for the few
++// the checksum (Adler-32, which is short) does not tell: 1 of these 4,368 with the compressor of
++// Go 1.26. When the checksum was not looked at, 1,117 of them were taken with names missing.
++func TestReadDamaged(t *testing.T) {
++	t.Parallel()
++	data, names := checksumTestSet(t, C.RuleSetVersionCurrent)
++	var taken int
++	for bit := 8 * (len(MagicBytes) + 1); bit < 8*len(data); bit++ {
++		damaged := bytes.Clone(data)
++		damaged[bit/8] ^= 1 << (bit % 8)
++		ruleSet, err := Read(bytes.NewReader(damaged), false)
++		if err != nil {
++			continue
++		}
++		for _, name := range names {
++			if len(ruleSet.Options.Rules) == 0 || ruleSet.Options.Rules[0].DefaultOptions.DomainMatcher == nil || !ruleSet.Options.Rules[0].DefaultOptions.DomainMatcher.Match(name) {
++				taken++
++				break
++			}
++		}
++	}
++	require.LessOrEqual(t, taken, 5, "of %d damaged files taken with names missing", 8*(len(data)-4))
++	// cut inside the checksum
++	_, err := Read(bytes.NewReader(data[:len(data)-1]), false)
++	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
++}
++
++// What was read before is still read: a file of any version, one with something behind its end,
++// one with something behind its last rule.
++func TestReadToTheEnd(t *testing.T) {
++	t.Parallel()
++	for version := uint8(C.RuleSetVersion1); version <= C.RuleSetVersionCurrent; version++ {
++		data, _ := checksumTestSet(t, version)
++		ruleSet, err := Read(bytes.NewReader(data), false)
++		require.NoError(t, err)
++		require.Equal(t, version, ruleSet.Version)
++		require.Len(t, ruleSet.Options.Rules, 2)
++		ruleSet, err = Read(bytes.NewReader(append(bytes.Clone(data), "\r\nbehind the end"...)), false)
++		require.NoError(t, err)
++		require.Len(t, ruleSet.Options.Rules, 2)
++	}
++	data, _ := checksumTestSet(t, C.RuleSetVersionCurrent)
++	content, err := zlib.NewReader(bytes.NewReader(data[4:]))
++	require.NoError(t, err)
++	body, err := io.ReadAll(content)
++	require.NoError(t, err)
++	ruleSet, err := ReadSets(bytes.NewReader(craftRuleSet(append(body, make([]byte, 100000)...))))
++	require.NoError(t, err)
++	require.Len(t, ruleSet.Options.Rules, 2)
++}
+diff --git a/route/rule/rule_set_remote_damaged_test.go b/route/rule/rule_set_remote_damaged_test.go
+new file mode 100644
+index 000000000..f11128efa
+--- /dev/null
++++ b/route/rule/rule_set_remote_damaged_test.go
+@@ -0,0 +1,71 @@
++package rule
++
++import (
++	"bytes"
++	"compress/zlib"
++	"context"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/srs"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A kept copy of a binary list that was damaged is not used, and the list is asked for without
++// the mark of the copy. It was used without some of its names for as long as the server said that
++// the list had not changed.
++func TestRemoteRuleSetDamagedCopy(t *testing.T) {
++	var file bytes.Buffer
++	require.NoError(t, srs.Write(&file, option.PlainRuleSet{Rules: []option.HeadlessRule{
++		{Type: C.RuleTypeDefault, DefaultOptions: option.DefaultHeadlessRule{Domain: []string{"example.com"}}},
++	}}, C.RuleSetVersionCurrent))
++	content := file.Bytes()
++
++	// one letter of the name changed, behind it the checksum of the right name: a copy whose rules
++	// can be read
++	reader, err := zlib.NewReader(bytes.NewReader(content[4:]))
++	require.NoError(t, err)
++	body, err := io.ReadAll(reader)
++	require.NoError(t, err)
++	store := func(body []byte) []byte {
++		stored := bytes.NewBuffer(bytes.Clone(content[:4]))
++		writer := zlib.NewWriter(stored)
++		_, err = writer.Write(body)
++		require.NoError(t, err)
++		require.NoError(t, writer.Close())
++		return stored.Bytes()
++	}
++	sound, changed := store(body), store(bytes.Replace(body, []byte{'x'}, []byte{'y'}, 1))
++	_, err = srs.Read(bytes.NewReader(changed), false)
++	require.NoError(t, err)
++	damaged := append(changed[:len(changed)-4], sound[len(sound)-4:]...)
++
++	var marks []string
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		marks = append(marks, r.Header.Get("If-None-Match"))
++		if r.Header.Get("If-None-Match") == `"v1"` {
++			w.WriteHeader(http.StatusNotModified)
++			return
++		}
++		w.Header().Set("Etag", `"v1"`)
++		w.Write(content)
++	}))
++	defer server.Close()
++	cache := &savingCache{saved: map[string]*adapter.SavedBinary{"test": {Content: damaged, LastUpdated: time.Now(), LastEtag: `"v1"`}}}
++	set := newTestRuleSet(server.URL)
++	set.options.Format = C.RuleSetFormatBinary
++	set.cacheFile = cache
++	set.loadCached()
++	require.True(t, set.lastUpdated.IsZero(), "the damaged copy is used")
++	require.NoError(t, set.fetch(context.Background(), false))
++	require.Equal(t, []string{""}, marks)
++	require.True(t, set.Match(&adapter.InboundContext{Domain: "example.com"}))
++	require.Equal(t, content, cache.saved["test"].Content)
++}
+-- 
+2.53.0
+

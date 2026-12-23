@@ -1,0 +1,378 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 01:07:30 +0300
+Subject: [PATCH] route: tproxy and redirect tell their address to the guard
+ against a loop
+
+The guard (0408) refuses a connection the direct outbound would dial back to the inbound it came in on. It
+asks the inbound for its address, and only `direct` told it. A transparent inbound has the same loop: when an
+outbound has the inbound's own address as its server, or a name resolves to it, the connection comes in with
+that address as its destination, goes out directly to it and comes in again, round after round, until the
+process has no more open files.
+
+`tproxy` and `redirect` tell the address they listen on now. For a listener on every address (0.0.0.0, ::) the
+guard took the original destination of a connection as the address it was accepted on. For a transparent
+inbound that is the address the client dials, on any host, so traffic that only passes, to the port the
+inbound happens to listen on, would have been refused. There the destination must be an address of this host:
+the loopback, or one of an interface. A listener on one address is compared with that address, as before.
+
+UDP is the same: a datagram to the listen address of tproxy began the same loop.
+
+Not covered, as before: a loop through a proxy outbound (the guard looks at direct dials only).
+
+Tests: both inbounds tell their address; loops and passing traffic for listeners on one address, on 0.0.0.0
+and on ::, TCP and UDP.
+
+Pdk-Feature: route-loop
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1028
+---
+ adapter/inbound.go                       |  7 +-
+ protocol/redirect/listen_address_test.go | 54 ++++++++++++++++
+ protocol/redirect/redirect.go            | 14 +++-
+ protocol/redirect/tproxy.go              | 27 ++++++--
+ route/route.go                           | 50 +++++++++++++--
+ route/route_loop_test.go                 | 82 ++++++++++++++++++++++++
+ 6 files changed, 215 insertions(+), 19 deletions(-)
+ create mode 100644 protocol/redirect/listen_address_test.go
+
+diff --git a/adapter/inbound.go b/adapter/inbound.go
+index cbaff82c2..33c45d65e 100644
+--- a/adapter/inbound.go
++++ b/adapter/inbound.go
+@@ -23,9 +23,10 @@ type Inbound interface {
+ }
+ 
+ // InboundListenAddress is implemented by an inbound that gives a connection its own listen
+-// address as the destination (a direct inbound without an override, which expects a rule to
+-// hijack it). The router uses it to refuse a connection that was not hijacked and would be
+-// dialled back to the same inbound, looping without end.
++// address as the destination: a direct inbound without an override, which expects a rule to
++// hijack it, and a transparent inbound (tproxy, redirect) whose own address was dialed. The
++// router uses it to refuse a connection that was not hijacked and would be dialled back to
++// the same inbound, looping without end.
+ type InboundListenAddress interface {
+ 	ListenAddress() M.Socksaddr
+ }
+diff --git a/protocol/redirect/listen_address_test.go b/protocol/redirect/listen_address_test.go
+new file mode 100644
+index 000000000..10d045830
+--- /dev/null
++++ b/protocol/redirect/listen_address_test.go
+@@ -0,0 +1,54 @@
++package redirect
++
++import (
++	"context"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/control"
++	"github.com/sagernet/sing/common/json/badoption"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++type finderManager struct {
++	adapter.NetworkManager
++}
++
++func (finderManager) InterfaceFinder() control.InterfaceFinder {
++	return control.NewDefaultInterfaceFinder()
++}
++
++// The transparent inbounds tell the address they listen on, as the listener binds it: without
++// it the router does not see that a connection to that address would come back, round after
++// round (adapter.InboundListenAddress).
++func TestTransparentInboundsTellTheirAddress(t *testing.T) {
++	t.Parallel()
++	ctx := service.ContextWith[adapter.NetworkManager](context.Background(), finderManager{})
++	logger := log.NewNOPFactory().NewLogger("inbound")
++	for listen, expected := range map[string]string{
++		"":            "127.0.0.1:1602",
++		"0.0.0.0":     "0.0.0.0:1602",
++		"::":          "[::]:1602",
++		"192.168.1.1": "192.168.1.1:1602",
++	} {
++		options := option.ListenOptions{ListenPort: 1602}
++		if listen != "" {
++			address := badoption.Addr(netip.MustParseAddr(listen))
++			options.Listen = &address
++		}
++		tproxy, err := NewTProxy(ctx, nil, logger, "tproxy", option.TProxyInboundOptions{ListenOptions: options})
++		require.NoError(t, err)
++		redirect, err := NewRedirect(ctx, nil, logger, "redirect", option.RedirectInboundOptions{ListenOptions: options})
++		require.NoError(t, err)
++		for _, inbound := range []adapter.Inbound{tproxy, redirect} {
++			listening, tells := inbound.(adapter.InboundListenAddress)
++			require.True(t, tells, inbound.Type())
++			require.Equal(t, expected, listening.ListenAddress().String(), inbound.Type())
++		}
++	}
++}
+diff --git a/protocol/redirect/redirect.go b/protocol/redirect/redirect.go
+index ec61a40a8..e68f4e051 100644
+--- a/protocol/redirect/redirect.go
++++ b/protocol/redirect/redirect.go
+@@ -24,13 +24,16 @@ type Redirect struct {
+ 	router   adapter.Router
+ 	logger   log.ContextLogger
+ 	listener *listener.Listener
++	// the address the loop guard compares with (adapter.InboundListenAddress)
++	listenAddress M.Socksaddr
+ }
+ 
+ func NewRedirect(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.RedirectInboundOptions) (adapter.Inbound, error) {
+ 	redirect := &Redirect{
+-		Adapter: inbound.NewAdapter(C.TypeRedirect, tag),
+-		router:  router,
+-		logger:  logger,
++		Adapter:       inbound.NewAdapter(C.TypeRedirect, tag),
++		router:        router,
++		logger:        logger,
++		listenAddress: listenAddressOf(options.ListenOptions),
+ 	}
+ 	redirect.listener = listener.New(listener.Options{
+ 		Context:           ctx,
+@@ -54,6 +57,11 @@ func (h *Redirect) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	return nil
+ }
+ 
++// ListenAddress reports the address this inbound listens on, as that of TProxy.
++func (h *Redirect) ListenAddress() M.Socksaddr {
++	return h.listenAddress
++}
++
+ func (h *Redirect) NewConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+ 	destination, err := control.GetOriginalDestination(conn)
+ 	if err != nil {
+diff --git a/protocol/redirect/tproxy.go b/protocol/redirect/tproxy.go
+index 201769e2f..346f68eb3 100644
+--- a/protocol/redirect/tproxy.go
++++ b/protocol/redirect/tproxy.go
+@@ -36,7 +36,9 @@ type TProxy struct {
+ 	router   adapter.Router
+ 	logger   log.ContextLogger
+ 	listener *listener.Listener
+-	udpNat   *tun.UDPNat
++	// the address the loop guard compares with (adapter.InboundListenAddress)
++	listenAddress M.Socksaddr
++	udpNat        *tun.UDPNat
+ 	// the sockets UDP is written back through from other far ends than a session's first
+ 	// (podkop-engine, tproxy_writeback.go)
+ 	writeBack *writeBackCache
+@@ -44,11 +46,12 @@ type TProxy struct {
+ 
+ func NewTProxy(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TProxyInboundOptions) (adapter.Inbound, error) {
+ 	tproxy := &TProxy{
+-		Adapter:   inbound.NewAdapter(C.TypeTProxy, tag),
+-		ctx:       ctx,
+-		router:    router,
+-		logger:    logger,
+-		writeBack: newWriteBackCache(writeBackMost),
++		Adapter:       inbound.NewAdapter(C.TypeTProxy, tag),
++		ctx:           ctx,
++		router:        router,
++		logger:        logger,
++		listenAddress: listenAddressOf(options.ListenOptions),
++		writeBack:     newWriteBackCache(writeBackMost),
+ 	}
+ 	var udpTimeout time.Duration
+ 	if options.UDPTimeout != 0 {
+@@ -95,6 +98,18 @@ func (t *TProxy) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	return nil
+ }
+ 
++// ListenAddress reports the address this inbound listens on. A connection to it was not meant
++// for another host: see adapter.InboundListenAddress.
++func (t *TProxy) ListenAddress() M.Socksaddr {
++	return t.listenAddress
++}
++
++// listenAddressOf is the address the listener binds, taken from the options: it is set before
++// any connection is accepted.
++func listenAddressOf(options option.ListenOptions) M.Socksaddr {
++	return M.SocksaddrFrom(options.Listen.Build(netip.AddrFrom4([4]byte{127, 0, 0, 1})), options.ListenPort)
++}
++
+ func (t *TProxy) InterfaceUpdated(ctx context.Context) {
+ 	t.udpNat.Purge()
+ }
+diff --git a/route/route.go b/route/route.go
+index 899d8c64b..a44358fff 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -652,8 +652,10 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
+ // back to the listen address of the inbound it arrived on. A direct inbound without an
+ // override hands out its own address as the destination, expecting a rule to hijack it;
+ // when nothing does, the connection falls to the direct outbound, which dials that address,
+-// and the packet returns to the same inbound as a new session, round after round. Only the
+-// direct outbound dials the raw destination, and only a return to the SAME inbound is a
++// and the packet returns to the same inbound as a new session, round after round. The same
++// happens to a transparent inbound (tproxy, redirect) when something on this host dials its
++// listen address: an outbound whose server is that address, or a name that resolves to it. Only
++// the direct outbound dials the raw destination, and only a return to the SAME inbound is a
+ // loop: a connection chained to a different local inbound (a urltest member pointed at a
+ // mixed inbound) goes through a proxy outbound to another inbound and is left alone.
+ //
+@@ -678,12 +680,46 @@ func (r *Router) wouldLoopToInbound(metadata *adapter.InboundContext, selectedOu
+ 	if !listen.Addr.IsValid() || metadata.Destination.Port != listen.Port {
+ 		return false
+ 	}
+-	if listen.Addr.IsUnspecified() {
+-		// a listener on every address is reached at any of them: a connection accepted on
+-		// it carries the one it came in on as its original destination
+-		return metadata.Destination.Addr == listen.Addr || (metadata.OriginDestination.Addr.IsValid() && metadata.Destination.Addr == metadata.OriginDestination.Addr)
++	if metadata.Destination.Addr == listen.Addr {
++		return true
++	}
++	if !listen.Addr.IsUnspecified() {
++		return false
++	}
++	// a listener on every address is reached at any of them
++	switch metadata.InboundType {
++	case C.TypeTProxy, C.TypeRedirect:
++		// The original destination of a transparent inbound is what the client dials, on this
++		// host or on any other: a connection that only passes, to the same port of another
++		// host, is no loop. One to an address of this host is.
++		return listensFor(listen.Addr, metadata.Destination.Addr) && r.isLocalAddress(metadata.Destination.Addr)
++	default:
++		// a connection accepted on it carries the one it came in on as its original destination
++		return metadata.OriginDestination.Addr.IsValid() && metadata.Destination.Addr == metadata.OriginDestination.Addr
++	}
++}
++
++// listensFor reports whether a listener on every address, listen, takes connections to the
++// family of address: 0.0.0.0 takes IPv4 only, :: takes both.
++func listensFor(listen netip.Addr, address netip.Addr) bool {
++	return address.Is4() || listen.Is6() && address.Is6()
++}
++
++// isLocalAddress reports whether address is one of this host: what is dialed to it goes to a
++// listener here, not out to the network.
++func (r *Router) isLocalAddress(address netip.Addr) bool {
++	if address.IsLoopback() {
++		return true
+ 	}
+-	return metadata.Destination.Addr == listen.Addr
++	address = address.WithZone("")
++	for _, networkInterface := range r.network.InterfaceFinder().Interfaces() {
++		for _, prefix := range networkInterface.Addresses {
++			if prefix.Addr() == address {
++				return true
++			}
++		}
++	}
++	return false
+ }
+ 
+ func (r *Router) matchRule(
+diff --git a/route/route_loop_test.go b/route/route_loop_test.go
+index 55f450bea..cad431a08 100644
+--- a/route/route_loop_test.go
++++ b/route/route_loop_test.go
+@@ -2,10 +2,12 @@ package route
+ 
+ import (
+ 	"io"
++	"net/netip"
+ 	"testing"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common/control"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 
+@@ -144,3 +146,83 @@ func TestWouldLoopToInboundWildcard(t *testing.T) {
+ 	require.False(t, r.wouldLoopToInbound(&adapter.InboundContext{Inbound: "any4", Destination: M.ParseSocksaddr("8.8.8.8:53"), OriginDestination: accepted}, direct))
+ 	require.False(t, r.wouldLoopToInbound(&adapter.InboundContext{Inbound: "any4", Destination: M.ParseSocksaddr("192.168.1.1:5353"), OriginDestination: accepted}, direct))
+ }
++
++type fakeNetworkManager struct {
++	adapter.NetworkManager
++	finder control.InterfaceFinder
++}
++
++func (m fakeNetworkManager) InterfaceFinder() control.InterfaceFinder { return m.finder }
++
++// The destination of a connection on a transparent inbound is what the client dials, so a
++// listener on every address sees destinations all over the network, some with its own port. Only
++// those that are addresses of this host come back to it; what passes to another host is not
++// refused, whatever its port. A listener on one address is reached at that address only.
++func TestWouldLoopToTransparentInbound(t *testing.T) {
++	t.Parallel()
++	finder := control.NewDefaultInterfaceFinder()
++	finder.UpdateInterfaces([]control.Interface{
++		{Index: 1, Name: "lo", Addresses: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/8"), netip.MustParsePrefix("::1/128")}},
++		{Index: 2, Name: "br-lan", Addresses: []netip.Prefix{netip.MustParsePrefix("192.168.1.1/24"), netip.MustParsePrefix("2001:db8::1/64"), netip.MustParsePrefix("fe80::1/64")}},
++	})
++	r := &Router{
++		network: fakeNetworkManager{finder: finder},
++		inbound: fakeInboundManager{inbounds: map[string]adapter.Inbound{
++			"one":  fakeListenInbound{addr: M.ParseSocksaddr("127.0.0.1:1602")},
++			"any4": fakeListenInbound{addr: M.ParseSocksaddr("0.0.0.0:1602")},
++			"any6": fakeListenInbound{addr: M.ParseSocksaddr("[::]:1602")},
++		}},
++	}
++	for _, test := range []struct {
++		inbound, destination string
++		loop                 bool
++	}{
++		{"one", "127.0.0.1:1602", true},
++		{"one", "192.168.1.1:1602", false},
++		{"one", "203.0.113.7:1602", false},
++		{"one", "[2001:db8::1]:1602", false},
++		{"any4", "127.0.0.1:1602", true},
++		{"any4", "127.0.0.9:1602", true},
++		{"any4", "192.168.1.1:1602", true},
++		{"any4", "192.168.1.1:443", false},
++		{"any4", "192.168.1.50:1602", false}, // a device of the LAN
++		{"any4", "203.0.113.7:1602", false},
++		{"any4", "[2001:db8::1]:1602", false}, // nobody listens there
++		{"any4", "[::1]:1602", false},
++		{"any6", "192.168.1.1:1602", true},
++		{"any6", "[2001:db8::1]:1602", true},
++		{"any6", "[::1]:1602", true},
++		{"any6", "[fe80::1%br-lan]:1602", true},
++		{"any6", "203.0.113.7:1602", false},
++		{"any6", "[2001:db8::50]:1602", false},
++		{"any6", "[2001:db8::1]:443", false},
++	} {
++		for _, inboundType := range []string{C.TypeTProxy, C.TypeRedirect} {
++			destination := M.ParseSocksaddr(test.destination)
++			tcp := &adapter.InboundContext{Inbound: test.inbound, InboundType: inboundType, Destination: destination, OriginDestination: destination}
++			require.Equal(t, test.loop, r.wouldLoopToInbound(tcp, fakeOutbound{typ: C.TypeDirect}), "%+v", test)
++			require.False(t, r.wouldLoopToInbound(tcp, fakeOutbound{typ: C.TypeSOCKS}), "%+v", test)
++			if inboundType == C.TypeTProxy {
++				// UDP: the original destination is the listen address (TProxy.NewPacketConnectionEx)
++				udp := &adapter.InboundContext{Inbound: test.inbound, InboundType: inboundType, Destination: destination, OriginDestination: r.inbound.(fakeInboundManager).inbounds[test.inbound].(fakeListenInbound).addr}
++				require.Equal(t, test.loop, r.wouldLoopToInbound(udp, fakeOutbound{typ: C.TypeDirect}), "UDP %+v", test)
++			}
++		}
++	}
++	// a name (FakeIP) is compared once it is dialed: the connection comes back with its address
++	require.False(t, r.wouldLoopToInbound(&adapter.InboundContext{Inbound: "any4", InboundType: C.TypeTProxy, Destination: M.Socksaddr{Fqdn: "loop.example", Port: 1602}}, fakeOutbound{typ: C.TypeDirect}))
++}
++
++// The addresses the system gives are compared as they come: IPv4 ones in the short form.
++func TestLocalAddressOfTheSystem(t *testing.T) {
++	t.Parallel()
++	finder := control.NewDefaultInterfaceFinder()
++	require.NoError(t, finder.Update())
++	r := &Router{network: fakeNetworkManager{finder: finder}}
++	for _, networkInterface := range finder.Interfaces() {
++		for _, prefix := range networkInterface.Addresses {
++			require.True(t, r.isLocalAddress(M.SocksaddrFrom(prefix.Addr(), 1).Unwrap().Addr), "%s", prefix)
++		}
++	}
++	require.False(t, r.isLocalAddress(netip.MustParseAddr("203.0.113.7")))
++}
+-- 
+2.53.0
+

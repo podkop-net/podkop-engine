@@ -404,7 +404,8 @@ not touched.
 certificate, base64, a list. A pinned leaf is taken without the roots, a self-signed one too. A
 pinned CA of the chain above the leaf, as Xray's `pinnedPeerCertSha256` takes it, becomes the only
 root, and the chain is verified to it by name. Not together with `certificate` or
-`certificate_path`.
+`certificate_path`. For an inbound with TLS, `tls.client_certificate_sha256` names the clients' certificates the same
+way; since r35 it asks for one by itself, before only with `client_authentication` beside it.
 
 `tls.certificate_server_name` (since r28): the names the certificate is verified by, in place of
 `server_name`, which is still sent (Xray's `verifyPeerCertByName`): a server reached by one name
@@ -831,7 +832,8 @@ A remote list is kept in a file beside the cache file, `<path of cache.db>.rule-
 not inside it (since r18); when the cache has moved to the temporary directory because its storage
 refused a write (since r31), the lists are beside the file there, `/tmp/sing-box-cache-<euid>/`; lists of an earlier release are moved at start, and going back makes it
 download them again. A 304 answer writes only the time of the check (since r16). A list over 50 MiB is
-refused; lists of 1 MiB and more update one at a time.
+refused; lists of 1 MiB and more update one at a time. The checksum of a binary list (`.srs`) is compared since r35: a
+damaged copy is downloaded again, and a local file with a wrong checksum is an error at the start.
 
 ## Sniffing: BitTorrent
 
@@ -928,6 +930,8 @@ In short; details in [CHANGELOG.md](../CHANGELOG.md) and [PATCHES.md](PATCHES.md
   moved REALITY, XHTTP and Hysteria2 on an MT7621 at 29–75 % less engine CPU a GB than r33.
 - DNS: a socket per UDP query to a server reached without a proxy; DoH and DoT hold under loss; a
   DNS server whose own name does not resolve is a server that failed, not an answer (r33).
+- FakeIP: a connection to a FakeIP address whose client shows another name is matched with the rules by both names, the
+  shown one and the one the address was given for (r35).
 - FakeIP: the table lives in memory, `cache.db` is written in the background; after a crash no
   address goes to another domain. Going back to an earlier release or to stock sing-box keeps
   cache.db readable, but the names it knew get new addresses once.
