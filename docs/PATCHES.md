@@ -1910,7 +1910,14 @@ earlier run and says so.
 - Now a failed test of a server that has a result and is in a URL test group takes nothing away. In a
   group at rest the group tests the server itself; while the rounds run, they do. A dashboard sees a
   server that died N/A up to about 30 s later (from the limits, not measured). So a client that asks for
-  every server while the line is down no longer empties a group with one URL.
+  every server while the line is down no longer empties a group with one URL: after the return 4.6 connections
+  of a run went directly past a server that works, with r34 6.0, and the group was on a slower server for 22.1 s
+  of four minutes, with r34 19.4 (model, a direct fallback, 200 runs each). With three URLs there was no difference.
+- The next test of that server keeps 2 s from the client's (`NoteTest`). A client that asks for the same server
+  again before they are over, and goes on so, holds that test and with it the round of the group. Asked once a
+  second for a URL a living server refuses at once, the group had 2 or 3 rounds in 20 minutes in place of 21, in
+  each of 90 runs of the model, and did not go over to a better server that was back; asked each 1.9 s or more it
+  had all 21.
 - No test follows when no DNS server replied to the lookup of the server's name (`*dialer.UnansweredError`,
   `common/dialer`). The answer of the request itself is the same, and so is the test of a whole group.
 
