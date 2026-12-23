@@ -433,7 +433,9 @@ outbound may come from a subscription. Since r35 an outbound stays closed if it 
 Then tor is not started, and every connection through the outbound fails with the reason and goes no other
 way; a [urltest](#url-test-groups-urltest) group has it as a server that fails. A warning at the start and in
 `sing-box check` names the outbound and what is not permitted. The configuration is valid, and all other
-outbounds and rules work.
+outbounds and rules work. Only what goes through the closed outbound stops with it: if podkop downloads its
+lists through that rule ("Download Lists via Proxy/VPN"), the lists of the other rules do not come, and the
+names in a missing list go directly.
 
 Whoever uses such an outbound on purpose has to permit it once. It then holds for every Tor outbound of the
 configuration, so do it only if you trust all of them.
