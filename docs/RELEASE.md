@@ -38,7 +38,9 @@
    При новой версии cronet-go сверить `openwrt/podkop-engine/naive.pkgarchs` со строками
    `openwrt:` матрицы naive в `.github/workflows/build.yml` sing-box, а `LLD_URL`/`LLD_SHA256`
    в `versions.env` — с `CLANG_REVISION`/`CLANG_SUB_REVISION` в
-   `src/tools/clang/scripts/update.py` naiveproxy той же версии cronet.
+   `src/tools/clang/scripts/update.py` naiveproxy той же версии cronet, и заново собрать уведомления
+   Chromium для `podkop-engine-full`: `scripts/cronet-license.py` (версии — в его начале), результат —
+   `openwrt/podkop-engine/files/LICENSE.cronet`; `scripts/check-fork.sh` сверяет его версию с go.mod форка.
    Новая ветка (например 1.15): каталог `patches/v1.15`, строка в `LINES`.
 
    **Форки библиотек.** sing-vmess, с r26 quic-go, с r27 sing-quic, с r34 uTLS и x/crypto, с r35 cronet-go берутся

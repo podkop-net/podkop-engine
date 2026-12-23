@@ -82,6 +82,11 @@ for LINE in "$@"; do
       }' "$tmp/go.mod-$key" >&2; then
       echo "$LINE: a copy in the fork's go.mod is not based on the version the fork requires" >&2; status=1
     fi
+    # the notices of cronet in podkop-engine-full are of one version of its library
+    cronet=$(sed -n 's|^[[:space:]]*github.com/sagernet/cronet-go/lib/linux_amd64_musl \([^ ]*\).*|\1|p' "$tmp/go.mod-$key")
+    if [ -n "$cronet" ] && ! grep -qF " $cronet," "$here/openwrt/podkop-engine/files/LICENSE.cronet"; then
+      echo "$LINE: LICENSE.cronet is not of cronet-go/lib $cronet, which the fork requires: scripts/cronet-license.py" >&2; status=1
+    fi
     # the end-to-end tests are a module of their own, and Go reads the replaces of the main module alone:
     # test/go.mod has to name the same copies, or the tests build other code (from r35 on it names them)
     copies() { sed -n 's/^replace \(.*=> .*-pdk\.[0-9]*\)$/\1/p' | sort; }

@@ -124,4 +124,7 @@ sing-box из OpenWrt — в [docs/INSTALL.ru.md](docs/INSTALL.ru.md).
 ## Лицензия
 
 GPL-3.0-or-later (`LICENSE`); лицензия sing-box — в `LICENSE.sing-box`. Упаковка основана на
-`net/sing-box` из openwrt/packages.
+`net/sing-box` из openwrt/packages. Там, где в `podkop-engine-full` есть NaiveProxy, пакет содержит
+cronet — сетевой код Chromium. Уведомления Chromium и его частей собраны в
+[LICENSE.cronet](openwrt/podkop-engine/files/LICENSE.cronet); пакет ставит этот файл как
+`/usr/share/licenses/podkop-engine-full/LICENSE.cronet`.

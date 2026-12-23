@@ -125,4 +125,7 @@ without the fallback, such a server refuses the connection when its cover site c
 ## License
 
 GPL-3.0-or-later (`LICENSE`); the license of sing-box is in `LICENSE.sing-box`. The packaging is
-based on `net/sing-box` of openwrt/packages.
+based on `net/sing-box` of openwrt/packages. Where `podkop-engine-full` has NaiveProxy, it contains
+cronet, the network code of Chromium: the notices of Chromium and of its parts are in
+[LICENSE.cronet](openwrt/podkop-engine/files/LICENSE.cronet), which that package installs as
+`/usr/share/licenses/podkop-engine-full/LICENSE.cronet`.

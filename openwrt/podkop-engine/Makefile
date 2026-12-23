@@ -57,6 +57,8 @@ ifeq ($(NAIVE),1)
   # Debug sections are dropped on input (the package strips them anyway): on MIPS the Go
   # linker marks .debug_* PROGBITS and gcc/clang SHT_MIPS_DWARF, which lld will not merge.
   TARGET_LDFLAGS+=-fuse-ld=lld -B$(dir $(PODKOP_ENGINE_LLD)) -Wl,--strip-debug
+  # the notices of cronet, Chromium's network code, which a binary has to carry (scripts/cronet-license.py)
+  PKG_LICENSE_FILES+=LICENSE.cronet
 endif
 
 include $(INCLUDE_DIR)/package.mk
@@ -121,6 +123,7 @@ Package/podkop-engine-full/conffiles=$(Package/podkop-engine/conffiles)
 define Build/Prepare
 	$(call Build/Prepare/Default)
 	$(RM) $(PKG_BUILD_DIR)/cmd/sing-box/cmd_api*.go
+	$(if $(NAIVE),$(CP) ./files/LICENSE.cronet $(PKG_BUILD_DIR)/)
 endef
 
 # The stock config of sing-box (a shadowsocks server) needs an inbound neither package
@@ -144,7 +147,13 @@ define Package/podkop-engine/install
 	$(INSTALL_BIN) ./files/failsafe $(1)/usr/libexec/podkop-engine/failsafe
 endef
 
-Package/podkop-engine-full/install=$(Package/podkop-engine/install)
+# PKG_LICENSE_FILES is a line of the index alone: the package itself brings the notices of cronet, as the
+# licences of Chromium and its parts ask of a binary
+define Package/podkop-engine-full/install
+	$(call Package/podkop-engine/install,$(1))
+	$(if $(NAIVE),$(INSTALL_DIR) $(1)/usr/share/licenses/podkop-engine-full)
+	$(if $(NAIVE),$(INSTALL_DATA) ./files/LICENSE.cronet $(1)/usr/share/licenses/podkop-engine-full/)
+endef
 
 $(eval $(call BuildPackage,podkop-engine))
 $(eval $(call BuildPackage,podkop-engine-full))

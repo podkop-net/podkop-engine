@@ -15,7 +15,8 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 | `openwrt/podkop-engine/naive.pkgarchs` | the pkgarchs for which sing-box publishes cronet (NaiveProxy in `podkop-engine-full`) |
 | `scripts/sdk-build.sh` | the build in an OpenWrt SDK image, one or several lines |
 | `scripts/gen-matrix.py` | pkgarch → SDK image, for CI |
-| `scripts/check-fork.sh` | the fork commit equals the upstream tag plus the patches, and each copy a `replace` of the fork's `go.mod` names with a `-pdk.N` version is based on the version the fork requires |
+| `scripts/check-fork.sh` | the fork commit equals the upstream tag plus the patches, and each copy a `replace` of the fork's `go.mod` names with a `-pdk.N` version is based on the version the fork requires (`COPY_BASES` in `versions.env` where the name does not tell it); `test/go.mod` names the same copies |
+| `scripts/cronet-license.py` | writes `openwrt/podkop-engine/files/LICENSE.cronet`, the notices of Chromium and its parts for `podkop-engine-full`, from the sources cronet is built from; `check-fork.sh` tells when it is of another version than the fork requires |
 | `scripts/export-patches.sh` | the patch files from a branch of the fork, each named by the `Pdk-Patch:` trailer of its commit |
 | `scripts/check-numbers.sh` | every patch number the docs name is a file of `patches/` or, where the past is told, a retired number of PATCHES.md |
 | `scripts/release.sh` | the release drafts: packages, `SHA256SUMS` and the notes from the CHANGELOG entry |
