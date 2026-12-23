@@ -1,13 +1,14 @@
 name: fork
 
 # The fork must be the upstream tag plus patches/ and nothing else (scripts/check-fork.sh), and
-# its own tests must pass (job test). Runs on every change of the patches, of versions.env or of a
-# page scripts/check-numbers.sh reads, and as the first gate of build.yml.
+# its own tests must pass (job test), those of NaiveProxy in a build that has it (job naive). Runs
+# on every change of the patches, of versions.env or of a page scripts/check-numbers.sh reads, and
+# as the first gate of build.yml.
 on:
   push:
-    paths: ["patches/**", "versions.env", "docs/**", "README*.md", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
+    paths: ["patches/**", "versions.env", "docs/**", "README*.md", "CHANGELOG*.md", "openwrt/podkop-engine/files/LICENSE.cronet", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
   pull_request:
-    paths: ["patches/**", "versions.env", "docs/**", "README*.md", "CHANGELOG*.md", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
+    paths: ["patches/**", "versions.env", "docs/**", "README*.md", "CHANGELOG*.md", "openwrt/podkop-engine/files/LICENSE.cronet", "scripts/check-fork.sh", "scripts/check-numbers.sh", ".github/workflows/fork.yml"]
   workflow_call:
     inputs:
       lines:
@@ -168,3 +169,81 @@ jobs:
           XCRYPTO_CHACHA20_MIPS=go QEMU_CPU=24Kc GOARCH=mipsle go test -count=1 -exec qemu-mipsel $XC
           # shellcheck disable=SC2086
           QEMU_CPU=24Kc GOARCH=mips go test -count=1 -exec qemu-mips $XC
+
+  # NaiveProxy as podkop-engine-full has it: cgo with the static library of cronet for musl
+  # (with_naive_outbound, with_musl), which the job above leaves out. A container of its own: GNU ld
+  # cannot link the library (CREL relocations, see openwrt/podkop-engine/Makefile), and Alpine has a
+  # musl gcc and an lld that can. The packages are linked with the lld of Chromium's clang (versions.env).
+  naive:
+    needs: fork
+    if: needs.fork.outputs.lines != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ${{ fromJSON(needs.fork.outputs.lines) }}
+    name: NaiveProxy ${{ matrix.line }}
+    runs-on: ubuntu-latest
+    container:
+      image: golang:1.26.12-alpine3.24
+      options: --cap-add NET_ADMIN
+    timeout-minutes: 45
+    env:
+      SB_LINE: ${{ matrix.line }}
+      GOFLAGS: -buildvcs=false
+      CGO_ENABLED: 1
+      CGO_LDFLAGS: -fuse-ld=lld -Wl,--strip-debug
+      CGO_LDFLAGS_ALLOW: .*
+      PACKAGE: with_quic,with_utls,with_clash_api,podkop_slim,podkop_full,badlinkname,tfogo_checklinkname0,with_naive_outbound,with_musl
+      FULL: with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0
+      LDFLAGS: -checklinkname=0 -linkmode external -extldflags '-static -fuse-ld=lld'
+    defaults:
+      run:
+        shell: sh
+        working-directory: sing-box
+    steps:
+      - name: gcc, lld, git
+        working-directory: /
+        run: |
+          apk add --no-cache -q build-base lld linux-headers git
+          ld.lld --version
+
+      - uses: actions/checkout@v7
+
+      - name: The fork commit of the line
+        id: commit
+        working-directory: .
+        run: |
+          . ./versions.env
+          eval "commit=\$SB_$(echo "$SB_LINE" | tr . _)_FORK_COMMIT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          repository: podkop-net/sing-box
+          ref: ${{ steps.commit.outputs.commit }}
+          path: sing-box
+
+      # the static program, with the tags of podkop-engine-full: it has to know the outbound
+      - name: vet and build
+        run: |
+          go vet -tags "$PACKAGE" ./protocol/naive/ ./include/ ./cmd/sing-box/
+          go build -trimpath -tags "$PACKAGE" -ldflags "$LDFLAGS" -o /tmp/sing-box ./cmd/sing-box
+          /tmp/sing-box version
+          echo '{"outbounds":[{"type":"naive","server":"192.0.2.1","server_port":443,"username":"u","password":"p","tls":{"enabled":true,"server_name":"example.org"}}]}' > /tmp/naive.json
+          /tmp/sing-box check -c /tmp/naive.json
+
+      - name: go test, the tags of podkop-engine-full
+        run: go test -count=1 -tags "$PACKAGE" -ldflags "$LDFLAGS" ./protocol/naive/ ./include/
+
+      # the windows are counted in bytes, and most of the routers have 32 bits
+      - name: go test of protocol/naive for a 32-bit processor
+        run: CGO_ENABLED=0 GOARCH=386 go test -count=1 -tags "$FULL" -ldflags=-checklinkname=0 ./protocol/naive/
+
+      # the outbound through the inbound of the same tree; the module of the tests is another one. Left out
+      # are two tests that upstream v1.14.10 fails as well: one counts a netlog event by the number it had in an older
+      # Chromium, the other wants bbr2 of the inbound, which has it no more
+      - name: go test of the outbound against the inbound
+        working-directory: sing-box/test
+        run: >-
+          go test -count=1 -tags "$FULL,with_naive_outbound,with_musl" -ldflags "$LDFLAGS" -run '^TestNaiveSelf'
+          -skip '^TestNaiveSelfInsecureConcurrency$|^TestNaiveSelfQUICCongestionControl$/^BBR2$' .
