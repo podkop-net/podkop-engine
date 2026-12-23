@@ -82,6 +82,11 @@ start_service() {
 			logger -t sing-box "memory_limit '$memory_limit' ignored: use off or a size in MiB or GiB, such as 64MiB"
 		fi
 	fi
+	# a tor outbound may start other programs than tor (podkop-engine-full): only when this file
+	# says so. sing-box takes the same as experimental.tor_unrestricted, which podkop 0.7 cannot write
+	local tor_unrestricted
+	config_get_bool tor_unrestricted "main" "tor_unrestricted" "0"
+	[ "$tor_unrestricted" -eq 1 ] && env="$env SING_BOX_TOR_UNRESTRICTED=1"
 	if [ -n "$env" ]; then
 		set -f # no pathname expansion of the URL; no value has a space in it (checked above)
 		procd_set_param env $env

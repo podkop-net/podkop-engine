@@ -70,6 +70,7 @@ this form.
 | `urltestgroup.RoundsRun(manager adapter.OutboundManager, tag string) bool`, `(*urltestgroup.URLTest).ExtraRound(repeat bool) bool` | 1018 | r35 | not used yet: whether the rounds of a group run or it rests, and one round of a group at rest |
 | `urltestgroup.NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time)` | 1018 | r35 | not used yet: tells the tester of a connection to a server made past it, so that its next test keeps its distance |
 | `*dialer.UnansweredError{Err error}` (package `common/dialer`, `Unwrap`) | 1019 | r35 | not used: the error of a dial for whose destination's name no DNS server gave a reply. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and their errors do not carry it |
+| `tor.Restricted(options option.TorOutboundOptions) error` (package `protocol/tor`), `(*tor.Outbound).Refused() error` | 1012 | r35 | `Restricted`, from podkop-exp 0.8.29 on (not released): what of the options of a tor outbound sing-box does not permit, nil for nothing, so that the outbound is left out and its user is told ([below](#by-behaviour-since-r35)). It does not look at the setting, and the package brings the outbound itself into the program: podkop-exp imports it in the build with Tor only |
 | `option.TorUnrestricted` (a `bool` type) | 1012 | r35 | in the context of the box, given by `box.New` from `experimental.tor_unrestricted`; an outbound made outside a box ([below](#by-behaviour-since-r35)) needs it there |
 | `option.NaiveMaxInsecureConcurrency` (4) | 1014 | r35 | not used: the most connections a NaiveProxy outbound opens |
 
@@ -146,11 +147,13 @@ How the program reaches them, which decides how a change shows up:
 ### By behaviour, since r35
 
 - **Tor** (1011, 1012, `podkop-engine-full`): an outbound that would start another program than tor, or
-  let others control tor, is refused when the box is made, with an error that ends in
-  `; experimental.tor_unrestricted permits it`. A check of one outbound alone, without the
-  `experimental` part, refuses what the configuration permits: put the setting there, or
-  `service.ContextWith[option.TorUnrestricted](ctx, true)` into the context of the outbound. The box reads
-  the setting when it is made, so a change of it needs a new box and not `UpdateOutbounds`. A box starts
+  let others control tor, stays closed. `box.New`, `Start` and `UpdateOutbounds` give no error for it: the
+  outbound logs one warning at its start and fails every dial with the reason. A program that should leave it
+  out, or tell its user, asks `tor.Restricted` before, or `Refused` of the outbound that was made. An outbound
+  made alone, without the `experimental` part, is closed where the configuration would permit it: put the
+  setting there, or `service.ContextWith[option.TorUnrestricted](ctx, true)` into the context of the outbound.
+  The box reads the setting when it is made, so a change of it needs a new box and not `UpdateOutbounds`.
+  `SING_BOX_TOR_UNRESTRICTED=1` in the environment permits the same in every box of the process. A box starts
   without waiting for tor, and a tor that is missing or fails no longer fails `Start`: its connections
   fail with the reason.
 - **Groups**: a group on a fallback, or on a member that was found down, can change its member in the middle
@@ -230,8 +233,9 @@ podkop-exp sets:
 | `GOMEMLIMIT` | by Go; set, the engine leaves its own limit off | its init script, from `podkop.settings.memory_limit` | 0305 | r9 |
 
 `SING_BOX_UTLS_FALLBACK` (read once at the start) is not set: podkop-exp always writes
-`experimental.utls_fallback`, which wins over it. `SING_BOX_URLTEST_DOWNLOAD_URL` and
-`SING_BOX_RULESET_RECOVERED_HOOK` belong to the init script of the package and are not used. A
+`experimental.utls_fallback`, which wins over it. `SING_BOX_URLTEST_DOWNLOAD_URL`,
+`SING_BOX_RULESET_RECOVERED_HOOK` and `SING_BOX_TOR_UNRESTRICTED` (since r35; read when a Tor outbound is
+made) belong to the init script of the package and are not used. A
 variable read once at the start cannot be set by the program itself with `os.Setenv`: it goes into
 the environment of the process. `XCRYPTO_CHACHA20_MIPS` (since r34, `r1` or `go`), read once at the
 start by the x/crypto copy on mipsle (0002), is not set either: the form of ChaCha20 is taken from
@@ -265,7 +269,6 @@ podkop-exp tells the kind of a failed probe and cleans the errors of a check by 
 | `timeout: no recent network activity`, `timeout: handshake did not complete in time` | quic-go (the errors of the podkop-net fork; XHTTP over HTTP/3 passes on the text, not the type) | a QUIC handshake nothing answers |
 | `lookup ` | the errors of `dns.Router.Lookup`; since r33 (0911) the error of a dial to a name that did not resolve keeps this text and no longer unwraps to `dns.RcodeError` | a name that did not resolve |
 | `outbounds[0].`, `initialize outbound[0]: `, `create client transport: ` | the errors of `box.New` and of the outbounds | cut from the front of the error of a check of one outbound |
-| `; experimental.tor_unrestricted permits it` | `protocol/tor`, the end of the error of a tor outbound the configuration does not permit (1012, r35) | from podkop-exp 0.8.29 on (not released): it names its own setting instead |
 | `unknown field `, `Go struct field ` | the JSON decoder of sing | the option a check refused |
 
 In the log, the prefix of the level (`^[A-Z]+\[[0-9]+\] `) is cut from each line of the platform

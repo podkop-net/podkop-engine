@@ -58,6 +58,7 @@ Section `sing-box.main`. The options of the OpenWrt sing-box package (`enabled`,
 | `memory_limit` | not set: [automatic](#memory-limit) | `off`, or a size in MiB or GiB (`64MiB`, `1GiB`, at most 7 digits), passed as `GOMEMLIMIT`; since r14 another value is skipped with a line in the log | r9 |
 | `failsafe` | not set: on | `0`, `off`, `false`, `no` or `disabled` turns the [failsafe service](#failsafe-and-liveness-probe) off, the liveness probe with it | r12 (service since r4; 1.14: r5) |
 | `liveness` | `1` | The liveness probe; the same values turn it off | r13 |
+| `tor_unrestricted` | not set: off | `podkop-engine-full`: `1` permits [Tor outbounds](#tor) to start other programs than tor (bridges such as obfs4, `extra_args`), passed as `SING_BOX_TOR_UNRESTRICTED` | r35 |
 
 ```sh
 uci set sing-box.main.urltest_download_check=0
@@ -80,6 +81,7 @@ The init script passes these; a program that runs sing-box itself may set them.
 | `SING_BOX_URLTEST_DOWNLOAD_URL` | `urltest_download_url`, when `urltest_download_check` is on | The download check URL of a urltest group without `download_url` | r8 |
 | `SING_BOX_RULESET_RECOVERED_HOOK` | `/usr/libexec/podkop-engine/lists-recovered`, with podkop installed | Shell command run when remote rule-sets that failed at start have come (one run for the sets that come within 5 s of each other, another for any that come later); their tags, comma-separated, are in `SING_BOX_RULESET_TAGS` | r2 |
 | `GOMEMLIMIT` | from `memory_limit` | Go's memory limit in place of the automatic one | r9 |
+| `SING_BOX_TOR_UNRESTRICTED` | `1`, with `tor_unrestricted` on | `1`, and no other value, permits what `experimental.tor_unrestricted` does ([Tor](#tor)) | r35 |
 | `SING_BOX_UTLS_FALLBACK` | — | Any non-empty value turns the [uTLS fingerprint fallback](#utls-fingerprint-fallback) on for a configuration without `experimental.utls_fallback` | r13 (any value since r17) |
 | `SING_BOX_RULE_SET_START_EMPTY` | — | A remote rule-set with nothing cached starts empty at once and downloads in the background, so the start does not wait for it (podkop-experimental sets it; `rule.RemoteStart` in the context of a box overrides it since r29) | r15 |
 | `XCRYPTO_CHACHA20_MIPS` | — | On mipsle, read once at the start: `r1` takes the form of ChaCha20 that every MIPS32 CPU runs, `go` the generic Go code, in place of the form chosen from the `isa` line of `/proc/cpuinfo` (for a CPU whose kernel names its release wrongly, and for checks); the form with the rotate instruction of release 2 cannot be forced | r34 |
@@ -420,8 +422,7 @@ reason, and never goes another way. A tor that ends or does not start is started
 twice as long each time, up to a minute. tor ends with sing-box, also when sing-box is killed.
 
 The options of the outbound could start any program as the user of sing-box, root on a router, and an
-outbound may come from a subscription. Since r35 an outbound is refused when the configuration is read
-(sing-box does not start, `sing-box check` names it) if it has:
+outbound may come from a subscription. Since r35 an outbound stays closed if it has:
 
 - an `executable_path` to a program that is not named `tor`;
 - any `extra_args`;
@@ -429,13 +430,27 @@ outbound may come from a subscription. Since r35 an outbound is refused when the
   as obfs4), what lets others control tor (`ControlPort`, `ControlSocket`, `HashedControlPassword`,
   `CookieAuthentication`), or a `Log` to a file.
 
-A configuration whose outbounds you trust permits all of it:
+Then tor is not started, and every connection through the outbound fails with the reason and goes no other
+way; a [urltest](#url-test-groups-urltest) group has it as a server that fails. A warning at the start and in
+`sing-box check` names the outbound and what is not permitted. The configuration is valid, and all other
+outbounds and rules work.
 
-```json
-"experimental": { "tor_unrestricted": true }
-```
+Whoever uses such an outbound on purpose has to permit it once. It then holds for every Tor outbound of the
+configuration, so do it only if you trust all of them.
 
-No other program is started without the option, and that is all it promises: other options of `torrc` by
+- With podkop 0.7.24, which cannot write the option of sing-box, in `/etc/config/sing-box`:
+
+  ```sh
+  uci set sing-box.main.tor_unrestricted=1
+  uci commit sing-box; service podkop restart     # without podkop: service sing-box restart
+  ```
+
+  The init script gives sing-box `SING_BOX_TOR_UNRESTRICTED=1`. `sing-box check` in a shell does not get it
+  and still warns.
+- In a configuration of your own: `"experimental": { "tor_unrestricted": true }`.
+- podkop-exp has a setting of its own (from 0.8.29 on, not released).
+
+No other program is started without this permission, and that is all it promises: other options of `torrc` by
 which tor writes files are not refused.
 
 ### SSH

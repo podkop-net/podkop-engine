@@ -1746,18 +1746,23 @@ earlier run and says so.
 #### 1012 tor: an outbound starts no other program than tor unless the configuration permits it
 `tor-restrict` · since r35 · [patch](../patches/v1.14/1012-tor-an-outbound-starts-no-other-program-than-tor-unl.patch)
 - An outbound may come from a subscription or from the owner of a server, and the options of a tor outbound
-  could start any program as the user of the engine, on a router root. Such an outbound is now refused
-  when the configuration is read: an `executable_path` whose file is not named `tor`; any `extra_args`; in
+  could start any program as the user of the engine, on a router root. Such an outbound now stays closed:
+  an `executable_path` whose file is not named `tor`; any `extra_args`; in
   `torrc` a `ClientTransportPlugin` or `ServerTransportPlugin` that starts a program (one with the address
   of a running proxy, `socks4` or `socks5`, stays), the options that let others control tor
   (`ControlPort`, `ControlSocket`, `HashedControlPassword`, `CookieAuthentication`), a `Log` to a file, and
   a key or a value that tor would read as more than one option.
-- **Bridges** that need a program of their own (obfs4) worked by `extra_args` and are refused with it.
+- A closed outbound starts nothing and fails each connection at once with the reason; a URL test group has it
+  as a member that fails. It warns once at the start, and `sing-box check` prints the same warning and passes.
+  The configuration is valid, so whoever has such an outbound from before r35 loses this one and not every
+  rule with it. An outbound replaced while the box runs (0314) is closed the same way.
+- **Bridges** that need a program of their own (obfs4) worked by `extra_args` and stay closed with it.
 - `experimental.tor_unrestricted: true` permits all of it. It is an option of the configuration and not of
-  the outbound, and the error of a refused outbound names it. It holds for outbounds replaced while the
-  box runs (0314) too.
-- sing-box does not start with a configuration that has such an outbound, and `sing-box check` of r35 names
-  the reason.
+  the outbound, and the warning names it. It holds for outbounds replaced while the box runs too.
+  `SING_BOX_TOR_UNRESTRICTED=1` in the environment does the same: the init script sets it from
+  `tor_unrestricted` of `/etc/config/sing-box`, for podkop 0.7.24, which cannot write the option.
+- `tor.Restricted` tells a program that writes configurations what is not permitted before an outbound is made,
+  and `Refused` of the outbound tells it afterwards.
 - What is not refused: `data_directory` of any name, `HiddenServiceDir` and other options by which tor
   writes files. The patch promises that no other program is started, and no more.
 
