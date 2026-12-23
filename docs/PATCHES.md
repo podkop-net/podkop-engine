@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.11` plus the 95 patches of `patches/v1.14`: the commit
-`d8ae4ad44dc6860e1c5c52340314849c023c2e5b` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.11` plus the 96 patches of `patches/v1.14`: the commit
+`05d021020f5271fb7735f405ea6c1fe05656f3de` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -24,8 +24,8 @@ The series was cut again after r34: 18 patches went into the patch of their feat
 sat in the patch of another feature moved home. That step changed no byte of what the series gives:
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
-library (cronet-go), and twenty new features and corrections came, from 1001 to 1023. No release has a
-patch 1008, 1020, 1021 or 1024: these numbers are left out, and the next new patch is 1025.
+library (cronet-go), and 21 new features and corrections came, from 1001 to 1025. No release has a
+patch 1008, 1020, 1021 or 1024: these numbers are left out, and the next new patch is 1026.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -39,7 +39,7 @@ patch 1008, 1020, 1021 or 1024: these numbers are left out, and the next new pat
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1007, 1009–1019, 1022, 1023 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019); same form as 05 |
+| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -63,7 +63,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.11 — 95 patches
+## 1.14.11 — 96 patches
 
 ### Layer 00: build
 
@@ -1969,6 +1969,17 @@ earlier run and says so.
 - Containers, 50 ms there and back, a small answer over a new connection: 158 ms without a cut; `record_fragment`
   248 ms before, 158 now; `fragment` 302 and 209 ms.
 
+#### 1025 dns: an idle connection over TCP or TLS is used for 10 s at most, as until sing-box 1.14.10
+`dns-idle` · since r35 · [patch](../patches/v1.14/1025-dns-an-idle-connection-over-TCP-or-TLS-is-used-for-1.patch)
+- sing-box 1.14.11 (e996c9b79) uses a connection to a DNS server over TCP or TLS for as long as the server
+  keeps it, when the server names no time with EDNS0 tcp-keepalive. When the path forgets an idle
+  connection without a word (a NAT with a short memory, a filter), the next query waits its whole 10 s on it
+  and ends with SERVFAIL. The bound of sing-box 1.14.7 to 1.14.10 is back: 10 s after the last answer,
+  or the time the server names.
+- The real binary in a container (x86-64), DNS over TLS, a query every 15 s, a path that forgets: with 1.14.11
+  every second query ended after 10 s without an answer, with r34 each was answered in 3 to 61 ms.
+- The price is what it was up to r34: a TLS handshake more for a query after 10 s of silence.
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -2071,6 +2082,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `clash-api-group-test` | 1019 | a client's failed delay test takes no result away, the group tests |
 | `tls-rest-dials` | 1022 | a dial that began before the fingerprint fallback rests connects once more |
 | `tls-fragment-nodelay` | 1023 | TCP_NODELAY stays on after a cut ClientHello |
+| `dns-idle` | 1025 | an idle connection to a DNS server used for 10 s at most |
 
 ## Retired numbers
 

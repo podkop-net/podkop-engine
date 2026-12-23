@@ -179,9 +179,7 @@ How the program reaches them, which decides how a change shows up:
   records; up to 1.14.10 it gave an error, SERVFAIL for the client. The addresses in the hints of an HTTPS
   answer are not in the reverse mapping any more, and the name in the ECH configuration of an HTTPS answer no
   longer stands for the site when a connection to it is matched with the rules. A WebSocket transport with TLS and without
-  a `Host` header sends the server name of TLS. An idle connection to a DNS server over TCP or TLS is no
-  longer given up after 10 s: when the path has forgotten it without a word, the next query waits its whole 10 s,
-  and the one after it goes over a new connection. A `wireguard` endpoint (not in the packages) can be used
+  a `Host` header sends the server name of TLS. A `wireguard` endpoint (not in the packages) can be used
   after `PostStart` only.
 - **AnyTLS, SSH and NaiveProxy** (1002 to 1007, 1014, 1015): connections a program holds through a server
   can be closed where they stood still before: after 30 s without a sign of life of an SSH server, and an
@@ -298,7 +296,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.11-pdk-r35`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.11-pdk-d8ae4ad44dc6`) and reads both up to `-pdk-`.
+(`1.14.11-pdk-05d021020f52`) and reads both up to `-pdk-`.
 
 ## Clash API
 
