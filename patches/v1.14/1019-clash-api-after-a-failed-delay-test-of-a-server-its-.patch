@@ -505,10 +505,10 @@ index 000000000..466988cfe
 +func (c failedConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
 +func (c failedConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index 4b57bf0ae..681f30741 100644
+index b7727ca30..1873e7e71 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
-@@ -977,7 +977,8 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+@@ -978,7 +978,8 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
  				var testResult urlTestResult
  				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour, b.slots)
  				b.storeLinkResult(plan, tag, plan.links[0], testResult.err)

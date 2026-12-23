@@ -40,7 +40,7 @@ Who uses it:
   name has no IPv4 (`ipv6_if_no_ipv4`).
 - **urltest:** fallback outbounds (also `block`), a download check before a switch, several test
   URLs with a median, the modes `loss` and `balance` (for QUIC members too), at most 4 tests at
-  once. After an outage a group looks for a server that answers and leaves its fallback at once.
+  once.
 - **The other protocols, in `podkop-engine-full`:** NaiveProxy's windows follow the memory of the router, an
   SSH server that has fallen silent is left after 30 s, tor does not hold up the start and can start no
   other program unless you permit it. Since r35 (not released) a Tor outbound with bridges (obfs4), `extra_args`,
@@ -96,7 +96,7 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 - Tags are `v<sing-box version>-r<revision>`, for example `v1.14.10-r35`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.10, 99 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.10, 95 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
 - `sing-box version` prints `1.14.10-pdk-r35` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch

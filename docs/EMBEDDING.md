@@ -156,12 +156,8 @@ How the program reaches them, which decides how a change shows up:
   `SING_BOX_TOR_UNRESTRICTED=1` in the environment permits the same in every box of the process. A box starts
   without waiting for tor, and a tor that is missing or fails no longer fails `Start`: its connections
   fail with the reason.
-- **Groups**: a group on a fallback, or on a member that was found down, can change its member in the middle
-  of a round (1020). A group without a single result stays with the member in use and not with the first
-  of its list (1008). It also stays there for up to 15 s after its direct fallback has a result, until the
-  outbound in use had its test (1021): a result of the fallback alone does not say where the connections go.
-  An old result of another member no longer moves a group (1016). A group of one outbound tests it out of turn
-  while its connections go to a fallback (1024).
+- **Groups**: an old result of another member no longer moves a group (1016), and a member that passed any
+  test is back in the next round (1017).
 - **Clash API**: a failed delay test of a member takes its result away only when the group has tested it as
   well (1019, [Clash API](#clash-api)).
 - **REALITY on a CPU without AES hardware** (1001): a client has several hellos with the fallback off and

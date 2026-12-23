@@ -56,7 +56,7 @@ Pdk-Layer: 10
  create mode 100644 protocol/group/urltestgroup/urltest_one_test.go
 
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index 36abb22de..4b57bf0ae 100644
+index b11cf3089..b7727ca30 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
 @@ -382,6 +382,7 @@ type URLTestGroup struct {
@@ -67,7 +67,7 @@ index 36abb22de..4b57bf0ae 100644
  	roundDone                    atomic.Bool   // a round has tested the members (see selectAmong)
  	blockRetry                   time.Duration // the delay of the round retryBlock armed last; under updateAccess
  	blockRetryTimer              *time.Timer   // that round while it waits; under updateAccess
-@@ -829,7 +830,7 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
+@@ -830,7 +831,7 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
  	}()
  	// the members that stay down rest from the periodic rounds (urltest_dead.go)
  	members = g.withoutResting(members, force)
@@ -76,7 +76,7 @@ index 36abb22de..4b57bf0ae 100644
  	if ctx.Err() == nil {
  		// a round cut short (a delay test of the Clash API that timed out) tested only some
  		g.roundDone.Store(true)
-@@ -850,9 +851,11 @@ type urlTestBatch struct {
+@@ -851,9 +852,11 @@ type urlTestBatch struct {
  	// group is the group whose round this is; nil for a test the Clash API asks for of
  	// outbounds that are not a group of this kind. What the round finds of a member is
  	// written by the group (memberUp, memberDown)
@@ -91,7 +91,7 @@ index 36abb22de..4b57bf0ae 100644
  	checked map[string]bool
  	groups  []adapter.OutboundGroup
  	wait    bool
-@@ -874,12 +877,13 @@ func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
+@@ -875,12 +878,13 @@ func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
  const urlTestConcurrency = 10
  
  func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int) map[string]uint16 {
@@ -108,7 +108,7 @@ index 36abb22de..4b57bf0ae 100644
  	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](concurrency))
  	testBatch := &urlTestBatch{
  		ctx:      ctx,
-@@ -888,6 +892,7 @@ func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManage
+@@ -889,6 +893,7 @@ func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManage
  		group:    owner,
  		logger:   logger,
  		batch:    b,
@@ -116,7 +116,7 @@ index 36abb22de..4b57bf0ae 100644
  		checked:  make(map[string]bool),
  		wait:     wait,
  		result:   make(map[string]uint16),
-@@ -970,14 +975,14 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+@@ -971,14 +976,14 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
  			b.checked[tag] = true
  			b.batch.Go(tag, func() (any, error) {
  				var testResult urlTestResult

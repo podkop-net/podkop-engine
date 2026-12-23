@@ -40,10 +40,10 @@ Pdk-Layer: 10
  create mode 100644 protocol/group/urltestgroup/urltest_guard_test.go
 
 diff --git a/docs/configuration/outbound/urltest.md b/docs/configuration/outbound/urltest.md
-index d4b5ac2dc..77fce58d0 100644
+index 13b107ebc..12b7513f0 100644
 --- a/docs/configuration/outbound/urltest.md
 +++ b/docs/configuration/outbound/urltest.md
-@@ -76,6 +76,9 @@ at a time, until one answers (podkop-engine).
+@@ -72,6 +72,9 @@ The test interval. `3m` will be used if empty.
  
  The test tolerance in milliseconds. `50` will be used if empty.
  
@@ -54,10 +54,10 @@ index d4b5ac2dc..77fce58d0 100644
  
  The idle timeout. `30m` will be used if empty.
 diff --git a/docs/configuration/outbound/urltest.zh.md b/docs/configuration/outbound/urltest.zh.md
-index 0050d4de2..b26f1ab58 100644
+index 2cebedb08..70afd0eea 100644
 --- a/docs/configuration/outbound/urltest.zh.md
 +++ b/docs/configuration/outbound/urltest.zh.md
-@@ -72,6 +72,9 @@
+@@ -69,6 +69,9 @@
  
  以毫秒为单位的测试容差。 默认使用 `50`。
  
@@ -68,7 +68,7 @@ index 0050d4de2..b26f1ab58 100644
  
  空闲超时。默认使用 `30m`。
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
-index 4b48b5725..36abb22de 100644
+index 55c95bcf4..b11cf3089 100644
 --- a/protocol/group/urltestgroup/urltest.go
 +++ b/protocol/group/urltestgroup/urltest.go
 @@ -381,6 +381,7 @@ type URLTestGroup struct {
@@ -79,7 +79,7 @@ index 4b48b5725..36abb22de 100644
  	roundDone                    atomic.Bool   // a round has tested the members (see selectAmong)
  	blockRetry                   time.Duration // the delay of the round retryBlock armed last; under updateAccess
  	blockRetryTimer              *time.Timer   // that round while it waits; under updateAccess
-@@ -589,7 +590,8 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+@@ -590,7 +591,8 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
  // selectAmong is Select without the members that skip says to pass over. The fastest of the
  // outbounds is chosen, by the tolerance, the member in use by the least of its recent delays
  // (inUseHistory); only when none of them is a candidate, the first fallback that is, in the
@@ -89,7 +89,7 @@ index 4b48b5725..36abb22de 100644
  func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history *adapter.URLTestHistory) bool) (adapter.Outbound, bool) {
  	var minDelay uint16
  	var minOutbound adapter.Outbound
-@@ -602,10 +604,12 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+@@ -603,10 +605,12 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
  	case N.NetworkUDP:
  		selected = g.selectedOutboundUDP.Load()
  	}
@@ -102,7 +102,7 @@ index 4b48b5725..36abb22de 100644
  			minOutbound = selected
  			minDelay = view.delay(tag, g.inUseHistory(tag, history))
  		}
-@@ -616,7 +620,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+@@ -617,7 +621,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
  		}
  		tag := group.RealTag(detour, network)
  		history := g.history.LoadURLTestHistory(tag)
@@ -111,7 +111,7 @@ index 4b48b5725..36abb22de 100644
  			continue
  		}
  		delay := view.delay(tag, history)
-@@ -698,6 +702,25 @@ func (g *URLTestGroup) inUseHistory(tag string, history *adapter.URLTestHistory)
+@@ -699,6 +703,25 @@ func (g *URLTestGroup) inUseHistory(tag string, history *adapter.URLTestHistory)
  	return &adapter.URLTestHistory{Time: history.Time, Delay: least}
  }
  
@@ -137,7 +137,7 @@ index 4b48b5725..36abb22de 100644
  func (g *URLTestGroup) isFallback(detour adapter.Outbound) bool {
  	return len(g.fallbacks) > 0 && common.Contains(g.fallbacks, detour)
  }
-@@ -795,6 +818,7 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
+@@ -796,6 +819,7 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
  	}
  	g.lastRound.Store(int64(time.Since(g.epoch)))
  	defer func() {

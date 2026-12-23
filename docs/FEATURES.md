@@ -527,20 +527,6 @@ up to the interval. Before the first round after a start or a hot swap ends, no 
 `outbounds` may be left out (since r20). A tag cannot be in both lists. The Clash API `/proxies`
 ends `all` with them and, since r21, lists them in `fallbacks`. Feature name `urltest.fallbacks`.
 
-Since r35 the group leaves a fallback at the first result of one of its `outbounds`, not at the end of the
-round, which waits up to 30 s for each member that is silent: in a container a group stayed 45 s longer
-on its fallback for that. TCP and UDP go each by itself: when the first server to answer carries TCP only,
-UDP stays with the server it went through until that one has had its test. What is still open through the
-server the group left is not closed before that test either.
-
-A `direct` fallback answers before any server when the line is back after an outage. Since r35 a group that is
-still on a server without a result, or on `block` after the `direct` fallback, does not use it before that
-server has had its test too, 15 s at most. A VPN interface (`direct` with `bind_interface` or a mark) in use
-counts as a server. Up to r34, with the download check on, all new connections went past the servers until the
-first of them had answered. The price: when the server is really dead, the `direct` fallback is reached up to
-15 s later. A group that went to it in the outage, as it does when connections through its server fail
-then and no `block` comes after it, stays there until the first server answers, as before.
-
 Since r31 a group that is on a fallback because none of its `outbounds` answers does not wait for
 those rounds while connections still come to it: it tests the outbounds one at a time, the one it
 used last first, and takes the first that answers at once (a round of all follows). Two tests begin
@@ -548,11 +534,7 @@ used last first, and takes the first that answers at once (a round of all follow
 the last test they stop. This is what cuts the time a rule refuses, or goes past the proxy, after
 an outage of the line that the system does not report (the link is up, the network behind it is
 not). The fallback itself stays: the engine cannot tell such an outage from servers that are all
-down. Since r35 a group without `fallbacks`, or with none that answers, searches the same way. While it
-finds nothing its connections stay with the member it used last; before, with the download check on, they
-all went to the first of the list. In containers the first answer after an outage came within 0.6 to 1.0 s
-of the server's return (r34: 0.8 to 47.8 s); where the member in use stays dead and another returns, the
-search takes its time, some seconds as a rule.
+down.
 
 Since r33 the group also closes the connections it left where they should not stay; a new choice
 moves only the connections made after it. The same rules hold for every kind of member (a server, a
@@ -641,7 +623,7 @@ All groups share one tester (since r24): a test another group waits for is not r
 through the same first server start 2 s apart. At most 4 URL tests run at once in the process (since
 r20; the wait is not part of the timeout), and one loss probe. Since r35 a group does not leave the member it
 uses for a result of another that is older by more than an interval, and a member that has a result
-again is back in the next round.
+again is back in the next round (r34 could pass it over for up to 7 rounds).
 
 ### UDP of the members
 
