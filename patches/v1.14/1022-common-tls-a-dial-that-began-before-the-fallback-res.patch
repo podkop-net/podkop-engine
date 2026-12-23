@@ -50,7 +50,7 @@ index 1926c394c..c1d54189d 100644
  	// another dial may have moved on already
  	if path.position == d.position {
 diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
-index ba87e58e0..930f5b7e0 100644
+index ba87e58e0..82409e344 100644
 --- a/common/tls/utls_fallback_test.go
 +++ b/common/tls/utls_fallback_test.go
 @@ -877,6 +877,51 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
@@ -66,11 +66,11 @@ index ba87e58e0..930f5b7e0 100644
 +	for _, reality := range []bool{false, true} {
 +		config, warnings := fallbackClient(t, "chrome", reality)
 +		known := newDialOf(config)
-+		attemptName(t, known, "192.0.2.10")
++		hello := attemptName(t, known, "192.0.2.10")
 +		known.answered(0x1301)
 +		first, second, third := newDialOf(config), newDialOf(config), newDialOf(config)
 +		for _, dial := range []fingerprintDial{first, second, third} {
-+			require.Equal(t, "chrome", attemptName(t, dial, "192.0.2.10"))
++			require.Equal(t, hello, attemptName(t, dial, "192.0.2.10"))
 +		}
 +		lost(t, first)
 +		attemptName(t, first, "192.0.2.10")
@@ -80,7 +80,7 @@ index ba87e58e0..930f5b7e0 100644
 +		again, _ := second.unanswered(fallbackServer)
 +		require.True(t, again, "reality %v: the dial ends after one connection", reality)
 +		name, watched := attemptWatched(t, second, "192.0.2.10")
-+		require.Equal(t, "chrome", name)
++		require.Equal(t, hello, name)
 +		require.False(t, watched, "the rest goes on")
 +		second.answered(0x1301)
 +		require.Empty(t, warnings.take())
