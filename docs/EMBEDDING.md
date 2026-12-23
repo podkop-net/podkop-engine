@@ -175,6 +175,14 @@ How the program reaches them, which decides how a change shows up:
   with ` without X25519MLKEM768` is what `LoadDetectOutcome` has for them where nothing is wrong, and a choice
   stored by r34 stays, but for the full hello, which no start takes from the file any more.
   `DetectRefused` is set for these and for `edge`, `ios` and `qq` only.
+- **sing-box 1.14.11**: the DNS server `fakeip` answers HTTPS and SVCB queries with NOERROR and no
+  records; up to 1.14.10 it gave an error, SERVFAIL for the client. The addresses in the hints of an HTTPS
+  answer are not in the reverse mapping any more, and the name in the ECH configuration of an HTTPS answer no
+  longer stands for the site when a connection to it is matched with the rules. A WebSocket transport with TLS and without
+  a `Host` header sends the server name of TLS. An idle connection to a DNS server over TCP or TLS is no
+  longer given up after 10 s: when the path has forgotten it without a word, the next query waits its whole 10 s,
+  and the one after it goes over a new connection. A `wireguard` endpoint (not in the packages) can be used
+  after `PostStart` only.
 - **AnyTLS, SSH and NaiveProxy** (1002 to 1007, 1014, 1015): connections a program holds through a server
   can be closed where they stood still before: after 30 s without a sign of life of an SSH server, and an
   unread NaiveProxy download when the others need its room.
@@ -288,9 +296,9 @@ inbound connection`).
 
 ### The version
 
-The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.10-pdk-r35`); podkop-exp
+The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.11-pdk-r35`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.10-pdk-6b49468b9925`) and reads both up to `-pdk-`.
+(`1.14.11-pdk-d8ae4ad44dc6`) and reads both up to `-pdk-`.
 
 ## Clash API
 
@@ -326,7 +334,7 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 - **GODEBUG** `multipathtcp=0,tlssha1=1`: the package sets `runtime.godebugDefault` with `-X`,
   podkop-exp has a `godebug` block in its `go.mod`.
 - **The `replace` lines** of the fork's `go.mod` (sing-vmess, quic-go and sing-quic of
-  podkop-net/FiyeroT; since r35 cronet-go, `github.com/sagernet/cronet-go =>
+  podkop-net/FiyeroT, since r35 in new versions; since r35 also cronet-go, `github.com/sagernet/cronet-go =>
   github.com/podkop-net/cronet-go v0.0.0-pdk.1` (0002), which a program needs only when it builds NaiveProxy
   (`with_naive_outbound`): without the line that build ends with `unknown field StreamReceiveWindow`, and
   the modules `cronet-go/all` and `cronet-go/lib/…` stay upstream's; since r34 also uTLS,
@@ -334,6 +342,8 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2` (0002), and x/crypto, `golang.org/x/crypto =>
   github.com/podkop-net/crypto v0.57.0-pdk.3` (0002)): a replace counts only in the main module, so
   the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
+  With the sing-vmess line of r34 (`v0.2.9-pdk.4`) the padding of Vision and of VMess is old memory of the
+  program, sent to the server (changelog of r35).
   Without the uTLS line the program builds stock uTLS, whose `firefox` fails against a server that
   picks its P-256 key share and whose `safari` fails against a server that sends OCSP and SCT in
   BoringSSL's order; without the x/crypto line 32-bit MIPS keeps the stock ChaCha20 and Poly1305,

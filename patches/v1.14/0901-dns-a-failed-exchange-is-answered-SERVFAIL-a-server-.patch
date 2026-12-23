@@ -539,10 +539,10 @@ index 000000000..fabb146a7
 +	require.Nil(t, response)
 +}
 diff --git a/dns/router.go b/dns/router.go
-index cde45a3ab..634c5a5b6 100644
+index b82e0c929..cb42231b2 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -1513,6 +1513,9 @@ func (r *Router) ResetNetwork() {
+@@ -1438,6 +1438,9 @@ func (r *Router) ResetNetwork() {
  	if r.providers != nil {
  		r.providers.forget() // the output device may have changed
  	}
@@ -553,18 +553,18 @@ index cde45a3ab..634c5a5b6 100644
  
  func defaultRuleNeedsLegacyDNSModeFromAddressFilter(rule option.DefaultDNSRule) bool {
 diff --git a/protocol/dns/handle.go b/protocol/dns/handle.go
-index 51dd74500..c3b045ebd 100644
+index a6f45e536..760dfb093 100644
 --- a/protocol/dns/handle.go
 +++ b/protocol/dns/handle.go
-@@ -48,6 +48,7 @@ func NewDNSConnection(ctx context.Context, router adapter.DNSRouter, conn net.Co
- 		}
+@@ -49,6 +49,7 @@ func NewDNSConnection(ctx context.Context, router adapter.DNSRouter, conn net.Co
+ 		_, tcpKeepalive := dns.StripTCPKeepalive(&message)
  		metadataInQuery := metadata
  		router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {
 +			response, err = dns.FailureResponse(&message, response, err)
  			if err != nil {
  				conn.Close()
  				return
-@@ -139,6 +140,7 @@ func NewDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
+@@ -143,6 +144,7 @@ func NewDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
  			}
  			metadataInQuery := metadata
  			router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {
@@ -572,7 +572,7 @@ index 51dd74500..c3b045ebd 100644
  				if err != nil {
  					cancel(err)
  					return
-@@ -212,6 +214,7 @@ func newDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
+@@ -216,6 +218,7 @@ func newDNSPacketConnection(ctx context.Context, router adapter.DNSRouter, conn
  			}
  			metadataInQuery := metadata
  			router.ExchangeAsync(adapter.WithContext(ctx, &metadataInQuery), &message, adapter.DNSQueryOptions{}, func(response *mDNS.Msg, err error) {

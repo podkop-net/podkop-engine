@@ -259,10 +259,10 @@ index 000000000..248c63e51
 +	})
 +}
 diff --git a/dns/router.go b/dns/router.go
-index a81f9c6aa..cde45a3ab 100644
+index 5323449a7..b82e0c929 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -316,11 +316,7 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak
+@@ -308,11 +308,7 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak
  		metadata.ResetRuleCache()
  		metadata.DestinationAddressMatchFromResponse = false
  		if currentRule.LegacyPreMatch(metadata) {
@@ -275,7 +275,7 @@ index a81f9c6aa..cde45a3ab 100644
  			switch action := currentRule.Action().(type) {
  			case *R.RuleActionDNSRoute:
  				transport, loaded := r.transport.Transport(action.Server)
-@@ -436,11 +432,7 @@ func (r *Router) resolveDNSRoute(server string, routeOptions R.RuleActionDNSRout
+@@ -428,11 +424,7 @@ func (r *Router) resolveDNSRoute(server string, routeOptions R.RuleActionDNSRout
  }
  
  func (r *Router) logRuleMatch(ctx context.Context, ruleIndex int, currentRule adapter.DNSRule) {
@@ -288,7 +288,7 @@ index a81f9c6aa..cde45a3ab 100644
  }
  
  type exchangeWithRulesResult struct {
-@@ -1100,7 +1092,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
+@@ -1092,7 +1084,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
  		}, nil
  	}
  	if isResolverDiscoveryQuery(message.Question[0]) {
@@ -297,7 +297,7 @@ index a81f9c6aa..cde45a3ab 100644
  		return nil, &mDNS.Msg{
  			MsgHdr: mDNS.MsgHdr{
  				Id:                 message.Id,
-@@ -1120,7 +1112,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
+@@ -1112,7 +1104,7 @@ func (r *Router) prepareExchange(ctx context.Context, message *mDNS.Msg) (*dnsEx
  	rules := r.rules
  	legacyDNSMode := r.legacyDNSMode
  	r.rulesAccess.RUnlock()
@@ -307,7 +307,7 @@ index a81f9c6aa..cde45a3ab 100644
  	metadata.Destination = M.Socksaddr{}
  	metadata.QueryType = message.Question[0].Qtype
 diff --git a/route/route.go b/route/route.go
-index e6858b25d..64bbeb796 100644
+index 7cddcdaaf..d436d3e9b 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -378,12 +378,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) a
@@ -324,7 +324,7 @@ index e6858b25d..64bbeb796 100644
  		switch action := currentRule.Action().(type) {
  		case *R.RuleActionSniff:
  			if metadata.Network == N.NetworkICMP {
-@@ -727,12 +722,7 @@ match:
+@@ -725,12 +720,7 @@ match:
  		if !currentRule.Match(metadata) {
  			continue
  		}

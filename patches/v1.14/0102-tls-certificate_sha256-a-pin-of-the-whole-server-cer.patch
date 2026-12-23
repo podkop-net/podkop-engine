@@ -653,10 +653,10 @@ index 64a6e3022..2a67f4f72 100644
 +		", public key sha256 ", base64.StdEncoding.EncodeToString(publicKeyHash[:]))
  }
 diff --git a/common/tls/std_server.go b/common/tls/std_server.go
-index 84621d6de..12850d84f 100644
+index 111c39326..7e3bf70d1 100644
 --- a/common/tls/std_server.go
 +++ b/common/tls/std_server.go
-@@ -438,22 +438,23 @@ func NewSTDServer(ctx context.Context, logger log.ContextLogger, options option.
+@@ -444,22 +444,23 @@ func NewSTDServer(ctx context.Context, logger log.ContextLogger, options option.
  				}
  			}
  			tlsConfig.ClientCAs = clientCertificateCA
@@ -841,7 +841,7 @@ index 7b28d4c30..cc80f1e09 100644
  * 拨号字段
  
 diff --git a/docs/configuration/shared/tls.md b/docs/configuration/shared/tls.md
-index 984c6cfe7..dea27617a 100644
+index d130e54e0..eba72fbb1 100644
 --- a/docs/configuration/shared/tls.md
 +++ b/docs/configuration/shared/tls.md
 @@ -2,6 +2,11 @@
@@ -880,9 +880,9 @@ index 984c6cfe7..dea27617a 100644
  * `certificate_public_key_sha256`
  * `handshake_timeout`
  
-@@ -315,6 +323,26 @@ Server certificates chain line array, in PEM format.
- The path to server certificate chain, in PEM format.
+@@ -316,6 +324,26 @@ The path to server certificate chain, in PEM format.
  
+ Ignored if `certificate` is set.
  
 +#### certificate_sha256
 +
@@ -907,7 +907,7 @@ index 984c6cfe7..dea27617a 100644
  #### certificate_public_key_sha256
  
  !!! question "Since sing-box 1.13.0"
-@@ -397,7 +425,7 @@ Available values:
+@@ -400,7 +428,7 @@ Available values:
  * `verify-if-given`
  * `require-and-verify`
  
@@ -916,9 +916,9 @@ index 984c6cfe7..dea27617a 100644
  if this option is set to `verify-if-given`, or `require-and-verify`.
  
  #### client_certificate
-@@ -420,6 +448,16 @@ Client certificate chain line array, in PEM format.
+@@ -425,6 +453,16 @@ List of path to client certificate chain, in PEM format.
  
- List of path to client certificate chain, in PEM format.
+ Ignored if `client_certificate` is set.
  
 +#### client_certificate_sha256
 +
@@ -934,7 +934,7 @@ index 984c6cfe7..dea27617a 100644
  
  !!! question "Since sing-box 1.13.0"
 diff --git a/docs/configuration/shared/tls.zh.md b/docs/configuration/shared/tls.zh.md
-index 0db72f43a..80712fe8d 100644
+index 99445c373..6547cdc36 100644
 --- a/docs/configuration/shared/tls.zh.md
 +++ b/docs/configuration/shared/tls.zh.md
 @@ -2,6 +2,11 @@
@@ -973,9 +973,9 @@ index 0db72f43a..80712fe8d 100644
  * `certificate_public_key_sha256`
  * `handshake_timeout`
  
-@@ -311,6 +319,26 @@ TLS 版本值：
+@@ -313,6 +321,26 @@ TLS 版本值：
  
- 服务器证书链路径，PEM 格式。
+ 如果设置了 `certificate`，则忽略此项。
  
 +#### certificate_sha256
 +
@@ -1009,9 +1009,9 @@ index 0db72f43a..80712fe8d 100644
  
  #### client_certificate
  
-@@ -420,6 +448,16 @@ echo | openssl s_client -servername example.com -connect example.com:443 2>/dev/
+@@ -422,6 +450,16 @@ echo | openssl s_client -servername example.com -connect example.com:443 2>/dev/
  
- 客户端证书链路径列表，PEM 格式。
+ 如果设置了 `client_certificate`，则忽略此项。
  
 +#### client_certificate_sha256
 +

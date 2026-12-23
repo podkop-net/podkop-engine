@@ -30,10 +30,10 @@ index 9883918f8..c35070deb 100644
  
  type ClientOptions struct {
 diff --git a/dns/router.go b/dns/router.go
-index 9834ad6c6..2593a6d4e 100644
+index 94855fd56..552ee5b00 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -1253,10 +1253,12 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon
+@@ -1189,10 +1189,12 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon
  			} else if errors.Is(err, ErrResponseRejected) {
  				rejected = true
  				r.logger.DebugContext(ctx, E.Cause(err, "response rejected for ", FormatQuestion(message.Question[0].String())))
@@ -50,7 +50,7 @@ index 9834ad6c6..2593a6d4e 100644
  			}
  		}
  		if responseCheck != nil && rejected {
-@@ -1282,7 +1284,7 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
+@@ -1218,7 +1220,7 @@ func (r *Router) Exchange(ctx context.Context, message *mDNS.Msg, options adapte
  	} else if !exchangeCtx.legacyDNSMode {
  		exchangeResult := r.exchangeWithRules(ctx, exchangeCtx.rules, message, options, true)
  		response, transport, err = exchangeResult.response, exchangeResult.transport, exchangeResult.err
@@ -59,7 +59,7 @@ index 9834ad6c6..2593a6d4e 100644
  			r.logger.ErrorContext(ctx, E.Cause(err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
  		}
  	} else {
-@@ -1311,7 +1313,7 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
+@@ -1247,7 +1249,7 @@ func (r *Router) ExchangeAsync(ctx context.Context, message *mDNS.Msg, options a
  		})
  	} else if !exchangeCtx.legacyDNSMode {
  		r.exchangeWithRulesAsync(ctx, exchangeCtx.rules, message, options, true, func(result exchangeWithRulesResult) {

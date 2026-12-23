@@ -2402,10 +2402,10 @@ index 000000000..311ca7e16
 +	}
 +}
 diff --git a/dns/router.go b/dns/router.go
-index 876928ec5..a81f9c6aa 100644
+index c848097d8..5323449a7 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -54,6 +54,10 @@ type Router struct {
+@@ -51,6 +51,10 @@ type Router struct {
  	rulesAccess           sync.RWMutex
  	started               bool
  	closing               bool
@@ -2416,7 +2416,7 @@ index 876928ec5..a81f9c6aa 100644
  }
  
  func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOptions) (*Router, error) {
-@@ -66,7 +70,13 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOp
+@@ -63,7 +67,13 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOp
  		rawRules:              make([]option.DNSRule, 0, len(options.Rules)),
  		rules:                 make([]adapter.DNSRule, 0, len(options.Rules)),
  		defaultDomainStrategy: C.DomainStrategy(options.Strategy),
@@ -2430,7 +2430,7 @@ index 876928ec5..a81f9c6aa 100644
  	if options.DNSClientOptions.IndependentCache {
  		deprecated.Report(ctx, deprecated.OptionIndependentDNSCache)
  	}
-@@ -543,7 +553,7 @@ func (r *Router) settleDNSFutures(ctx context.Context, message *mDNS.Msg, state
+@@ -535,7 +545,7 @@ func (r *Router) settleDNSFutures(ctx context.Context, message *mDNS.Msg, state
  			continue
  		}
  		future.settled = true
@@ -2439,7 +2439,7 @@ index 876928ec5..a81f9c6aa 100644
  			r.logger.ErrorContext(ctx, E.Cause(future.err, "exchange failed for ", FormatQuestion(message.Question[0].String())))
  		}
  		if future.tag == "" {
-@@ -1372,7 +1382,7 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
+@@ -1308,7 +1318,7 @@ func (r *Router) Lookup(ctx context.Context, domain string, options adapter.DNSQ
  				r.logger.DebugContext(ctx, "lookup rejected for ", domain)
  			} else if errors.Is(err, ErrNotCached) {
  				r.logger.DebugContext(ctx, "cache-only lookup missed for ", domain)
@@ -2448,7 +2448,7 @@ index 876928ec5..a81f9c6aa 100644
  				r.logger.ErrorContext(ctx, E.Cause(err, "lookup failed for ", domain))
  			}
  		}
-@@ -1504,6 +1514,12 @@ func (r *Router) LookupECHPublicName(domain string) string {
+@@ -1429,6 +1439,12 @@ func (r *Router) LookupReverseMapping(ip netip.Addr) (string, bool) {
  func (r *Router) ResetNetwork() {
  	for _, transport := range r.transport.Transports() {
  		transport.Reset()

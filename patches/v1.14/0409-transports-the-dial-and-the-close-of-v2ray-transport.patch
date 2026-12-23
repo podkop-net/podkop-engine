@@ -24,7 +24,7 @@ The end of the dial context reaches the upgrade of both transports since sing-bo
 this patch for it went then, and its two test files (208 lines) stayed. They test upstream's code
 alone: nothing of the fork is in either package.
 
-Checked: git diff v1.14.10 over transport/v2raywebsocket and transport/v2rayhttpupgrade is empty
+Checked: git diff v1.14.11 over transport/v2raywebsocket and transport/v2rayhttpupgrade is empty
 after this commit.
 
 Pdk-Feature: transport

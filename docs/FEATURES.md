@@ -7,7 +7,7 @@ the environment of the init script, options of the sing-box JSON configuration a
 tools. Fixes and changes that need no configuration are in [CHANGELOG.md](../CHANGELOG.md), each
 patch is in [PATCHES.md](PATCHES.md).
 
-"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.10-r35`, not
+"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.11-r35`, not
 released yet).
 The 1.13 line is no longer built (last release `v1.13.21-r18`); the 1.12 line has only the REALITY
 and uTLS patches. The 1.14 line had no r3 and r4: what they brought reached 1.14 in r5. sing-box

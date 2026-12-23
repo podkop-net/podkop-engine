@@ -25,7 +25,7 @@ Pdk-Patch: 0406
  create mode 100644 route/route_log_test.go
 
 diff --git a/route/route.go b/route/route.go
-index b0f10bb12..2ee94b6e8 100644
+index eb59748fc..4c0890e64 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -61,7 +61,7 @@ func (r *Router) RouteConnectionEx(ctx context.Context, conn net.Conn, metadata
@@ -78,7 +78,7 @@ index b0f10bb12..2ee94b6e8 100644
  		}
  		if domain != "" {
  			metadata.OriginDestination = metadata.Destination
-@@ -628,6 +644,23 @@ func (r *Router) matchRule(
+@@ -626,6 +642,23 @@ func (r *Router) matchRule(
  	buffers []*buf.Buffer, packetBuffers []*N.PacketBuffer, fatalErr error,
  ) {
  	fatalErr = r.prepareMatchMetadata(ctx, metadata)
@@ -102,7 +102,7 @@ index b0f10bb12..2ee94b6e8 100644
  	if fatalErr != nil {
  		return
  	}
-@@ -703,6 +736,16 @@ match:
+@@ -701,6 +734,16 @@ match:
  				fatalErr = newErr
  				return
  			}

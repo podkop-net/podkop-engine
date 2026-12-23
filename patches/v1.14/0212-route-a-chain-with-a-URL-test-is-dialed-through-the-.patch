@@ -262,7 +262,7 @@ index 000000000..7453d4bc0
 +	m.logger.ErrorContext(ctx, err)
 +}
 diff --git a/route/route.go b/route/route.go
-index 729deba24..b0f10bb12 100644
+index ebb4fcc8d..eb59748fc 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -147,7 +147,8 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad

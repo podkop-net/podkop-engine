@@ -28,7 +28,7 @@ Pdk-Patch: 0408
  create mode 100644 route/route_loop_test.go
 
 diff --git a/adapter/inbound.go b/adapter/inbound.go
-index e611ed545..bb97ca233 100644
+index b6af11566..cbaff82c2 100644
 --- a/adapter/inbound.go
 +++ b/adapter/inbound.go
 @@ -22,6 +22,14 @@ type Inbound interface {
@@ -90,7 +90,7 @@ index 603ba6882..3c24e2cbb 100644
  	i.udpNat.Purge()
  }
 diff --git a/route/route.go b/route/route.go
-index 2ede3ffd0..e6858b25d 100644
+index 17331b41d..7cddcdaaf 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -155,6 +155,10 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
@@ -127,7 +127,7 @@ index 2ede3ffd0..e6858b25d 100644
  	return false
  }
  
-@@ -641,6 +654,44 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
+@@ -639,6 +652,44 @@ func (r *Router) prepareMatchMetadata(ctx context.Context, metadata *adapter.Inb
  	return nil
  }
  

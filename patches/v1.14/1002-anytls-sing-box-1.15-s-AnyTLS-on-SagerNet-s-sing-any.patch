@@ -90,7 +90,7 @@ index 780a3f986..790b2ca43 100644
  		warmContext = snell.ContextWithKeepSession(warmContext)
  		_, err := urlTest(warmContext, link, detour)
 diff --git a/go.mod b/go.mod
-index 981b4181f..bd4daae1f 100644
+index 8f7a345a1..ffc6262e2 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -4,7 +4,6 @@ go 1.26.0
@@ -107,10 +107,10 @@ index 981b4181f..bd4daae1f 100644
  	github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6
 +	github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1
  	github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868
- 	github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04
- 	github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a
+ 	github.com/sagernet/sing-mux v0.3.10-0.20261222105445-e0956bd0503b
+ 	github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215
 diff --git a/go.sum b/go.sum
-index 09d85f99f..b9215b449 100644
+index 4df45ce93..15ff9f0ad 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -28,8 +28,6 @@ github.com/andybalholm/brotli v1.1.0 h1:eLKJA0d02Lf0mVpIDgYnqXcUn0GqVmEFny3VuID1
@@ -130,7 +130,7 @@ index 09d85f99f..b9215b449 100644
 +github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1/go.mod h1:VRKLnj0ObEsN228h+zuzf91p+6sjtYE8SBaLPVsBy5o=
  github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 h1:G20n8jPbe7OLidQ/QNKQk0BcrgCmqfg7a3DL7vtNsaY=
  github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868/go.mod h1:XEqEDYRCAYLaoPjZ1ifVWJg5iWAJHL2gOAXe/PM28Cg=
- github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04 h1:xlWv0DynYUx/8YSRTEmwMndKzwB/42TbACyPNKuFFYw=
+ github.com/sagernet/sing-mux v0.3.10-0.20261222105445-e0956bd0503b h1:MyS2bNy6ahWbOl4C+6A1ZAgQcyQi3k3g2i5OYD0rhWU=
 diff --git a/protocol/anytls/client_metadata.go b/protocol/anytls/client_metadata.go
 deleted file mode 100644
 index 09e21195d..000000000
@@ -969,7 +969,7 @@ index 000000000..313484473
 +	require.EqualValues(t, 1, server.open.Load())
 +}
 diff --git a/test/go.mod b/test/go.mod
-index 38feb00d1..ecd3293c4 100644
+index 75640240f..65b68f522 100644
 --- a/test/go.mod
 +++ b/test/go.mod
 @@ -49,7 +49,6 @@ require (
@@ -986,10 +986,10 @@ index 38feb00d1..ecd3293c4 100644
  	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
 +	github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1 // indirect
  	github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 // indirect
- 	github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04 // indirect
- 	github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a // indirect
+ 	github.com/sagernet/sing-mux v0.3.10-0.20261222105445-e0956bd0503b // indirect
+ 	github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215 // indirect
 diff --git a/test/go.sum b/test/go.sum
-index 35fe64824..1e10ce0ea 100644
+index 10a7930b2..c9daacb48 100644
 --- a/test/go.sum
 +++ b/test/go.sum
 @@ -26,8 +26,6 @@ github.com/andybalholm/brotli v1.1.0 h1:eLKJA0d02Lf0mVpIDgYnqXcUn0GqVmEFny3VuID1
@@ -1009,7 +1009,7 @@ index 35fe64824..1e10ce0ea 100644
 +github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1/go.mod h1:VRKLnj0ObEsN228h+zuzf91p+6sjtYE8SBaLPVsBy5o=
  github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 h1:G20n8jPbe7OLidQ/QNKQk0BcrgCmqfg7a3DL7vtNsaY=
  github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868/go.mod h1:XEqEDYRCAYLaoPjZ1ifVWJg5iWAJHL2gOAXe/PM28Cg=
- github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04 h1:xlWv0DynYUx/8YSRTEmwMndKzwB/42TbACyPNKuFFYw=
+ github.com/sagernet/sing-mux v0.3.10-0.20261222105445-e0956bd0503b h1:MyS2bNy6ahWbOl4C+6A1ZAgQcyQi3k3g2i5OYD0rhWU=
 -- 
 2.53.0
 

@@ -143,7 +143,7 @@ index d78b0bf59..00466bb2c 100644
 +	require.Empty(t, metadata.Protocol)
 +}
 diff --git a/common/sniff/quic.go b/common/sniff/quic.go
-index 819ae49c9..890a84bae 100644
+index e3ecfcf45..a820ac845 100644
 --- a/common/sniff/quic.go
 +++ b/common/sniff/quic.go
 @@ -293,6 +293,14 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack
@@ -497,12 +497,12 @@ index b3651e1ff..a4f61dd14 100644
  			return nil
  		}
 diff --git a/common/sniff/tls.go b/common/sniff/tls.go
-index 518a83856..f9251b0ce 100644
+index 01508dada..6ed75aba3 100644
 --- a/common/sniff/tls.go
 +++ b/common/sniff/tls.go
-@@ -16,12 +16,18 @@ import (
- 
- const extensionEncryptedClientHello = 0xfe0d
+@@ -13,12 +13,18 @@ import (
+ 	M "github.com/sagernet/sing/common/metadata"
+ )
  
 +// errClientHelloCaptured ends the server handshake as soon as the ClientHello is parsed.
 +// Returning (nil, nil) from GetConfigForClient would let it go on into the server's key
@@ -656,7 +656,7 @@ index 000000000..1bc9f6776
 +	}
 +}
 diff --git a/route/route.go b/route/route.go
-index 2ee94b6e8..2ede3ffd0 100644
+index 4c0890e64..17331b41d 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -8,6 +8,7 @@ import (
@@ -692,7 +692,7 @@ index 2ee94b6e8..2ede3ffd0 100644
  			metadata.SnifferNames = action.SnifferNames
  			metadata.SniffError = sniffErr
  			if sniffErr != nil {
-@@ -773,6 +778,43 @@ match:
+@@ -771,6 +776,43 @@ match:
  	return
  }
  
@@ -736,7 +736,7 @@ index 2ee94b6e8..2ede3ffd0 100644
  func (r *Router) actionSniff(
  	ctx context.Context, metadata *adapter.InboundContext, action *R.RuleActionSniff,
  	inputConn net.Conn, inputPacketConn N.PacketConn, inputBuffers []*buf.Buffer, inputPacketBuffers []*N.PacketBuffer,
-@@ -814,6 +856,7 @@ func (r *Router) actionSniff(
+@@ -812,6 +854,7 @@ func (r *Router) actionSniff(
  			action.Timeout,
  			streamSniffers...,
  		)
@@ -744,7 +744,7 @@ index 2ee94b6e8..2ede3ffd0 100644
  		metadata.SnifferNames = action.SnifferNames
  		metadata.SniffError = err
  		if err == nil {
-@@ -935,7 +978,16 @@ func (r *Router) actionSniff(
+@@ -933,7 +976,16 @@ func (r *Router) actionSniff(
  			}
  			goto finally
  		}

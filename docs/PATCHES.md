@@ -1,13 +1,13 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.10` plus the 95 patches of `patches/v1.14`: the commit
-`dafddcc511e1327afabaabe0925fec0d371046ad` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.11` plus the 95 patches of `patches/v1.14`: the commit
+`d8ae4ad44dc6860e1c5c52340314849c023c2e5b` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
-`git checkout -b pe-1.14 v1.14.10 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
+`git checkout -b pe-1.14 v1.14.11 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
 package applies the same files with quilt. Each entry below says what a patch changes; the patch
 has the code, its header the reasons and the measurements. "since rN" is the podkop-engine release
 in which the feature first shipped, on any line (r22 and r23 were never released; their changes
@@ -63,7 +63,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.10 — 95 patches
+## 1.14.11 — 95 patches
 
 ### Layer 00: build
 
@@ -92,10 +92,14 @@ and is named under **embedding:** in the changelog entry of the release.
   tests of naive, hysteria2 and tuic do not compile. `go mod tidy` in `test/` writes the rest of it.
 
 **sing-vmess** (since r9)
-- `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4`: under
+- `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5`: under
   Vision in direct mode the copy loop reads the connection itself (splice, no buffer while idle;
   since r9). Each tag puts that commit on the version of sing-vmess the sing-box of its release
-  takes: `pdk.4` (since r31) on upstream f97239c, which sing-box 1.14.7 to 1.14.10 take.
+  takes: `pdk.4` (r31 to r34) on upstream f97239c, which sing-box 1.14.7 to 1.14.10 take, `pdk.5` (since
+  r35) on 389585b06e6f, which 1.14.11 takes. Upstream's commits between them write zeros into the
+  padding of Vision and of the VMess header, which was old memory of the engine before (pieces of other
+  connections, sent to the server), end the read of a mux session whose client is gone, and send no
+  VMess request whose header could not be made.
 
 **quic-go** (since r26: Chrome's QUIC suites in the order of the CPU)
 - quic-go of podkop-net `v0.61.0-sing-box-mod.12-pdk.1`: the Chrome QUIC ClientHello (hysteria2,
@@ -138,10 +142,15 @@ and is named under **embedding:** in the changelog entry of the release.
   at `pdk.3`: sing-box 1.14.9 still takes `mod.16`.
 - r34: sing-box 1.14.10 takes the same quic-go (`mod.16`) and sing-quic (a512d1004402); the copies
   stay at `pdk.3` and `pdk.5`.
+- r35: sing-quic `v0.7.2-pdk.6` on upstream 4e091c605615, which sing-box 1.14.11 takes: repairs of BBR (the
+  phase that measures the delay, the credit for acknowledgements that come in lumps) and zeros in the padding of a
+  Hysteria2 server. Two commits of ours are left in it, `Client.ConnectionStats` and the port mapping. The
+  third, the datagrams handled in the loop that receives them (r31, `pdk.4`), is upstream's own now
+  (1a2916e), for Hysteria too. quic-go stays at `pdk.3`: sing-box 1.14.11 still takes `mod.16`.
 
 **uTLS** (since r34)
 - `replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2`:
-  metacubex/utls v1.9.0-alpha.1, the version sing-box 1.14.9 and 1.14.10 take, with two commits
+  metacubex/utls v1.9.0-alpha.1, the version sing-box 1.14.9 to 1.14.11 take, with two commits
   (branch `pdk-1.14.9` of podkop-net/utls).
 - A private key for every classical key share. uTLS made a key for each classical share of a hello
   and kept the private key of the first one only. Firefox sends three shares, X25519MLKEM768,
@@ -178,7 +187,7 @@ and is named under **embedding:** in the changelog entry of the release.
   Chromium generates, which upstream publishes on another branch only. The other gives the
   `NaiveClient` the receive windows of a stream and of the connection apart (`StreamReceiveWindow`,
   `ConnectionReceiveWindow`), for 1015; the names are those of upstream's branch `dev`. Upstream's main
-  also has a repair of the padding of NaiveProxy that the version of sing-box 1.14.10 lacks.
+  also has a repair of the padding of NaiveProxy that the version of sing-box 1.14.10 and 1.14.11 lacks.
 - `cronet-go/all` and the `cronet-go/lib/…` modules (Chromium itself) stay upstream's. Only a build with
   `with_naive_outbound` compiles the library: without the line such a build stops with
   `unknown field StreamReceiveWindow`, and every other build does not need it. The tag is a `v0.x.y`:
@@ -285,7 +294,7 @@ small features are whole in this layer and follow the list.
 
 #### 0212 route: a chain with a URL test is dialed through the URL test
 `route-chain` · since r18 · [patch](../patches/v1.14/0212-route-a-chain-with-a-URL-test-is-dialed-through-the-.patch)
-- sing-box (still 1.14.10) dials the member a group selected, past the group; here a chain is dialed
+- sing-box (still 1.14.11) dials the member a group selected, past the group; here a chain is dialed
   through its first URL test group (`dialTarget`, `route/route.go`), which judges the dials of its
   members itself. Until r34 the two calls of it sat in 0406; since r35 they have a test of their own
   (`TestRoutedConnectionDialedThroughTheURLTest`).
@@ -750,7 +759,8 @@ small features are whole in this layer and follow the list.
   of `SING_BOX_UTLS_FALLBACK`. `fingerprints` is read and ignored (since r17).
 - A uTLS client tries its fingerprint without the X25519MLKEM768 key share, then `firefox`, then the
   fingerprint as it is (order since r17), and keeps the first the server takes and the path passes.
-  Since r35 only `safari` and `randomized` have this order: the others begin with the fingerprint as it is (1013).
+  Since r35 only `safari`, a `random` that has drawn Safari, and `randomized` have this order: the others begin
+  with the fingerprint as it is (1013).
 - An unacknowledged ClientHello (Linux: the socket is watched) gives the connection up; a REALITY
   server answering as to a stranger moves on at once; 4 handshakes a dial at most.
 - The choice is kept per local address and in the cache file for 24 h; one dial probes, the others
@@ -1377,7 +1387,7 @@ small features are whole in this layer and follow the list.
   transport dials its server through that dialer, so the error became the error of the exchange,
   and the places that turn a response-code error into a reply with that code took it for the
   server's answer to the query: `dns/client.go` (`exchangeToTransport`, upstream lines, the same in
-  v1.14.9 and v1.14.10), the group of 0316 (`groupResult`), the fallback of 0404 and the silent
+  v1.14.9 to v1.14.11), the group of 0316 (`groupResult`), the fallback of 0404 and the silent
   state of 0901. A resolver that answers NXDOMAIN for the name of a DoH or DoT server made every query to that
   server an NXDOMAIN reply: a group did not move on to its next member, the fallback did not ask
   the provider's servers.

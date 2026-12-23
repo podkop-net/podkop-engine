@@ -1248,7 +1248,7 @@ index 000000000..3249027a0
 +	}
 +}
 diff --git a/docs/configuration/shared/tls.md b/docs/configuration/shared/tls.md
-index dea27617a..dd48805be 100644
+index eba72fbb1..a72180392 100644
 --- a/docs/configuration/shared/tls.md
 +++ b/docs/configuration/shared/tls.md
 @@ -276,6 +276,11 @@ no mutually supported protocol.
@@ -1264,7 +1264,7 @@ index dea27617a..dd48805be 100644
  
  The minimum TLS version that is acceptable.
 diff --git a/docs/configuration/shared/tls.zh.md b/docs/configuration/shared/tls.zh.md
-index 80712fe8d..ec46fc38a 100644
+index 6547cdc36..69a7ca386 100644
 --- a/docs/configuration/shared/tls.zh.md
 +++ b/docs/configuration/shared/tls.zh.md
 @@ -275,6 +275,10 @@ TLS 版本值：

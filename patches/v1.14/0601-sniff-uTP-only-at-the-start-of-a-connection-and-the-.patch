@@ -480,7 +480,7 @@ index 00466bb2c..734b7bd23 100644
  	require.Empty(t, metadata.Protocol)
  }
 diff --git a/route/route.go b/route/route.go
-index 64bbeb796..9b1dcf7c3 100644
+index d436d3e9b..899d8c64b 100644
 --- a/route/route.go
 +++ b/route/route.go
 @@ -37,6 +37,7 @@ var defaultPacketSniffers = []sniff.PacketSniffer{

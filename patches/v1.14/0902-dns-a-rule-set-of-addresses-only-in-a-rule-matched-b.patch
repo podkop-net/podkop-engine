@@ -151,10 +151,10 @@ index 000000000..845067733
 +	}
 +}
 diff --git a/dns/router.go b/dns/router.go
-index 634c5a5b6..2168a1a86 100644
+index cb42231b2..0b1e4ec3f 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -58,6 +58,9 @@ type Router struct {
+@@ -55,6 +55,9 @@ type Router struct {
  	providers *providerSet
  	// ipv6IfNoIPv4 is dns.ipv6_if_no_ipv4 (podkop-engine, dns/client_ipv6.go)
  	ipv6IfNoIPv4 bool
@@ -164,7 +164,7 @@ index 634c5a5b6..2168a1a86 100644
  }
  
  func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOptions) (*Router, error) {
-@@ -215,6 +218,7 @@ func (r *Router) buildRules(startRules bool) ([]adapter.DNSRule, bool, dnsRuleMo
+@@ -207,6 +210,7 @@ func (r *Router) buildRules(startRules bool) ([]adapter.DNSRule, bool, dnsRuleMo
  		for _, warning := range validationWarnings {
  			r.logger.Warn(warning)
  		}
@@ -172,7 +172,7 @@ index 634c5a5b6..2168a1a86 100644
  	}
  	err = validateRuleActionServers(r.rawRules, r.transport)
  	if err != nil {
-@@ -252,6 +256,7 @@ func (r *Router) ValidateRuleSetMetadataUpdate(tag string, metadata adapter.Rule
+@@ -244,6 +248,7 @@ func (r *Router) ValidateRuleSetMetadataUpdate(tag string, metadata adapter.Rule
  	if len(r.rawRules) == 0 {
  		return nil
  	}
@@ -180,7 +180,7 @@ index 634c5a5b6..2168a1a86 100644
  	router := service.FromContext[adapter.Router](r.ctx)
  	if router == nil {
  		return E.New("router service not found")
-@@ -1768,9 +1773,9 @@ func validateLegacyDNSModeDisabledDefaultRule(router adapter.Router, rule option
+@@ -1693,9 +1698,9 @@ func validateLegacyDNSModeDisabledDefaultRule(router adapter.Router, rule option
  			if err != nil {
  				return dnsRuleResponseUse{}, err
  			}

@@ -176,6 +176,26 @@ requires. It names the same six copies now. The rest of the change is what go mo
 go vet passes with no tags, with the full ones and with NaiveProxy; TestNaiveSelf, TestNaiveSelfECH and
 TestNaiveSelfQUIC pass. Before, go list stopped with "updates to go.mod needed".
 
+Since r35, go.mod: sing-vmess and sing-quic on the versions sing-box 1.14.11 takes
+
+sing-vmess v0.2.9-pdk.5 is the two commits of pdk.4 on upstream 389585b06e6f. New from upstream:
+
+- the padding of Vision and of the header of a VMess request is filled with zeros (85fef2d). Until then the
+  bytes were taken as they lay in the buffer, so what other connections had left there went to the server
+  inside the encryption: all of the padding in a test that fills the buffers first (up to 882 bytes with a
+  ClientHello, up to 15 in a VMess header). With two Vision servers behind one engine and a plain HTTP site
+  behind each, 196 of 800 padded blocks held a piece of a page of the site behind the other server (r34: 231);
+  with pdk.5 none does.
+- a VMess request is not sent when its header could not be made (389585b), and a mux server neither answers a
+  close twice nor sends to a session that has ended (fbec9c2).
+
+sing-quic v0.7.2-pdk.6 is pdk.5 on upstream 4e091c605615, without its commit on the order of the datagrams a
+client receives: upstream has the same change now (1a2916e), for Hysteria 1 too. Also upstream's: BBR does not
+leave ProbeRTT too early (a55ad99), the conservative profile of BBR counts aggregated acknowledgements
+(19a78b8), and the padding of a Hysteria2 server's answers is no old memory (4e091c6).
+
+quic-go, uTLS, x/crypto and cronet-go stay as they are: sing-box 1.14.11 takes the versions of 1.14.10.
+
 Pdk-Feature: gomod
 Pdk-Zone: other
 Pdk-Layer: 00
@@ -189,7 +209,7 @@ Pdk-Patch: 0002
  5 files changed, 337 insertions(+), 110 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index 4e1d67e06..5ecbd4233 100644
+index 6caaa93f1..1f295fea1 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -65,14 +65,14 @@ require (
@@ -225,15 +245,15 @@ index 4e1d67e06..5ecbd4233 100644
  	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
  )
 +
-+replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4
++replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5
 +
 +// Chrome's QUIC ClientHello in the order of the CPU: ChaCha20 first without AES hardware, as Chrome
 +// does; the count of the peer's packets of a connection (ConnectionStats)
 +replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
 +
-+// the statistics of the current QUIC connection of a hysteria2 or tuic client; the datagrams it
-+// receives in order; the port mapping of a realm left out of a build with podkop_slim
-+replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.5
++// the statistics of the current QUIC connection of a hysteria2 or tuic client; the port mapping of a
++// realm left out of a build with podkop_slim
++replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.6
 +
 +// a private key for every classical key share of a ClientHello (Firefox completes the handshake
 +// with a server that picks its P-256 share), the server's Certificate hashed as received (a server
@@ -249,15 +269,15 @@ index 4e1d67e06..5ecbd4233 100644
 +// stream and of the connection apart. The modules cronet-go/all and cronet-go/lib/... stay upstream's
 +replace github.com/sagernet/cronet-go => github.com/podkop-net/cronet-go v0.0.0-pdk.1
 diff --git a/go.sum b/go.sum
-index 4981abdcb..09d85f99f 100644
+index ddc88d651..4df45ce93 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -10,6 +10,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
  filippo.io/hpke v0.4.0 h1:p575VVQ6ted4pL+it6M00V/f2qTZITO0zgmdKCkd5+A=
  filippo.io/hpke v0.4.0/go.mod h1:EmAN849/P3qdeK+PCMkDpDm83vRHM5cDipBJ8xbQLVY=
  github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
-+github.com/FiyeroT/sing-vmess v0.2.9-pdk.4 h1:4AEbK5LZdJ5SZ2jyAgwIgqftbu0zKPlblhazeF1gHsE=
-+github.com/FiyeroT/sing-vmess v0.2.9-pdk.4/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.5 h1:ovztZR4QruTbyR4A6OPEA0ux/AGHrJKdowOhXdmrIuI=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.5/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
  github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
  github.com/RyuaNerin/go-krypto v1.3.0/go.mod h1:9R9TU936laAIqAmjcHo/LsaXYOZlymudOAxjaBf62UM=
  github.com/RyuaNerin/testingutil v0.1.0 h1:IYT6JL57RV3U2ml3dLHZsVtPOP6yNK7WUVdzzlpNrss=
@@ -280,8 +300,8 @@ index 4981abdcb..09d85f99f 100644
 +github.com/podkop-net/crypto v0.57.0-pdk.3/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.5 h1:DC9DkclC87Yo3a4onBVGUdKYyce8uJ3cD6PHceHsYAw=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.5/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
++github.com/podkop-net/sing-quic v0.7.2-pdk.6 h1:QHeox+wMglqpiPDmBndUwDc32/v6Zv5OKNOt5VYeMas=
++github.com/podkop-net/sing-quic v0.7.2-pdk.6/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2 h1:bDiuT0JGdJTjgauito/XesAdvTMeDqEHWn0ds352oJE=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
@@ -305,21 +325,21 @@ index 4981abdcb..09d85f99f 100644
  github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6 h1:LAZcfYky0CCqfleRGw+ooh4/HljQGZ9TVYdQ3aYDRJQ=
  github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
  github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 h1:G20n8jPbe7OLidQ/QNKQk0BcrgCmqfg7a3DL7vtNsaY=
-@@ -320,8 +326,6 @@ github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a h1:fzC
- github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
+@@ -320,8 +326,6 @@ github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215 h1:spM
+ github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023 h1:Hn8xVqhz6g7LEUs4S6QC1cPNJcUshg7NdasGRK/oMXY=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023/go.mod h1:PWX7WygD8jpwfqfaGNySXpJYTn0SOwjBI1BKHHC2+Bw=
--github.com/sagernet/sing-quic v0.7.2-0.20261207120018-a512d1004402 h1:u9bJHqVGlHXZSeMaluRpqzUzmuY5h+T3CUM/BXixEi0=
--github.com/sagernet/sing-quic v0.7.2-0.20261207120018-a512d1004402/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
- github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213143948-b7c69cd26154 h1:QJiQe18DeM/8+zzKASet7JxWSN6AfriKGIuV68zSbKw=
- github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213143948-b7c69cd26154/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
- github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261130040933-46f0d2cda3d6 h1:tsAY2wJFtiHSz43b/xomPtZ1C0EIRWPyz40ihbVkBts=
+-github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615 h1:0KixdVXWP+7Wl69fhq7v4TOlLE1jNDSv2j3RplGmFhs=
+-github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
+ github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87 h1:PQ78t8uEfzCGGBoAxv3gBSUHEdwufMLsE/U4N41jT80=
+ github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
+ github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261222105445-5a07ac6276e6 h1:W6D0Jt9Js9nuW6cj7WQE1KesI+gvtIGmDKXrrASfilk=
 @@ -334,8 +338,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 h1:0+lAvCD5BJj
  github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327 h1:A0+z9xyu+HzyWeM561ya15r4kiD4FiS6tJ44Tmgv+2U=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327/go.mod h1:ADAZZU85MnM91XNhd2TdZRTaIbA7RjTZuQ1KCHcUbNg=
--github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e h1:jrWUeEsBpvIs3fSVfXUfLy3UbN0jPfgEqZbpptaLTiA=
--github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
+-github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f h1:e59a6JvRAh9QEIvZvRmDu2TEzF592huCMvLmizFZ3so=
+-github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1 h1:XkJcivBC9V4wBjiGXIXZ229aZCU1hzcbp6kSkkyQ478=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1/go.mod h1:NjhsCEWedJm7eFLyhuBgIEzwfhRmytrUoiLluxs5Sk8=
  github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261213132550-c303525bc0f0 h1:j3Wywdu40Ix4S6fJxyxww6ohq/cxKsAsvs6xWHzwcfU=
@@ -596,7 +616,7 @@ index d2ac0a626..2ecbfbe1a 100644
  	if err != nil {
  		return nil, err
 diff --git a/test/go.mod b/test/go.mod
-index d99cef657..38feb00d1 100644
+index 2d37bc730..75640240f 100644
 --- a/test/go.mod
 +++ b/test/go.mod
 @@ -6,6 +6,20 @@ require github.com/sagernet/sing-box v0.0.0
@@ -605,11 +625,11 @@ index d99cef657..38feb00d1 100644
  
 +// The modules sing-box is built with here (../go.mod says what for): Go reads the replaces of the main module
 +// alone, which is this one in the tests. Kept equal to those of ../go.mod.
-+replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4
++replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5
 +
 +replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
 +
-+replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.5
++replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.6
 +
 +replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2
 +
@@ -644,15 +664,15 @@ index d99cef657..38feb00d1 100644
  	golang.zx2c4.com/wireguard/windows v0.5.3 // indirect
  	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
 diff --git a/test/go.sum b/test/go.sum
-index a5c36eef4..35fe64824 100644
+index 728593968..10a7930b2 100644
 --- a/test/go.sum
 +++ b/test/go.sum
 @@ -6,6 +6,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
  github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1 h1:UQHMgLO+TxOElx5B5HZ4hJQsoJ/PvUvKRhJHDQXO8P8=
  github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
  github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
-+github.com/FiyeroT/sing-vmess v0.2.9-pdk.4 h1:4AEbK5LZdJ5SZ2jyAgwIgqftbu0zKPlblhazeF1gHsE=
-+github.com/FiyeroT/sing-vmess v0.2.9-pdk.4/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.5 h1:ovztZR4QruTbyR4A6OPEA0ux/AGHrJKdowOhXdmrIuI=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.5/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
  github.com/Microsoft/go-winio v0.6.1 h1:9/kr64B9VUZrLm5YYwbGtUJnMgqWVOdUAXu6Migciow=
  github.com/Microsoft/go-winio v0.6.1/go.mod h1:LRdKpFKfdobln8UmuiYcKPot9D2v6svN5+sAH+4kjUM=
  github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
@@ -675,8 +695,8 @@ index a5c36eef4..35fe64824 100644
 +github.com/podkop-net/crypto v0.57.0-pdk.3/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.5 h1:DC9DkclC87Yo3a4onBVGUdKYyce8uJ3cD6PHceHsYAw=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.5/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
++github.com/podkop-net/sing-quic v0.7.2-pdk.6 h1:QHeox+wMglqpiPDmBndUwDc32/v6Zv5OKNOt5VYeMas=
++github.com/podkop-net/sing-quic v0.7.2-pdk.6/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2 h1:bDiuT0JGdJTjgauito/XesAdvTMeDqEHWn0ds352oJE=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
@@ -700,21 +720,21 @@ index a5c36eef4..35fe64824 100644
  github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6 h1:LAZcfYky0CCqfleRGw+ooh4/HljQGZ9TVYdQ3aYDRJQ=
  github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
  github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 h1:G20n8jPbe7OLidQ/QNKQk0BcrgCmqfg7a3DL7vtNsaY=
-@@ -329,8 +335,6 @@ github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a h1:fzC
- github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
+@@ -329,8 +335,6 @@ github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215 h1:spM
+ github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023 h1:Hn8xVqhz6g7LEUs4S6QC1cPNJcUshg7NdasGRK/oMXY=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023/go.mod h1:PWX7WygD8jpwfqfaGNySXpJYTn0SOwjBI1BKHHC2+Bw=
--github.com/sagernet/sing-quic v0.7.2-0.20261207120018-a512d1004402 h1:u9bJHqVGlHXZSeMaluRpqzUzmuY5h+T3CUM/BXixEi0=
--github.com/sagernet/sing-quic v0.7.2-0.20261207120018-a512d1004402/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
- github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213143948-b7c69cd26154 h1:QJiQe18DeM/8+zzKASet7JxWSN6AfriKGIuV68zSbKw=
- github.com/sagernet/sing-shadowsocks v0.2.9-0.20261213143948-b7c69cd26154/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
- github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261130040933-46f0d2cda3d6 h1:tsAY2wJFtiHSz43b/xomPtZ1C0EIRWPyz40ihbVkBts=
+-github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615 h1:0KixdVXWP+7Wl69fhq7v4TOlLE1jNDSv2j3RplGmFhs=
+-github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
+ github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87 h1:PQ78t8uEfzCGGBoAxv3gBSUHEdwufMLsE/U4N41jT80=
+ github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
+ github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261222105445-5a07ac6276e6 h1:W6D0Jt9Js9nuW6cj7WQE1KesI+gvtIGmDKXrrASfilk=
 @@ -343,8 +347,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 h1:0+lAvCD5BJj
  github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327 h1:A0+z9xyu+HzyWeM561ya15r4kiD4FiS6tJ44Tmgv+2U=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327/go.mod h1:ADAZZU85MnM91XNhd2TdZRTaIbA7RjTZuQ1KCHcUbNg=
--github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e h1:jrWUeEsBpvIs3fSVfXUfLy3UbN0jPfgEqZbpptaLTiA=
--github.com/sagernet/sing-vmess v0.2.9-0.20261130040717-f97239c0f17e/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
+-github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f h1:e59a6JvRAh9QEIvZvRmDu2TEzF592huCMvLmizFZ3so=
+-github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1 h1:XkJcivBC9V4wBjiGXIXZ229aZCU1hzcbp6kSkkyQ478=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1/go.mod h1:NjhsCEWedJm7eFLyhuBgIEzwfhRmytrUoiLluxs5Sk8=
  github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261213132550-c303525bc0f0 h1:j3Wywdu40Ix4S6fJxyxww6ohq/cxKsAsvs6xWHzwcfU=

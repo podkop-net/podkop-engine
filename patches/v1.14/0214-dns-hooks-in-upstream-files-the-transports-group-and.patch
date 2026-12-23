@@ -39,10 +39,10 @@ index d02688064..ebe36fb0f 100644
  
  const (
 diff --git a/dns/router.go b/dns/router.go
-index 1413ac7ff..876928ec5 100644
+index 7b72a3323..c848097d8 100644
 --- a/dns/router.go
 +++ b/dns/router.go
-@@ -136,7 +136,9 @@ func (r *Router) Initialize(rules []option.DNSRule) error {
+@@ -128,7 +128,9 @@ func (r *Router) Initialize(rules []option.DNSRule) error {
  		return err
  	}
  	closeRules(newRules)

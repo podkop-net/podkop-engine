@@ -1041,10 +1041,10 @@ index 86a9c7a92..be25babd7 100644
  	}
  }
 diff --git a/docs/configuration/shared/tls.md b/docs/configuration/shared/tls.md
-index dd48805be..2c1a918f7 100644
+index a72180392..a2823c6e1 100644
 --- a/docs/configuration/shared/tls.md
 +++ b/docs/configuration/shared/tls.md
-@@ -577,6 +577,7 @@ Available fingerprint values:
+@@ -582,6 +582,7 @@ Available fingerprint values:
  * chrome
  * firefox
  * edge
@@ -1052,7 +1052,7 @@ index dd48805be..2c1a918f7 100644
  * safari
  * 360
  * qq
-@@ -587,6 +588,12 @@ Available fingerprint values:
+@@ -592,6 +593,12 @@ Available fingerprint values:
  
  Chrome fingerprint will be used if empty.
  
@@ -1066,10 +1066,10 @@ index dd48805be..2c1a918f7 100644
  
  ECH (Encrypted Client Hello) is a TLS extension that allows a client to encrypt the first part of its ClientHello
 diff --git a/docs/configuration/shared/tls.zh.md b/docs/configuration/shared/tls.zh.md
-index ec46fc38a..928c55934 100644
+index 69a7ca386..51e6ab71f 100644
 --- a/docs/configuration/shared/tls.zh.md
 +++ b/docs/configuration/shared/tls.zh.md
-@@ -574,6 +574,7 @@ uTLS 是 "crypto/tls" 的一个分支，它提供了 ClientHello 指纹识别阻
+@@ -576,6 +576,7 @@ uTLS 是 "crypto/tls" 的一个分支，它提供了 ClientHello 指纹识别阻
  * chrome
  * firefox
  * edge
@@ -1077,7 +1077,7 @@ index ec46fc38a..928c55934 100644
  * safari
  * 360
  * qq
-@@ -584,6 +585,12 @@ uTLS 是 "crypto/tls" 的一个分支，它提供了 ClientHello 指纹识别阻
+@@ -586,6 +587,12 @@ uTLS 是 "crypto/tls" 的一个分支，它提供了 ClientHello 指纹识别阻
  
  默认使用 chrome 指纹。
  
