@@ -14,43 +14,57 @@ The full hello goes first now, on every CPU, and the one without the key share i
 for a REALITY server of up to Xray-core v25.4.30 or sing-box v1.11 whose target takes X25519MLKEM768,
 and for a path that drops the large hello. The list is chrome, chrome without the key share, firefox;
 with ChaCha20-Poly1305 first the full hello, then the three without the key share: sealed with it, with
-AES-GCM, and with AES-GCM first. randomized keeps its order: with the key share none of its 70
-connections got through in October 2026. edge, ios and qq have no key share, so nothing changes for
-them, and nothing does with the fallback off or without the option.
+AES-GCM, and with AES-GCM first. edge, ios and qq have no key share, so nothing changes for them, and
+nothing does with the fallback off or without the option.
+
+safari, a random that has drawn Safari, and randomized keep their order. With the key share the hello of
+Safari 26.3 froze the server in 4 of 4 bursts from a GL-MT6000 on 23 December 2026, each with its first 16
+connections, made at once, and none of the 70 connections of randomized got through in October. Their
+hellos without the key share, which the engine sent first up to r34 as well, were in no burst test.
+
+With REALITY and ChaCha20-Poly1305 first the list of safari ends with firefox in both orders, and its full
+hello is no candidate, as it is none of randomized: the servers that take it take firefox with AES-GCM
+first as well, and with a fourth candidate one dial could not go round the list when a server is
+replaced by an older one that closes the connection.
 
 A choice that r33, r34 or the engine without this patch left in the cache file for such a list, other
 than the full hello itself, says nothing of the full hello, which was not tried before it. The names
 of the later candidates in the file say what they came after, so such a choice names none of them: the
 server is searched once, beginning with the full hello, and what is found is kept as before.
 
+The full hello of a list that begins without the key share is never taken from the file, whoever kept
+it: a start would begin every connection with a hello that freezes the server. random draws a browser at
+every start of the program, and what one start kept for the full hello of Chrome or Firefox has the name
+of Safari's in the next. The server is searched again instead.
+
 What the block detector reads of a server changes with it: the configured name stands for the full
 hello in use, the name "without X25519MLKEM768" for a server or a path that did not take it, and the
 flag of a server since v26.9.8 is set for the lists that begin without the key share alone.
 
-Checked with servers of every age in the tests and on a stand of released servers. Whether bursts of
-the full hello pass on the lines of users is what the burst test on a router has to show before this
-is released; without this patch the series is complete.
+Checked with servers of every age in the tests and on a stand of released servers. In the burst test on
+a GL-MT6000, on a line where Chrome 133 froze the server in 4 of 4 bursts, the full hellos of Chrome 155,
+Firefox 162 and Edge 159 froze it in none. Without this patch the series is complete.
 
 Pdk-Patch: 1013
 Pdk-Feature: tls-key-share-first
 Pdk-Zone: protocols
 Pdk-Layer: 10
 ---
- adapter/experimental.go              |   9 +-
+ adapter/experimental.go              |  10 +-
  common/tls/detect_outcome_test.go    |  82 ++++-
- common/tls/hello_watch.go            |  14 +-
+ common/tls/hello_watch.go            |  27 +-
  common/tls/hello_watch_linux_test.go |  33 +-
- common/tls/reality_era_test.go       | 193 ++++++++---
- common/tls/utls_fallback.go          | 137 +++++---
- common/tls/utls_fallback_test.go     | 489 +++++++++++++++------------
+ common/tls/reality_era_test.go       | 329 +++++++++++++++---
+ common/tls/utls_fallback.go          | 157 ++++++---
+ common/tls/utls_fallback_test.go     | 498 +++++++++++++++------------
  option/experimental.go               |  14 +-
- 8 files changed, 627 insertions(+), 344 deletions(-)
+ 8 files changed, 795 insertions(+), 355 deletions(-)
 
 diff --git a/adapter/experimental.go b/adapter/experimental.go
-index 0aeaeffc2..3e1d94ceb 100644
+index 0aeaeffc2..39f03d1b7 100644
 --- a/adapter/experimental.go
 +++ b/adapter/experimental.go
-@@ -83,10 +83,11 @@ const (
+@@ -83,10 +83,12 @@ const (
  	// DetectNoAnswer: TCP connects, and no ClientHello tried got an answer. Any completed
  	// handshake clears it.
  	DetectNoAnswer byte = 1 << 0
@@ -59,10 +73,11 @@ index 0aeaeffc2..3e1d94ceb 100644
 -	// handshake: a REALITY server since Xray-core v26.9.8. Informational (the server is new), not
 -	// a block. It stays until the first candidate completes a handshake.
 +	// DetectRefused: the first candidate of the fingerprint fallback, where that is a ClientHello
-+	// without an X25519MLKEM768 key share (edge, ios, qq, randomized), was answered as a stranger's
-+	// and a later candidate completed the handshake: a REALITY server since Xray-core v26.9.8.
-+	// Informational (the server is new), not a block. It stays until the first candidate completes a
-+	// handshake. The other fingerprints begin with the key share, which such a server takes.
++	// without an X25519MLKEM768 key share (edge, ios, qq, safari, a random that has drawn Safari,
++	// randomized), was answered as a stranger's and a later candidate completed the handshake: a
++	// REALITY server since Xray-core v26.9.8. Informational (the server is new), not a block. It stays
++	// until the first candidate completes a handshake. The other fingerprints begin with the key share,
++	// which such a server takes.
  	DetectRefused byte = 1 << 1
  	// DetectFailed: the server answered, and the handshake did not complete. Any completed
  	// handshake clears it.
@@ -222,10 +237,25 @@ index 0cefa0373..341aed10e 100644
  	config, ctx := outcomeClient(t, cache)
  	writer := writerOf(config)
 diff --git a/common/tls/hello_watch.go b/common/tls/hello_watch.go
-index c0eac985b..fbb018c5d 100644
+index c0eac985b..2c7f73a50 100644
 --- a/common/tls/hello_watch.go
 +++ b/common/tls/hello_watch.go
-@@ -25,11 +25,15 @@ import (
+@@ -16,20 +16,25 @@ import (
+ //
+ // Since 2026 the Russian DPI freezes the connections of some browser ClientHellos to a
+ // server when many are made to it at once: Chrome 133 with the X25519MLKEM768 key share
+-// (chrome up to podkop-engine r33), safari and randomized among them; the same ClientHello
+-// without the key share, and the Firefox 148 of firefox then, pass (measured in October
+-// 2026). In December 2026 a freeze held every ClientHello to that server for 4.5 to 5
+-// minutes, whatever its fingerprint, and the hellos of Chrome 155, Edge 159 and Firefox 162
+-// set none off (four routers on four lines). A frozen ClientHello is never
+-// acknowledged; the handshake waits out its whole timeout, and so does every connection
++// (chrome up to podkop-engine r33), safari and randomized among them. Chrome 133 without the
++// key share and the Firefox 148 of firefox then passed (measured in October 2026; safari and
++// randomized without it were not measured). In December 2026 a freeze held every ClientHello
++// to that server for 4.5 to 5 minutes, whatever its fingerprint, and the hellos of Chrome 155,
++// Edge 159 and Firefox 162 set none off (four routers on four lines). A frozen ClientHello is
++// never acknowledged; the handshake waits out its whole timeout, and so does every connection
  // after it for a while. With the fallback on, a client tries its ClientHellos in this order
  // and keeps the first that a server takes and the path lets through:
  //
@@ -241,8 +271,9 @@ index c0eac985b..fbb018c5d 100644
 +//  3. firefox, with the key share: REALITY servers since Xray-core v26.9.8 refuse a
 +//     ClientHello without it (they answer it as a stranger's).
 +//
-+// A fingerprint without the key share has no second one. randomized, which was frozen with it in
-+// every burst of October 2026, begins with the second and has the first at the end (newUTLSFallback).
++// A fingerprint without the key share has no second one. safari and randomized, which were frozen with
++// it in every burst of October 2026, and safari again on 2026-12-23, begin with the second and have the
++// first at the end, if at all (newUTLSFallback).
  //
  // The dialer watches the connection while the handshake runs; when the ClientHello stays
  // unacknowledged it gives the connection up at once and dials again: with the same
@@ -312,10 +343,67 @@ index dcc941e09..caf0c90dd 100644
  	start = time.Now()
  	conn, err = dialer.DialTLSContext(context.Background(), destination)
 diff --git a/common/tls/reality_era_test.go b/common/tls/reality_era_test.go
-index 161dd9ca4..d1509397f 100644
+index 161dd9ca4..5a1b20aaf 100644
 --- a/common/tls/reality_era_test.go
 +++ b/common/tls/reality_era_test.go
-@@ -452,13 +452,14 @@ func setAESHardware(t *testing.T, present bool) {
+@@ -32,10 +32,12 @@ import (
+ 	"github.com/sagernet/sing-box/common/dialer"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
++	F "github.com/sagernet/sing/common/format"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/service"
+ 
++	utls "github.com/metacubex/utls"
+ 	"github.com/stretchr/testify/require"
+ 	"golang.org/x/crypto/chacha20poly1305"
+ 	"golang.org/x/crypto/cryptobyte"
+@@ -67,9 +69,10 @@ var (
+ 
+ // realityHandshake is what a realityAgeServer met on one connection.
+ type realityHandshake struct {
+-	// the first cipher suite of the Client Hello but GREASE, and whether it has an X25519MLKEM768
+-	// key share
++	// the first cipher suite of the Client Hello but GREASE, whether there was one of GREASE (Chrome,
++	// Edge and Safari send it, Firefox does not), and whether it has an X25519MLKEM768 key share
+ 	first  uint16
++	grease bool
+ 	hybrid bool
+ 	// it was one of the server's clients, and the suite of the connection
+ 	accepted bool
+@@ -214,7 +217,7 @@ func (s *realityAgeServer) serve(conn net.Conn) {
+ 	s.refuse = max(s.refuse-1, 0)
+ 	s.pending++
+ 	s.begun++
+-	met := realityHandshake{first: hello.suites[0], hybrid: hello.hybrid != nil, order: s.begun}
++	met := realityHandshake{first: hello.suites[0], grease: hello.grease, hybrid: hello.hybrid != nil, order: s.begun}
+ 	s.access.Unlock()
+ 	authKey := hello.open(s.key, age.openBySuites && !hello.aesFirst())
+ 	known := !closed && authKey != nil && !(age.wantsHybridShare && hello.hybrid == nil)
+@@ -265,8 +268,9 @@ type realityHelloMessage struct {
+ 	raw       []byte
+ 	random    []byte
+ 	sessionID []byte
+-	// without GREASE
++	// without GREASE, and whether there was any
+ 	suites []uint16
++	grease bool
+ 	// the key shares, nil when there is none
+ 	x25519 []byte
+ 	hybrid []byte
+@@ -292,7 +296,9 @@ func readRealityHello(raw []byte) (hello realityHelloMessage, read bool) {
+ 		if !suites.ReadUint16(&suite) {
+ 			return
+ 		}
+-		if !isGREASE(suite) {
++		if isGREASE(suite) {
++			hello.grease = true
++		} else {
+ 			hello.suites = append(hello.suites, suite)
+ 		}
+ 	}
+@@ -452,13 +458,15 @@ func setAESHardware(t *testing.T, present bool) {
  	t.Cleanup(func() { hasAESGCMHardware = hardware })
  }
  
@@ -326,7 +414,8 @@ index 161dd9ca4..d1509397f 100644
 -// outbound, a client without a search has the hello as configured alone: what it does not get to
 -// then, a server that does not serve its key share or wants one it has not, it did not before.
 +// hello the server takes, the next ones begin with it. The first hello is the browser's own, with the
-+// X25519MLKEM768 key share where it has one, but for randomized: a server of today takes it at once.
++// X25519MLKEM768 key share where it has one, but for safari and randomized: a server of today takes it
++// at once.
 +// With the fallback off, or through another outbound, a client without a search has the hello as
 +// configured alone: what it does not get to then, a server that does not serve its key share or wants
 +// one it has not, it did not before.
@@ -335,7 +424,7 @@ index 161dd9ca4..d1509397f 100644
  	quietLog(t)
  	const (
  		chacha = stdtls.TLS_CHACHA20_POLY1305_SHA256
-@@ -473,7 +474,8 @@ func TestRealityServersOfEveryAge(t *testing.T) {
+@@ -473,7 +481,8 @@ func TestRealityServersOfEveryAge(t *testing.T) {
  		handshakes [4]int
  		hybrid     [4]int
  		// the suite the servers take
@@ -345,7 +434,7 @@ index 161dd9ca4..d1509397f 100644
  	}
  	var (
  		withFallback = realityMode{name: "fallback", fallback: true}
-@@ -482,27 +484,44 @@ func TestRealityServersOfEveryAge(t *testing.T) {
+@@ -482,27 +491,45 @@ func TestRealityServersOfEveryAge(t *testing.T) {
  		withoutProxy = realityMode{name: "no fallback, through a proxy", tunnel: true}
  		allChaCha    = [4]uint16{chacha, chacha, chacha, chacha}
  		allAES       = [4]uint16{aes, aes, aes, aes}
@@ -356,6 +445,8 @@ index 161dd9ca4..d1509397f 100644
 +		// but where the option asks for it
 +		withKeyShare = append([]string{"safari"}, browsers...)
  	)
++	// one that has drawn Safari begins as safari (TestRealitySafariBurst)
++	drawRandom(t, helloChrome155)
  	for _, expected := range []expectation{
 -		{withFallback, browsers, [4]int{1, 3, 1, 2}, [4]int{1, 3, 1, 2}, allChaCha},
 -		{withFallback, []string{"edge"}, [4]int{1, 2, 1, 3}, [4]int{1, 2, 1, 3}, allChaCha},
@@ -373,8 +464,7 @@ index 161dd9ca4..d1509397f 100644
 -		{withoutIt, []string{"ios"}, [4]int{1, 1, 1, 0}, [4]int{1, 1, 1, 0}, allAES},
 -		{withoutProxy, browsers, [4]int{1, 2, 1, 1}, [4]int{0, 0, 1, 1}, allChaCha},
 -		{withoutProxy, []string{"edge"}, [4]int{1, 2, 1, 0}, [4]int{1, 2, 1, 0}, allChaCha},
-+		{withFallback, []string{"safari"}, [4]int{1, 1, 1, 1}, [4]int{2, 2, 1, 1}, allAES, false},
-+		{withFallback, []string{"ios"}, [4]int{1, 1, 1, 2}, [4]int{1, 1, 1, 2}, [4]uint16{aes, aes, aes, chacha}, false},
++		{withFallback, []string{"safari", "ios"}, [4]int{1, 1, 1, 2}, [4]int{1, 1, 1, 2}, [4]uint16{aes, aes, aes, chacha}, false},
 +		{throughProxy, browsers, [4]int{1, 2, 1, 1}, [4]int{3, 2, 1, 1}, allChaCha, false},
 +		{throughProxy, []string{"randomized"}, [4]int{1, 3, 1, 2}, [4]int{1, 3, 1, 2}, allChaCha, false},
 +		{throughProxy, []string{"edge"}, [4]int{1, 2, 1, 3}, [4]int{1, 2, 1, 3}, allChaCha, false},
@@ -386,8 +476,8 @@ index 161dd9ca4..d1509397f 100644
 +		{withoutProxy, any, [4]int{1, 2, 1, 1}, [4]int{0, 0, 1, 1}, allChaCha, false},
 +		{withoutProxy, []string{"edge"}, [4]int{1, 2, 1, 0}, [4]int{1, 2, 1, 0}, allChaCha, false},
 +
-+		{withFallback, withKeyShare, [4]int{1, 1, 1, 1}, [4]int{2, 2, 1, 1}, allAES, true},
-+		{withFallback, []string{"edge", "ios"}, [4]int{1, 1, 1, 2}, [4]int{1, 1, 1, 2}, allAES, true},
++		{withFallback, browsers, [4]int{1, 1, 1, 1}, [4]int{2, 2, 1, 1}, allAES, true},
++		{withFallback, []string{"safari", "edge", "ios"}, [4]int{1, 1, 1, 2}, [4]int{1, 1, 1, 2}, allAES, true},
 +		{throughProxy, withKeyShare, [4]int{1, 1, 1, 1}, [4]int{0, 0, 1, 1}, allAES, true},
 +		{withoutIt, withKeyShare, [4]int{1, 1, 1, 1}, [4]int{0, 0, 1, 1}, allAES, true},
 +		{withoutIt, []string{"edge", "ios"}, [4]int{1, 1, 1, 0}, [4]int{1, 1, 1, 0}, allAES, true},
@@ -403,16 +493,149 @@ index 161dd9ca4..d1509397f 100644
  					handshakes := expected.handshakes[index]
  					if hybridTarget {
  						name += ", X25519MLKEM768 target"
-@@ -522,6 +541,8 @@ func TestRealityServersOfEveryAge(t *testing.T) {
+@@ -522,6 +549,9 @@ func TestRealityServersOfEveryAge(t *testing.T) {
  						require.Equal(t, expected.suites[index], suite, stdtls.CipherSuiteName(suite))
  						met := server.settle(t, handshakes)
  						require.Len(t, met, handshakes)
-+						small := slices.Contains([]string{"edge", "ios"}, fingerprint) || fingerprint == "randomized" && expected.mode.fallback
++						small := slices.Contains([]string{"edge", "ios"}, fingerprint) || fingerprint == "randomized" && expected.mode.fallback ||
++							fingerprint == "safari" && expected.mode == withFallback
 +						require.Equal(t, !small, met[0].hybrid, "the first hello")
  						for number, handshake := range met {
  							require.Equal(t, number == handshakes-1, handshake.accepted, number)
  						}
-@@ -568,11 +589,6 @@ func TestRealityServerReplaced(t *testing.T) {
+@@ -537,6 +567,131 @@ func TestRealityServersOfEveryAge(t *testing.T) {
+ 	}
+ }
+ 
++// drawRandom makes random the fingerprint of an ID, where ChaCha20-Poly1305 does not come first.
++func drawRandom(t *testing.T, id utls.ClientHelloID) {
++	previous := randomFingerprint
++	randomFingerprint = id
++	t.Cleanup(func() { randomFingerprint = previous })
++}
++
++// The hello of Safari 26.3 with its X25519MLKEM768 key share froze a server in every burst through a
++// line with a DPI (utlsKeyShareFirst). With the fallback on, a burst of a client of safari, or of a random
++// that has drawn it, gets to a server of every age and does not send that hello once. With the fallback
++// off nobody asked for another one, and it is what the client sends.
++func TestRealitySafariBurst(t *testing.T) {
++	quietLog(t)
++	drawRandom(t, helloSafari26_3)
++	const burst = 16
++	for _, test := range []struct {
++		fingerprint string
++		aesHardware bool
++	}{
++		{"safari", true},
++		{"safari", false},
++		// without AES hardware random does not draw Safari
++		{"random", true},
++	} {
++		setAESHardware(t, test.aesHardware)
++		for _, fallback := range []bool{true, false} {
++			for _, age := range []realityAge{reality1_8_1, reality25_4_30, reality26_7_28, reality26_11_9} {
++				for _, hybridTarget := range []bool{false, true} {
++					if !fallback && hybridTarget && age.noHybridTarget {
++						// the server does not take the one hello of the client
++						continue
++					}
++					name := F.ToString(test.fingerprint, ", AES hardware ", test.aesHardware, ", fallback ", fallback, ", ", age.name, ", X25519MLKEM768 target ", hybridTarget)
++					t.Run(name, func(t *testing.T) {
++						server := newRealityAgeServer(t, age, hybridTarget)
++						client := server.newDialer(t, context.Background(), test.fingerprint, realityMode{fallback: fallback})
++						met, full := server.burst(t, client, burst)
++						if fallback {
++							require.Zero(t, full, "of %d hellos", len(met))
++						} else {
++							require.Equal(t, burst, full)
++						}
++					})
++				}
++			}
++		}
++	}
++}
++
++// burst makes so many connections at once, all of which get through. It returns the handshakes of the
++// server, and how many of the hellos had GREASE and the X25519MLKEM768 key share: that of Safari, where
++// the client has no other with both.
++func (s *realityAgeServer) burst(t *testing.T, client Dialer, count int) (met []realityHandshake, full int) {
++	t.Helper()
++	results := make(chan error, count)
++	for range count {
++		go func() {
++			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++			defer cancel()
++			conn, err := client.DialTLSContext(ctx, s.address())
++			if err == nil {
++				conn.Close()
++			}
++			results <- err
++		}()
++	}
++	for range count {
++		require.NoError(t, <-results)
++	}
++	met = s.settle(t, count)
++	for _, handshake := range met {
++		if handshake.grease && handshake.hybrid {
++			full++
++		}
++	}
++	return
++}
++
++// random draws a browser at every start of the program, and the cache file outlives the start. What one
++// start keeps for the full hello of Chrome or Firefox has the name that Safari's has in the next: a start
++// that has drawn Safari does not begin with it. One that has drawn Chrome or Firefox goes on with it.
++func TestRandomDrawnAnew(t *testing.T) {
++	quietLog(t)
++	setAESHardware(t, true)
++	setFallback(t, true)
++	const burst = 16
++	for _, reality := range []bool{true, false} {
++		for _, age := range []realityAge{reality26_7_28, reality26_11_9} {
++			for before, first := range map[string]utls.ClientHelloID{"Chrome": helloChrome155, "Firefox": helloFirefox162} {
++				t.Run(F.ToString("REALITY ", reality, ", ", age.name, ", ", before, " first"), func(t *testing.T) {
++					server := newRealityAgeServer(t, age, false)
++					options := server.options("random")
++					if !reality {
++						// the target alone
++						server.become(age, true)
++						options.Reality = nil
++					}
++					cache := &choiceCache{choices: make(map[string]choiceEntry)}
++					ctx := service.ContextWith[adapter.CacheFile](context.Background(), adapter.CacheFile(cache))
++					start := func(drawn utls.ClientHelloID) Dialer {
++						drawRandom(t, drawn)
++						config, err := NewClient(ctx, log.NewNOPFactory().NewLogger(""), "example.org", options)
++						require.NoError(t, err)
++						return NewDialer(N.SystemDialer, config)
++					}
++					_, err := dialReality(t, start(first), server.address())
++					require.NoError(t, err)
++					require.True(t, server.settle(t, 1)[0].hybrid)
++					cache.wait(t, "random")
++
++					met, _ := server.burst(t, start(helloChrome155), burst)
++					require.Len(t, met, burst)
++					for _, handshake := range met {
++						require.True(t, handshake.hybrid && handshake.grease)
++					}
++					cache.wait(t, "random")
++
++					met, full := server.burst(t, start(helloSafari26_3), burst)
++					require.Zero(t, full, "of %d hellos", len(met))
++				})
++			}
++		}
++	}
++}
++
+ // A server that is replaced by one of another age is found again by the next connection, in one
+ // dial, whatever worked before, also one that closes the connection of a hello it does not serve; one
+ // that refused everything for a moment, by the first connection after it, while the search rests.
+@@ -568,11 +723,6 @@ func TestRealityServerReplaced(t *testing.T) {
  						require.NoError(t, err)
  						server.become(after, false)
  						last, err := dialReality(t, client, server.address())
@@ -424,7 +647,7 @@ index 161dd9ca4..d1509397f 100644
  						require.NoError(t, err)
  
  						server.become(after, true)
-@@ -604,6 +620,70 @@ func TestRealityServerReplaced(t *testing.T) {
+@@ -604,6 +754,68 @@ func TestRealityServerReplaced(t *testing.T) {
  	}
  }
  
@@ -434,6 +657,8 @@ index 161dd9ca4..d1509397f 100644
 +// one handshake each, also those of a restarted client.
 +func TestRealityTargetTakesTheKeyShare(t *testing.T) {
 +	quietLog(t)
++	// Safari begins without the key share
++	drawRandom(t, helloChrome155)
 +	for _, test := range []struct {
 +		mode        realityMode
 +		aesHardware bool
@@ -443,13 +668,9 @@ index 161dd9ca4..d1509397f 100644
 +		{realityMode{name: "fallback, AES hardware", fallback: true}, true},
 +	} {
 +		setAESHardware(t, test.aesHardware)
-+		for _, fingerprint := range []string{"chrome", "firefox", "edge159", "random", "safari"} {
-+			if test.mode.tunnel && fingerprint == "safari" {
-+				// one order on every CPU: no search through a proxy
-+				continue
-+			}
++		for _, fingerprint := range []string{"chrome", "firefox", "edge159", "random"} {
 +			for _, age := range []realityAge{reality1_8_1, reality25_4_30} {
-+				if !test.aesHardware && age.openBySuites && fingerprint != "safari" {
++				if !test.aesHardware && age.openBySuites {
 +					// it has the hello without the key share all along: with ChaCha20-Poly1305 first
 +					// it takes no other
 +					continue
@@ -495,7 +716,7 @@ index 161dd9ca4..d1509397f 100644
  // A server that refuses a single handshake is searched again by the next dial, on every CPU, and gets
  // the hello it had. The dial that is refused gets through only when the server takes another hello of
  // the list.
-@@ -820,7 +900,7 @@ func TestRealityWayBackIsNoChoice(t *testing.T) {
+@@ -820,7 +1032,7 @@ func TestRealityWayBackIsNoChoice(t *testing.T) {
  					}
  					sealed := fingerprint + sealedWithChaCha
  					if mode.fallback && fingerprint != "edge" {
@@ -504,7 +725,7 @@ index 161dd9ca4..d1509397f 100644
  					}
  					cache.wait(t, sealed)
  
-@@ -837,9 +917,9 @@ func TestRealityWayBackIsNoChoice(t *testing.T) {
+@@ -837,9 +1049,9 @@ func TestRealityWayBackIsNoChoice(t *testing.T) {
  }
  
  // One refused handshake does not end on a hello the server closes the connection for. A server of
@@ -517,7 +738,7 @@ index 161dd9ca4..d1509397f 100644
  func TestRealityClosedHelloIsLeft(t *testing.T) {
  	withoutAESHardware(t)
  	quietLog(t)
-@@ -856,7 +936,10 @@ func TestRealityClosedHelloIsLeft(t *testing.T) {
+@@ -856,7 +1068,10 @@ func TestRealityClosedHelloIsLeft(t *testing.T) {
  				server.access.Unlock()
  				_, err = dialReality(t, client, server.address())
  				require.NoError(t, err, "the dial that is refused")
@@ -529,7 +750,7 @@ index 161dd9ca4..d1509397f 100644
  				for range 2 {
  					suite, err := dialReality(t, client, server.address())
  					require.NoError(t, err)
-@@ -972,6 +1055,7 @@ func TestRealityHelloDropped(t *testing.T) {
+@@ -972,6 +1187,7 @@ func TestRealityHelloDropped(t *testing.T) {
  			defer cancel()
  			dial := newDialOf(config).(*utlsFallbackDial)
  			require.NoError(t, dial.ready(ctx, server.address()))
@@ -537,7 +758,7 @@ index 161dd9ca4..d1509397f 100644
  			for {
  				conn, err := net.Dial("tcp", server.listener.Addr().String())
  				require.NoError(t, err)
-@@ -985,11 +1069,23 @@ func TestRealityHelloDropped(t *testing.T) {
+@@ -985,11 +1201,17 @@ func TestRealityHelloDropped(t *testing.T) {
  				}
  				tlsConn, err := ClientHandshake(ctx, conn, attempt)
  				if err != nil {
@@ -552,17 +773,11 @@ index 161dd9ca4..d1509397f 100644
  				}
  				require.Equal(t, "firefox", candidate.name)
  				require.Equal(t, [4]uint16{chacha, aes, chacha, chacha}[index], tlsConn.ConnectionState().CipherSuite, "%s, %s", fingerprint, age.name)
-+				if fingerprint == "safari" && index == 1 {
-+					// lost twice with the key share and once without, and firefox refused: that is all
-+					// the handshakes a dial makes
-+					require.Equal(t, 2, dials)
-+				} else {
-+					require.Equal(t, 1, dials, "%s, %s", fingerprint, age.name)
-+				}
++				require.Equal(t, 1, dials, "%s, %s", fingerprint, age.name)
  				tlsConn.Close()
  				break
  			}
-@@ -1042,7 +1138,9 @@ func TestRealityBurstWithoutFallback(t *testing.T) {
+@@ -1042,7 +1264,9 @@ func TestRealityBurstWithoutFallback(t *testing.T) {
  
  // Without the watch only a refusal moves a dial on. A server that does not answer keeps the dial
  // until its caller gives up, one connection, and the next dial sends the same hello: what a tunnel
@@ -573,7 +788,7 @@ index 161dd9ca4..d1509397f 100644
  func TestRealityRefusalsOnly(t *testing.T) {
  	withoutAESHardware(t)
  	quietLog(t)
-@@ -1084,22 +1182,32 @@ func TestRealityRefusalsOnly(t *testing.T) {
+@@ -1084,22 +1308,32 @@ func TestRealityRefusalsOnly(t *testing.T) {
  			cache := &choiceCache{choices: make(map[string]choiceEntry)}
  			client := server.newDialer(t, service.ContextWith[adapter.CacheFile](context.Background(), adapter.CacheFile(cache)), "chrome", mode)
  			destination := M.SocksaddrFromNet(listener.Addr())
@@ -614,7 +829,7 @@ index 161dd9ca4..d1509397f 100644
  			}
  			require.Zero(t, cache.writeCount())
  		})
-@@ -1285,8 +1393,9 @@ func TestRealityLog(t *testing.T) {
+@@ -1285,8 +1519,9 @@ func TestRealityLog(t *testing.T) {
  	has(err.Error(), "or because of a wrong public_key, short_id or server_name")
  	lines = writer.take()
  	require.Len(t, lines, 4, "%q", lines)
@@ -626,7 +841,7 @@ index 161dd9ca4..d1509397f 100644
  	has(lines[3], "got through to "+address+" (the server took every one for a stranger's: a wrong public_key, short_id or server_name, or a clock that is off)", "; the fallback rests for 30s, chrome without X25519MLKEM768 (AES-GCM first) is used meanwhile")
  
  	// with AES hardware too
-@@ -1296,5 +1405,5 @@ func TestRealityLog(t *testing.T) {
+@@ -1296,5 +1531,5 @@ func TestRealityLog(t *testing.T) {
  	require.NoError(t, err)
  	lines = writer.take()
  	require.Len(t, lines, 1, "%q", lines)
@@ -634,7 +849,7 @@ index 161dd9ca4..d1509397f 100644
 +	has(lines[0], "firefox is answered; it is used; the server "+address+" took TLS_AES_128_GCM_SHA256")
  }
 diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
-index e35f0c2a1..1926c394c 100644
+index e35f0c2a1..7501998f6 100644
 --- a/common/tls/utls_fallback.go
 +++ b/common/tls/utls_fallback.go
 @@ -30,8 +30,8 @@ const (
@@ -648,7 +863,7 @@ index e35f0c2a1..1926c394c 100644
  	// v26.9.8) or not let through. It passes the Russian DPI that freezes the connections of
  	// Chrome 133 with the key share (chrome up to podkop-engine r33), and of safari and
  	// randomized as well, when many are made to one server at once: measured with Firefox 148
-@@ -144,6 +144,19 @@ func utlsClassicFingerprint(name string) bool {
+@@ -144,6 +144,21 @@ func utlsClassicFingerprint(name string) bool {
  	return false
  }
  
@@ -658,17 +873,19 @@ index e35f0c2a1..1926c394c 100644
 +// send no hello without it. Bursts of 20 and 50 connections with the hellos of Chrome 155, Edge 159
 +// and Firefox 162 passed four lines whose DPI froze Chrome 133 in 24 of 31 bursts (2026-12-17).
 +//
-+// Not randomized: with the key share 0 of 20 and 0 of 50 of its connections got through in October
-+// 2026, and the server was frozen for more than 150 s. safari did no better then, and has not been
-+// measured since: should it freeze a server today, it belongs here as well.
++// Not Safari 26.3, the hello of safari and of a random that has drawn it: with the key share it froze
++// the server in 4 of 4 bursts from a GL-MT6000 on such a line, each with its first 16 connections, made
++// at once; so did Chrome 133, and the three above froze none in bursts of 64 (2026-12-23). Not
++// randomized: with the key share 0 of 20 and 0 of 50 of its connections got through in October 2026, and
++// the server was frozen for more than 150 s.
 +func utlsKeyShareFirst(configured string, id utls.ClientHelloID) bool {
-+	return !utlsClassicFingerprint(configured) && id.Client != utls.HelloRandomizedALPN.Client
++	return !utlsClassicFingerprint(configured) && id != helloSafari26_3 && id.Client != utls.HelloRandomizedALPN.Client
 +}
 +
  // utlsFallbackPath is what the fallback has learned from one local address.
  //
  // A path begins with the first candidate, or with the one chosen for the server before (the
-@@ -227,6 +240,9 @@ type utlsFallback struct {
+@@ -227,6 +242,9 @@ type utlsFallback struct {
  	enabled bool
  	// the ClientHellos in the order they are tried
  	candidates []utlsFallbackCandidate
@@ -678,7 +895,7 @@ index e35f0c2a1..1926c394c 100644
  	// The candidates are hellos of a REALITY client. Every one of such a list is refused by the
  	// servers of some time (realityHello.refusedBy), one with the X25519MLKEM768 key share as well as
  	// one without, so what the fallback does between the lists is stricter: rests, failed, the
-@@ -293,14 +309,16 @@ func utlsFallbackEnabled(ctx context.Context) bool {
+@@ -293,14 +311,17 @@ func utlsFallbackEnabled(ctx context.Context) bool {
  // newUTLSFallback makes the fallback of a client with the fingerprint configured (of the ID
  // configuredID), nil when it is off and no other hello can be needed. Its candidates, each once:
  //
@@ -698,12 +915,13 @@ index e35f0c2a1..1926c394c 100644
 +//     DPI that freezes others lets through; for a REALITY client with ChaCha20-Poly1305 first (a CPU
 +//     without AES hardware) and then with AES-GCM first.
 +//
-+// A fingerprint without the key share has no second one. randomized begins with the second and has
-+// the first at the end (utlsKeyShareFirst).
++// A fingerprint without the key share has no second one. safari and randomized begin with the second
++// and have the first at the end (utlsKeyShareFirst), or not at all where firefox is there in both
++// orders.
  //
  // order: how the hellos of the client order their cipher suites (suiteOrdersOf). When a
  // REALITY hello of the configured fingerprint puts ChaCha20-Poly1305 first, the candidates are
-@@ -328,6 +346,7 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
+@@ -328,6 +349,7 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
  		saved:    -1,
  	}
  	fallback.reality = reality
@@ -711,7 +929,7 @@ index e35f0c2a1..1926c394c 100644
  	if chachaFirst {
  		fallback.chachaFirst = true
  		fallback.candidates, fallback.keyShare = chachaCandidates(configured, configuredID, enabled)
-@@ -339,9 +358,14 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
+@@ -339,9 +361,14 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
  		order = suitesOfFingerprint
  	}
  	asConfigured := utlsFallbackCandidate{name: configured, id: configuredID, order: order.of(configuredID)}
@@ -729,16 +947,20 @@ index e35f0c2a1..1926c394c 100644
  	// the same ClientHello is not tried twice: random may have taken firefox
  	id, err := uTLSClientHelloID(utlsFallbackWithKeyShare)
  	if err == nil && id != configuredID {
-@@ -354,7 +378,7 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
+@@ -354,7 +381,11 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
  			candidates = append(candidates, withKeyShare)
  		}
  	}
 -	if first.noMLKEM {
-+	if small.noMLKEM && !fallback.keyShareFirst {
++	// Where firefox is there in both orders the full hello is left out. The servers that take it take
++	// firefox with AES-GCM first as well, and with a fourth candidate one dial would not get from the
++	// second one round to the first when a server is replaced by an older one that closes the connection:
++	// the second, having worked, is tried twice then (failed).
++	if small.noMLKEM && !fallback.keyShareFirst && len(candidates) < 3 {
  		candidates = append(candidates, asConfigured)
  		fallback.configured = len(candidates) - 1
  	}
-@@ -362,7 +386,8 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
+@@ -362,7 +393,8 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
  		return nil
  	}
  	if reality {
@@ -748,7 +970,7 @@ index e35f0c2a1..1926c394c 100644
  	}
  	fallback.candidates = candidates
  	return fallback
-@@ -373,43 +398,46 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
+@@ -373,43 +405,46 @@ func newUTLSFallback(ctx context.Context, logger logger.ContextLogger, configure
  // one with the X25519MLKEM768 key share. No hello with ChaCha20-Poly1305 first is taken by every
  // server (realitySessionIDSeal), and a link does not say which server is behind it:
  //
@@ -821,7 +1043,7 @@ index e35f0c2a1..1926c394c 100644
  }
  
  // warn writes a line of the fallback, once in utlsFallbackLogInterval: a path that answers
-@@ -439,6 +467,19 @@ func (f *utlsFallback) warn(message ...any) {
+@@ -439,8 +474,27 @@ func (f *utlsFallback) warn(message ...any) {
  	line.more = 0
  }
  
@@ -840,19 +1062,37 @@ index e35f0c2a1..1926c394c 100644
 +
  // load reads the choice for the server from the cache file, once: the first dial gives the
  // key. outcome: the block detector is told what the dials meet. The caller holds the lock.
++//
++// The full hello of a list that begins without its key share (utlsKeyShareFirst) is not taken from the
++// file: every connection would begin with a hello that freezes a server when many are made at once. For
++// random the name does not even tell that this hello got through: random draws a browser at every start
++// of the program, and what one start kept for the hello of Chrome or Firefox has the name of Safari's
++// in the next. The server is searched again instead, from the first candidate.
  func (f *utlsFallback) load(serverName string, destination M.Socksaddr, outcome bool) {
-@@ -457,8 +498,8 @@ func (f *utlsFallback) load(serverName string, destination M.Socksaddr, outcome
+ 	if f.key != "" {
+ 		return
+@@ -457,12 +511,17 @@ func (f *utlsFallback) load(serverName string, destination M.Socksaddr, outcome
  	if !loaded || time.Since(at) >= utlsFallbackRecheck {
  		return
  	}
--	for index, candidate := range f.candidates {
++	first := f.candidates[0]
+ 	for index, candidate := range f.candidates {
 -		if candidate.String() == choice {
-+	for index := range f.candidates {
-+		if f.choiceName(index) == choice {
- 			f.saved, f.savedAt = index, at
- 			f.known = true
+-			f.saved, f.savedAt = index, at
+-			f.known = true
++		if f.choiceName(index) != choice {
++			continue
++		}
++		if first.noMLKEM && candidate.name == first.name && !candidate.noMLKEM {
  			return
-@@ -474,7 +515,7 @@ func (f *utlsFallback) store(path *utlsFallbackPath, now time.Time) {
+ 		}
++		f.saved, f.savedAt = index, at
++		f.known = true
++		return
+ 	}
+ }
+ 
+@@ -474,7 +533,7 @@ func (f *utlsFallback) store(path *utlsFallbackPath, now time.Time) {
  	if f.cache == nil || f.key == "" {
  		return
  	}
@@ -861,7 +1101,7 @@ index e35f0c2a1..1926c394c 100644
  	go func() {
  		f.storing.Lock()
  		defer f.storing.Unlock()
-@@ -818,10 +859,10 @@ func (d *utlsFallbackDial) recordAnswered(path *utlsFallbackPath, now time.Time)
+@@ -818,10 +877,10 @@ func (d *utlsFallbackDial) recordAnswered(path *utlsFallbackPath, now time.Time)
  	f.outcome.answered(now, func(flags byte, fingerprint string) (byte, string) {
  		switch {
  		case d.position == 0 || candidate.classic():
@@ -877,7 +1117,7 @@ index e35f0c2a1..1926c394c 100644
  		case f.sawRefused:
  			flags = adapter.DetectRefused
 diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
-index 22a10e307..ba87e58e0 100644
+index 22a10e307..5d1dbe65d 100644
 --- a/common/tls/utls_fallback_test.go
 +++ b/common/tls/utls_fallback_test.go
 @@ -32,8 +32,11 @@ func (c localAddrConn) LocalAddr() net.Addr {
@@ -894,14 +1134,15 @@ index 22a10e307..ba87e58e0 100644
  
  func setFallback(t *testing.T, on bool) {
  	previous := utlsFallbackEnvironment
-@@ -117,22 +120,35 @@ func namesOf(t *testing.T, config Config) string {
+@@ -117,22 +120,36 @@ func namesOf(t *testing.T, config Config) string {
  	return dial.(*utlsFallbackDial).fallback.names()
  }
  
 -// The candidates: the configured fingerprint without its X25519MLKEM768 key share (as it is
 -// when it has none), firefox, the configured one as it is; each once.
 +// The candidates: the configured fingerprint as it is, without its X25519MLKEM768 key share, and
-+// firefox; each once. randomized with the key share comes last.
++// firefox; each once. safari and randomized come last with the key share, and so does a random that has
++// drawn Safari.
  func TestUTLSFallbackCandidates(t *testing.T) {
  	setFallback(t, true)
  	for _, reality := range []bool{false, true} {
@@ -921,7 +1162,7 @@ index 22a10e307..ba87e58e0 100644
 +			{"", "chrome, " + chromeWithout + ", firefox"},
 +			{"firefox", "firefox, firefox without X25519MLKEM768"},
 +			{"edge159", "edge159, edge159 without X25519MLKEM768, firefox"},
-+			{"safari", "safari, safari without X25519MLKEM768, firefox"},
++			{"safari", "safari without X25519MLKEM768, firefox, safari"},
 +			{"edge", "edge, firefox"},
 +			{"ios", "ios, firefox"},
 +			{"randomized", "randomized without X25519MLKEM768, firefox, randomized"},
@@ -943,16 +1184,19 @@ index 22a10e307..ba87e58e0 100644
  	}
  	config, _ := fallbackClient(t, "android", false)
  	require.Equal(t, "android, firefox", namesOf(t, config))
-@@ -141,7 +157,7 @@ func TestUTLSFallbackCandidates(t *testing.T) {
+@@ -141,7 +158,10 @@ func TestUTLSFallbackCandidates(t *testing.T) {
  	t.Cleanup(func() { randomFingerprint = previous })
  	randomFingerprint, _ = uTLSClientHelloID("firefox")
  	config, _ = fallbackClient(t, "random", false)
 -	require.Equal(t, "random without X25519MLKEM768, random", namesOf(t, config))
 +	require.Equal(t, "random, random without X25519MLKEM768", namesOf(t, config))
++	randomFingerprint, _ = uTLSClientHelloID("safari")
++	config, _ = fallbackClient(t, "random", false)
++	require.Equal(t, "random without X25519MLKEM768, firefox, random", namesOf(t, config))
  
  	setFallback(t, false)
  	config, _ = fallbackClient(t, "chrome", false)
-@@ -176,16 +192,16 @@ func ordersOf(t *testing.T, config Config) []bool {
+@@ -176,16 +196,16 @@ func ordersOf(t *testing.T, config Config) []bool {
  }
  
  // On a CPU without AES hardware a REALITY hello of chrome, edge, firefox and randomized puts
@@ -974,7 +1218,7 @@ index 22a10e307..ba87e58e0 100644
  	config, _ := fallbackClient(t, "chrome", true)
  	require.Equal(t, withoutAES, namesOf(t, config))
  	require.Equal(t, namesOf(t, config), namesOf(t, config.Clone()))
-@@ -194,7 +210,7 @@ func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
+@@ -194,7 +214,7 @@ func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
  	// a dial the fallback does not follow sends a hello every server takes
  	require.Equal(t, suitesAESFirst, config.(*RealityClientConfig).uClient.orderReality)
  	require.Equal(t, 3, newDialOf(config).(*utlsFallbackDial).fallback.configured, "AES-GCM first while nothing has worked")
@@ -983,7 +1227,7 @@ index 22a10e307..ba87e58e0 100644
  	config, _ = fallbackClient(t, "", true)
  	require.Equal(t, withoutAES, namesOf(t, config))
  
-@@ -207,7 +223,7 @@ func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
+@@ -207,7 +227,7 @@ func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
  
  	// TLS keeps its names and its order, the client's
  	config, _ = fallbackClient(t, "chrome", false)
@@ -992,7 +1236,7 @@ index 22a10e307..ba87e58e0 100644
  	require.Equal(t, suitesChaChaFirst, config.(*UTLSClientConfig).order)
  	config, _ = fallbackClient(t, "edge", false)
  	require.Equal(t, "edge, firefox", namesOf(t, config))
-@@ -216,23 +232,25 @@ func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
+@@ -216,23 +236,28 @@ func TestUTLSFallbackCandidatesWithoutAES(t *testing.T) {
  	require.Equal(t, []bool{true, true, true, false}, ordersOf(t, config))
  	// randomized with the key share froze every path of October 2026: never a candidate
  	config, _ = fallbackClient(t, "randomized", true)
@@ -1002,21 +1246,23 @@ index 22a10e307..ba87e58e0 100644
 +	require.Equal(t, 1, newDialOf(config).(*utlsFallbackDial).fallback.keyShare)
  	require.Equal(t, []bool{true, true, true, false}, ordersOf(t, config))
  	// A fingerprint of one order on every CPU, as before. The firefox it goes on to goes by the CPU,
- 	// then as up to r34, for the servers that refuse it with ChaCha20-Poly1305 first.
+-	// then as up to r34, for the servers that refuse it with ChaCha20-Poly1305 first.
++	// then as up to r34, for the servers that refuse it with ChaCha20-Poly1305 first. They are those that
++	// take safari with the key share, which froze a server in every burst: not a candidate here.
  	config, _ = fallbackClient(t, "safari", true)
 -	require.Equal(t, "safari without X25519MLKEM768, "+firefoxChaCha+", firefox"+withAESFirst+", safari", namesOf(t, config))
 -	require.Equal(t, []bool{false, true, false, false}, ordersOf(t, config))
--	require.Equal(t, 0, newDialOf(config).(*utlsFallbackDial).fallback.configured, "nearly every server takes it")
--	require.Equal(t, 1, newDialOf(config).(*utlsFallbackDial).fallback.keyShare)
-+	require.Equal(t, "safari, safari without X25519MLKEM768, "+firefoxChaCha+", firefox"+withAESFirst, namesOf(t, config))
-+	require.Equal(t, []bool{false, false, true, false}, ordersOf(t, config))
-+	require.Equal(t, 1, newDialOf(config).(*utlsFallbackDial).fallback.configured, "nearly every server takes it")
-+	require.Equal(t, 0, newDialOf(config).(*utlsFallbackDial).fallback.keyShare)
++	require.Equal(t, "safari without X25519MLKEM768, "+firefoxChaCha+", firefox"+withAESFirst, namesOf(t, config))
++	require.Equal(t, []bool{false, true, false}, ordersOf(t, config))
+ 	require.Equal(t, 0, newDialOf(config).(*utlsFallbackDial).fallback.configured, "nearly every server takes it")
+ 	require.Equal(t, 1, newDialOf(config).(*utlsFallbackDial).fallback.keyShare)
  	config, _ = fallbackClient(t, "ios", true)
  	require.Equal(t, "ios, "+firefoxChaCha+", firefox"+withAESFirst, namesOf(t, config))
  	config, _ = fallbackClient(t, "ios", false)
  	require.Equal(t, "ios, firefox", namesOf(t, config), "TLS: the order is no matter of the candidate")
 -	// with AES hardware the REALITY list is the one before
++	config, _ = fallbackClient(t, "safari", false)
++	require.Equal(t, "safari without X25519MLKEM768, firefox, safari", namesOf(t, config))
 +	// with AES hardware
  	hasAESGCMHardware = true
  	config, _ = fallbackClient(t, "chrome", true)
@@ -1025,7 +1271,7 @@ index 22a10e307..ba87e58e0 100644
  	require.Equal(t, []bool{false, false, false}, ordersOf(t, config))
  	config, _ = fallbackClient(t, "edge", true)
  	require.Equal(t, "edge, firefox", namesOf(t, config))
-@@ -262,7 +280,7 @@ func TestUTLSFallbackCipherOrderOption(t *testing.T) {
+@@ -262,7 +287,7 @@ func TestUTLSFallbackCipherOrderOption(t *testing.T) {
  	require.Equal(t, namesOf(t, client("chrome", "auto")), forced)
  	require.Equal(t, namesOf(t, client("edge", "auto")), forcedEdge)
  	config = client("chrome", "aes_first")
@@ -1034,7 +1280,7 @@ index 22a10e307..ba87e58e0 100644
  	require.Equal(t, []bool{false, false, false}, ordersOf(t, config))
  	require.Equal(t, suitesAESFirst, config.(*RealityClientConfig).uClient.orderReality)
  	// randomized is what the process drew; asked for AES-GCM first it is another hello, and its
-@@ -272,51 +290,91 @@ func TestUTLSFallbackCipherOrderOption(t *testing.T) {
+@@ -272,51 +297,95 @@ func TestUTLSFallbackCipherOrderOption(t *testing.T) {
  	require.Equal(t, "randomized without X25519MLKEM768, firefox, randomized", namesOf(t, client("randomized", "auto")))
  }
  
@@ -1046,7 +1292,8 @@ index 22a10e307..ba87e58e0 100644
 +// with the hello without the key share, does not tell that the server refuses the one with it: the
 +// server is searched again, once, and begins with the browser's own hello. On a CPU without AES hardware
 +// their choices had AES-GCM first, which is another reason. What this fallback chose itself goes on, and
-+// so does a choice of a list that begins as before (edge, ios, randomized).
++// so does a choice of a list that begins as before (edge, ios, safari, randomized), but for the full hello
++// of safari and randomized, whoever kept it: it freezes a server in a burst, and no start begins with it.
  func TestUTLSFallbackChoiceOfEarlierReleases(t *testing.T) {
  	hardware := hasAESGCMHardware
  	t.Cleanup(func() { hasAESGCMHardware = hardware })
@@ -1092,9 +1339,9 @@ index 22a10e307..ba87e58e0 100644
 +		{false, "edge", "edge" + sealedWithChaCha, "edge" + sealedWithChaCha},
 +		{false, "firefox", "firefox", ""},
 +		{false, "firefox", "firefox without X25519MLKEM768", ""},
-+		{false, "safari", safariWithout, ""},
++		{false, "safari", safariWithout, safariWithout},
 +		{false, "safari", "firefox", ""},
-+		{false, "safari", "safari", "safari"},
++		{false, "safari", "safari", ""},
 +		{false, "ios", "ios", "ios"},
 +		{false, "ios", "firefox", ""},
 +		{true, "chrome", chromeWithout, ""},
@@ -1104,13 +1351,16 @@ index 22a10e307..ba87e58e0 100644
 +		{true, "chrome", "firefox after chrome", "firefox"},
 +		{true, "firefox", "firefox without X25519MLKEM768", ""},
 +		{true, "firefox", "firefox", "firefox"},
-+		{true, "safari", safariWithout, ""},
-+		{true, "safari", safariWithout + " after safari", safariWithout},
++		{true, "safari", safariWithout, safariWithout},
++		{true, "safari", "firefox", "firefox"},
++		{true, "safari", safariWithout + " after safari", ""},
++		{true, "safari", "safari", ""},
 +		{true, "edge", "edge", "edge"},
 +		{true, "edge", "firefox", "firefox"},
 +		{true, "ios", "firefox", "firefox"},
 +		{true, "randomized", "randomized without X25519MLKEM768", "randomized without X25519MLKEM768"},
 +		{true, "randomized", "firefox", "firefox"},
++		{true, "randomized", "randomized", ""},
  	} {
 +		hasAESGCMHardware = testCase.aesHardware
 +		name := testCase.fingerprint + ", " + testCase.saved
@@ -1158,7 +1408,7 @@ index 22a10e307..ba87e58e0 100644
  		dial.done()
  	}
  }
-@@ -336,7 +394,7 @@ func TestUTLSFallbackOption(t *testing.T) {
+@@ -336,7 +405,7 @@ func TestUTLSFallbackOption(t *testing.T) {
  		}
  		return in(ctx)
  	}
@@ -1167,7 +1417,7 @@ index 22a10e307..ba87e58e0 100644
  	setFallback(t, true)
  	require.Equal(t, all, names(nil))
  	require.Empty(t, names(&option.UTLSFallbackOptions{}), "enabled: false turns it off whatever the environment says")
-@@ -372,65 +430,65 @@ func TestUTLSFallbackDial(t *testing.T) {
+@@ -372,65 +441,65 @@ func TestUTLSFallbackDial(t *testing.T) {
  		dial := newDial()
  		require.NoError(t, dial.ready(context.Background(), fallbackServer))
  		name, watched := attemptWatched(t, dial, "192.0.2.10")
@@ -1255,7 +1505,7 @@ index 22a10e307..ba87e58e0 100644
  			require.False(t, watched, "while the fallback rests a connection is made as without it")
  			dial.answered(0x1301)
  		}
-@@ -481,12 +539,12 @@ func TestUTLSFallbackProbe(t *testing.T) {
+@@ -481,12 +550,12 @@ func TestUTLSFallbackProbe(t *testing.T) {
  	cancelled, cancel := context.WithCancel(ctx)
  	cancel()
  	require.ErrorIs(t, newDialOf(config).ready(cancelled, fallbackServer), context.Canceled)
@@ -1272,7 +1522,7 @@ index 22a10e307..ba87e58e0 100644
  	first.answered(0x1301)
  	first.done()
  	select {
-@@ -496,7 +554,7 @@ func TestUTLSFallbackProbe(t *testing.T) {
+@@ -496,7 +565,7 @@ func TestUTLSFallbackProbe(t *testing.T) {
  		t.Fatal("the second dial is not let go")
  	}
  	require.False(t, second.(*utlsFallbackDial).probe)
@@ -1281,7 +1531,7 @@ index 22a10e307..ba87e58e0 100644
  	// known now: nobody waits
  	third := newDialOf(config)
  	require.False(t, waiting(readyLater(third)))
-@@ -508,7 +566,7 @@ func TestUTLSFallbackProbe(t *testing.T) {
+@@ -508,7 +577,7 @@ func TestUTLSFallbackProbe(t *testing.T) {
  	second = newDialOf(config)
  	secondReady = readyLater(second)
  	require.True(t, waiting(secondReady))
@@ -1290,7 +1540,7 @@ index 22a10e307..ba87e58e0 100644
  	first.done()
  	require.False(t, waiting(secondReady))
  	require.True(t, second.(*utlsFallbackDial).probe)
-@@ -522,13 +580,13 @@ func TestUTLSFallbackProbe(t *testing.T) {
+@@ -522,13 +591,13 @@ func TestUTLSFallbackProbe(t *testing.T) {
  	second = newDialOf(config)
  	secondReady = readyLater(second)
  	require.True(t, waiting(secondReady))
@@ -1307,7 +1557,7 @@ index 22a10e307..ba87e58e0 100644
  	again, err := first.unanswered(fallbackServer)
  	require.False(t, again)
  	require.ErrorContains(t, err, "unanswered with all of")
-@@ -563,9 +621,9 @@ func TestUTLSFallbackProbe(t *testing.T) {
+@@ -563,9 +632,9 @@ func TestUTLSFallbackProbe(t *testing.T) {
  }
  
  // A REALITY server since Xray-core v26.9.8 answers the ClientHello without the
@@ -1320,7 +1570,7 @@ index 22a10e307..ba87e58e0 100644
  // is left for a stranger's answer as well: a server of up to v25.4.30 gives it once its target takes
  // X25519MLKEM768.
  func TestUTLSFallbackRealityRefused(t *testing.T) {
-@@ -615,14 +673,15 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
+@@ -615,14 +684,15 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
  	}
  	ctx := context.Background()
  	var stranger *realityStrangerError
@@ -1339,7 +1589,7 @@ index 22a10e307..ba87e58e0 100644
  	err := asStranger(first)
  	require.ErrorAs(t, err, &stranger)
  	require.True(t, strings.HasPrefix(err.Error(), refusal+": x509: "), err.Error())
-@@ -630,7 +689,7 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
+@@ -630,7 +700,7 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
  	require.True(t, dial.failed(ctx, fallbackServer, err))
  	lines := warnings.take()
  	require.Len(t, lines, 1)
@@ -1348,7 +1598,7 @@ index 22a10e307..ba87e58e0 100644
  	firefoxID, err := uTLSClientHelloID("firefox")
  	require.NoError(t, err)
  	second := attempt(dial)
-@@ -640,14 +699,14 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
+@@ -640,14 +710,14 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
  	dial.answered(0x1301)
  	require.Equal(t, "firefox", attemptName(t, newDialOf(config), "192.0.2.10"))
  	// the configuration itself is as it was
@@ -1366,7 +1616,7 @@ index 22a10e307..ba87e58e0 100644
  	dial.answered(0x1301)
  	require.Empty(t, warnings.take(), "the first candidate answered is told at the info level")
  	dial = newDialOf(config)
-@@ -658,24 +717,26 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
+@@ -658,24 +728,26 @@ func TestUTLSFallbackRealityRefused(t *testing.T) {
  
  	// with the key share too, a stranger's answer moves the fallback on, whatever worked before
  	client("firefox")
@@ -1411,7 +1661,7 @@ index 22a10e307..ba87e58e0 100644
  
  	// A configured fingerprint without the key share is the first candidate as it is, and a
  	// refusal moves it on to firefox.
-@@ -699,7 +760,7 @@ func attemptAndFail(t *testing.T, dial fingerprintDial, err error) error {
+@@ -699,7 +771,7 @@ func attemptAndFail(t *testing.T, dial fingerprintDial, err error) error {
  }
  
  // A ClientHello that fails in another way before it has completed a handshake is left, the
@@ -1420,7 +1670,7 @@ index 22a10e307..ba87e58e0 100644
  // through such a failure, as without the fallback. A handshake that waited out its whole
  // time ends the dial.
  func TestUTLSFallbackLeavesWhatFails(t *testing.T) {
-@@ -710,68 +771,68 @@ func TestUTLSFallbackLeavesWhatFails(t *testing.T) {
+@@ -710,68 +782,68 @@ func TestUTLSFallbackLeavesWhatFails(t *testing.T) {
  	ctx := context.Background()
  
  	dial := newDialOf(config)
@@ -1507,7 +1757,7 @@ index 22a10e307..ba87e58e0 100644
  }
  
  // A candidate whose ClientHello went unanswered and is answered on the next connection may
-@@ -784,17 +845,17 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
+@@ -784,17 +856,17 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
  	config, warnings := fallbackClient(t, "chrome", false)
  
  	dial := newDialOf(config)
@@ -1529,7 +1779,7 @@ index 22a10e307..ba87e58e0 100644
  		require.False(t, watched)
  		// what happens to a connection that is not watched changes nothing
  		dial.answered(0x1301)
-@@ -806,12 +867,12 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
+@@ -806,12 +878,12 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
  	time.Sleep(250 * time.Millisecond)
  	dial = newDialOf(config)
  	name, watched := attemptWatched(t, dial, "192.0.2.10")
@@ -1545,7 +1795,7 @@ index 22a10e307..ba87e58e0 100644
  	dial.answered(0x1301)
  	warnings.take()
  }
-@@ -829,20 +890,20 @@ func TestUTLSFallbackRests(t *testing.T) {
+@@ -829,20 +901,20 @@ func TestUTLSFallbackRests(t *testing.T) {
  	wholeList := func() string {
  		dial := newDialOf(config)
  		name, watched := attemptWatched(t, dial, "192.0.2.10")
@@ -1571,7 +1821,7 @@ index 22a10e307..ba87e58e0 100644
  	for range 3 {
  		dial := newDialOf(config)
  		name, watched := attemptWatched(t, dial, "192.0.2.10")
-@@ -851,7 +912,7 @@ func TestUTLSFallbackRests(t *testing.T) {
+@@ -851,7 +923,7 @@ func TestUTLSFallbackRests(t *testing.T) {
  	}
  	// another local address is another network: it has its own list
  	name, watched := attemptWatched(t, newDialOf(config), "198.51.100.7")
@@ -1580,7 +1830,7 @@ index 22a10e307..ba87e58e0 100644
  	require.True(t, watched)
  	time.Sleep(450 * time.Millisecond)
  	require.Contains(t, wholeList(), "the fallback rests for 800ms")
-@@ -964,54 +1025,54 @@ func TestUTLSFallbackCache(t *testing.T) {
+@@ -964,54 +1036,54 @@ func TestUTLSFallbackCache(t *testing.T) {
  	config, _ := fallbackClientIn(t, ctx, "chrome", true)
  	dial := newDialOf(config)
  	require.NoError(t, dial.ready(ctx, fallbackServer))
@@ -1653,7 +1903,7 @@ index 22a10e307..ba87e58e0 100644
  
  	// box.New registers the cache file after it has made the outbounds: it is found at the
  	// first dial
-@@ -1021,15 +1082,15 @@ func TestUTLSFallbackCache(t *testing.T) {
+@@ -1021,15 +1093,15 @@ func TestUTLSFallbackCache(t *testing.T) {
  	dial = newDialOf(config)
  	require.NoError(t, dial.ready(late, fallbackServer))
  	require.False(t, dial.(*utlsFallbackDial).probe)
@@ -1672,7 +1922,7 @@ index 22a10e307..ba87e58e0 100644
  	dial.done()
  }
  
-@@ -1080,16 +1141,16 @@ func TestUTLSFallbackWithSpoof(t *testing.T) {
+@@ -1080,16 +1152,16 @@ func TestUTLSFallbackWithSpoof(t *testing.T) {
  	config, err := NewClient(context.Background(), logger, "192.0.2.1", options)
  	require.NoError(t, err)
  	dial := newDialOf(config)
@@ -1692,7 +1942,7 @@ index 22a10e307..ba87e58e0 100644
  }
  
  // A line that repeats is written once in a while, then with the number of times it came.
-@@ -1138,27 +1199,27 @@ func TestUTLSFallbackStores(t *testing.T) {
+@@ -1138,27 +1210,27 @@ func TestUTLSFallbackStores(t *testing.T) {
  	config, _ := fallbackClientIn(t, ctx, "chrome", false)
  	dial := newDialOf(config)
  	require.NoError(t, dial.ready(ctx, fallbackServer))
@@ -1730,7 +1980,7 @@ index 22a10e307..ba87e58e0 100644
  	writes := cache.writeCount()
  	require.Equal(t, 2, writes)
  	for range 5 {
-@@ -1181,13 +1242,13 @@ func TestUTLSFallbackStores(t *testing.T) {
+@@ -1181,13 +1253,13 @@ func TestUTLSFallbackStores(t *testing.T) {
  	config, _ = fallbackClientIn(t, ctx, "chrome", false)
  	dial = newDialOf(config)
  	require.NoError(t, dial.ready(ctx, fallbackServer))
@@ -1747,7 +1997,7 @@ index 22a10e307..ba87e58e0 100644
  	again, err := dial.unanswered(fallbackServer)
  	require.False(t, again)
  	require.Error(t, err)
-@@ -1235,33 +1296,33 @@ func TestUTLSFallbackDoubt(t *testing.T) {
+@@ -1235,33 +1307,33 @@ func TestUTLSFallbackDoubt(t *testing.T) {
  			dial.done()
  		}
  		client()
@@ -1797,7 +2047,7 @@ index 22a10e307..ba87e58e0 100644
  	}
  }
  
-@@ -1288,10 +1349,10 @@ func TestUTLSFallbackServersWithoutAES(t *testing.T) {
+@@ -1288,10 +1360,10 @@ func TestUTLSFallbackServersWithoutAES(t *testing.T) {
  		flags       byte
  		told        string
  	}{
@@ -1812,7 +2062,7 @@ index 22a10e307..ba87e58e0 100644
  		{"edge", []string{edgeChaCha, "edge" + sealedWithChaCha}, 0, "edge"},
  		{"edge", []string{edgeChaCha, "edge" + sealedWithChaCha, "edge159 (ChaCha20-Poly1305 first)"}, adapter.DetectRefused, "edge159"},
  		{"randomized", []string{"randomized without X25519MLKEM768 (ChaCha20-Poly1305 first)", firefoxChaCha}, adapter.DetectRefused, "firefox"},
-@@ -1314,7 +1375,7 @@ func TestUTLSFallbackServersWithoutAES(t *testing.T) {
+@@ -1314,7 +1386,7 @@ func TestUTLSFallbackServersWithoutAES(t *testing.T) {
  		entry := outcomeOf(t, cache, writerOf(config))
  		require.Equal(t, testCase.flags, entry.flags, testCase.walk)
  		require.Equal(t, testCase.told, entry.fingerprint)
@@ -1821,7 +2071,7 @@ index 22a10e307..ba87e58e0 100644
  	}
  }
  
-@@ -1423,7 +1484,7 @@ func TestUTLSFallbackOffWithoutAES(t *testing.T) {
+@@ -1423,7 +1495,7 @@ func TestUTLSFallbackOffWithoutAES(t *testing.T) {
  		off, on     string
  	}{
  		{"chrome", chromeChaCha + ", chrome" + sealedWithChaCha + ", chrome" + withAESFirst,
@@ -1831,7 +2081,7 @@ index 22a10e307..ba87e58e0 100644
  			edgeChaCha + ", edge" + sealedWithChaCha + ", edge159 (ChaCha20-Poly1305 first), edge" + withAESFirst},
  		{"randomized", "randomized (ChaCha20-Poly1305 first), randomized" + sealedWithChaCha + ", randomized" + withAESFirst,
 diff --git a/option/experimental.go b/option/experimental.go
-index 6b36bd00e..03b746110 100644
+index 6b36bd00e..e93d367d4 100644
 --- a/option/experimental.go
 +++ b/option/experimental.go
 @@ -20,13 +20,13 @@ type TorUnrestricted bool
@@ -1845,9 +2095,9 @@ index 6b36bd00e..03b746110 100644
 -// with a server that refuses it, with no other change of the fingerprint. Without the option the
 -// environment decides (SING_BOX_UTLS_FALLBACK, any value turns it on). With it the environment is
 -// not read.
-+// fingerprint as it is, then without its X25519MLKEM768 key share, then firefox (randomized
-+// without the key share first), and keeps the first that the server takes and the path lets
-+// through (see common/tls/utls_fallback.go). It does not decide the cipher (utls.cipher_order):
++// fingerprint as it is, then without its X25519MLKEM768 key share, then firefox (safari, a random
++// that has drawn Safari, and randomized without the key share first), and keeps the first that the
++// server takes and the path lets through (see common/tls/utls_fallback.go). It does not decide the cipher (utls.cipher_order):
 +// off, a REALITY client on a CPU without AES hardware still goes from ChaCha20-Poly1305 first to
 +// AES-GCM first with a server that refuses it, with no other change of the fingerprint. Without the
 +// option the environment decides (SING_BOX_UTLS_FALLBACK, any value turns it on). With it the

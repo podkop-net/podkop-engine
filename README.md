@@ -25,8 +25,8 @@ Who uses it:
   fingerprints of Chrome, Edge and Firefox put ChaCha20-Poly1305 first, with TLS and REALITY.
 - **Answers to DPI.** The fingerprint fallback (off by default; podkop-exp turns it on) tries other
   ClientHellos when one gets no answer, and remembers the one that works. It begins with the hello the
-  browser sends. `tls.spoof` (upstream's forged ClientHello) also works with REALITY, and so do `fragment`
-  and `record_fragment`.
+  browser sends, but for `safari`, whose hello froze servers in our tests. `tls.spoof` (upstream's forged
+  ClientHello) also works with REALITY, and so do `fragment` and `record_fragment`.
 - **Protocols of Xray:** the XHTTP transport and VLESS Encryption. `sing-box tools decode-link`
   turns share links of every protocol into outbounds.
 - **Starts without lists.** A remote rule-set that does not download no longer stops sing-box: it

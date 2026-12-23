@@ -271,8 +271,8 @@ of the table is X25519MLKEM768, which makes the hello of a current browser two p
 
 | `fingerprint` | Candidates, in their order |
 |---|---|
-| `chrome`, `firefox`, `edge159`, `safari`, `random` (since r35) | as it is, with the key share, as the browser sends it; without the key share; `firefox` |
-| `randomized` (up to r34 all but the next row) | without the key share; `firefox`; as it is |
+| `chrome`, `firefox`, `edge159`, `random` (since r35) | as it is, with the key share, as the browser sends it; without the key share; `firefox` |
+| `safari`, a `random` that has drawn Safari, `randomized` (up to r34 all but the next row) | without the key share; `firefox`; as it is |
 | `edge`, `ios`, `qq`, `360`, `android` (they have no key share) | as it is; `firefox` |
 
 With REALITY on a CPU without AES hardware, where the hello puts ChaCha20-Poly1305 first ([cipher
@@ -284,7 +284,8 @@ are, since r35:
 | `chrome`, `firefox`, `edge159`, `random` | as it is; without the key share, for the older servers (session ID sealed with ChaCha20-Poly1305); without the key share; without it, AES-GCM first |
 | `randomized` | without the key share; `firefox`; without the key share, for the older servers; without it, AES-GCM first |
 | `edge` | as it is; for the older servers; `edge159`; AES-GCM first |
-| `safari`, `ios`, `qq` | as above, then `firefox` with AES-GCM first |
+| `safari` | without the key share; `firefox`; `firefox` with AES-GCM first |
+| `ios`, `qq` | as above, then `firefox` with AES-GCM first |
 
 The names in the log and in `cache.db` say the order: `… (ChaCha20-Poly1305 first)`,
 `… (ChaCha20-Poly1305 first, session ID sealed with it)`, `… (AES-GCM first)`. A choice kept by r33 or
@@ -296,6 +297,13 @@ older whose target takes X25519MLKEM768 refuses it: one handshake more (at most 
 hardware), once, since the choice is kept. A path that drops every large hello costs 1.7 s, once
 (container). The name of a later candidate in `cache.db` ends in ` after <the first>`, so a server chosen
 for by r33 or r34 is searched again, once.
+
+`safari` and `randomized` do not begin with the full hello, because it freezes a server when many
+connections are made at once: that of Safari 26.3 did so in 4 of 4 bursts from a GL-MT6000 router behind a
+Russian provider (December 2026), where those of Chrome 155, Firefox 162 and Edge 159 did in none; with that
+of `randomized` none of 70 connections got through (October 2026). Their hellos without the key share were
+in no such test. The full one is still the last candidate where the first table applies, but a start never
+takes it from `cache.db`. With the fallback off `safari` sends it at once: use another fingerprint there.
 
 The first candidate answered is kept for the server for 24 hours, in `cache.db` when the cache file
 is on. A REALITY server that answers a hello as a stranger's moves the fallback on at once. When no

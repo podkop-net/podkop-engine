@@ -2,7 +2,7 @@
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
 nothing else. The 1.14 line is `v1.14.10` plus the 95 patches of `patches/v1.14`: the commit
-`8d49d5e7f227b3e2de122d90d40b7980b7f2ce65` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+`dafddcc511e1327afabaabe0925fec0d371046ad` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -750,7 +750,7 @@ small features are whole in this layer and follow the list.
   of `SING_BOX_UTLS_FALLBACK`. `fingerprints` is read and ignored (since r17).
 - A uTLS client tries its fingerprint without the X25519MLKEM768 key share, then `firefox`, then the
   fingerprint as it is (order since r17), and keeps the first the server takes and the path passes.
-  Since r35 this order is `randomized`'s alone: the others begin with the fingerprint as it is (1013).
+  Since r35 only `safari` and `randomized` have this order: the others begin with the fingerprint as it is (1013).
 - An unacknowledged ClientHello (Linux: the socket is watched) gives the connection up; a REALITY
   server answering as to a stranger moves on at once; 4 handshakes a dial at most.
 - The choice is kept per local address and in the cache file for 24 h; one dial probes, the others
@@ -1577,8 +1577,8 @@ earlier run and says so.
   that first; all others, older and newer, open it with AES-GCM whatever the hello is
   (`realitySessionIDSeal`; 17 releases in containers). So no hello with ChaCha20-Poly1305 first is
   taken by every server, and a link does not say which server is behind it. The dial tries both.
-- The hellos in their order, REALITY on a CPU without AES (1013 changes the first row and the start of
-  the list of `safari`):
+- The hellos in their order, REALITY on a CPU without AES (1013 changes the first row and takes the last
+  hello of `safari` out):
 
   | Fingerprint | Hellos |
   |---|---|
@@ -1755,22 +1755,29 @@ earlier run and says so.
 
 #### 1013 common/tls: the uTLS fingerprint fallback begins with the hello the browser sends, with its X25519MLKEM768 key share
 `tls-key-share-first` · since r35 · [patch](../patches/v1.14/1013-common-tls-the-uTLS-fingerprint-fallback-begins-with.patch)
-- With the fingerprint fallback on (0414), `chrome`, `firefox`, `edge159`, `safari` and `random` send the
-  hello of the browser itself first, with its X25519MLKEM768 key share, with TLS and REALITY and on every CPU.
-  Up to r34 the one without the key share went first, which no browser of today sends. With the fallback off,
-  and for `randomized`, `edge`, `ios` and `qq`, nothing changes.
+- With the fingerprint fallback on (0414), `chrome`, `firefox`, `edge159` and `random` send the hello of the
+  browser itself first, with its X25519MLKEM768 key share, with TLS and REALITY and on every CPU. Up to r34 the
+  one without the key share went first, which no browser of today sends. `safari`, a `random` that has drawn
+  Safari, and `randomized` keep that order. With the fallback off, and for `edge`, `ios` and `qq`, nothing
+  changes.
 - The list: the fingerprint as it is; without the key share; `firefox` (not for `firefox` itself). With
   REALITY on a CPU without AES: as it is; without the key share, the session ID sealed with ChaCha20-Poly1305;
-  the same sealed with AES-GCM; without the key share, AES-GCM first. There `safari` is as it is, without the
-  key share, `firefox`, and `firefox` with AES-GCM first.
+  the same sealed with AES-GCM; without the key share, AES-GCM first. There `safari` is without the key share,
+  `firefox`, and `firefox` with AES-GCM first. Its full hello, the last one up to r34, is out: in the tests
+  every server that takes it takes the last `firefox` as well, and one dial makes four handshakes at most.
 - Servers of Xray-core 26.9.8 and newer take the first handshake; with r34 they refused it and took the
   second. Those of up to 25.4.30 whose cover site takes X25519MLKEM768 refuse one more than before, on a CPU
   without AES up to two (containers with released servers, all of which are reached).
 - The names of the later hellos in the cache file end in ` after <the first>`. A choice that r33 or r34 kept
   has none, so each server is searched once after the upgrade.
+- The full hello of `safari` and `randomized` is not taken from the cache file, whoever kept it: every
+  connection would begin with it. With `random` this would come about by itself, since the browser is drawn at
+  every start and the file has only the name `random`: what one start kept for the hello of Chrome is the
+  name of Safari's in the next. In containers (Xray-core 26.7.28 and 26.11.9) 60 starts with the file of the
+  start before never sent it. Without this rule 7 of 31 did, in all of 64 connections each.
 - The block detector (0421): the configured name now means that the full hello is in use, the name with
-  ` without X25519MLKEM768` that the server or the path did not take it. `DetectRefused` is set for
-  `edge`, `ios`, `qq` and `randomized` only.
+  ` without X25519MLKEM768` that the server or the path did not take it, but for the lists that begin with
+  that one. `DetectRefused` is set for these only: `safari`, `randomized`, `edge`, `ios` and `qq`.
 - The price: the hello of Chrome has 1.97 kB with the key share and 0.75 kB without, two segments in place
   of one, so each connection sends 1.2 kB more. A connection takes about 15 % more CPU time of the client: 3.1 to
   3.2 ms with r34 and 3.5 to 3.85 ms now (aarch64, a container). On a path that drops every large hello the first
@@ -1779,10 +1786,17 @@ earlier run and says so.
   the server, acknowledges it although a filter behind it drops the large ones. There only the limit of the handshake
   tells, 15 s: in a container with such a relay the first answer of a group came after 29 s, once, where r34 had it at
   once; the choice is kept after that.
-- Why `randomized` is left out: with the key share 0 of 70 connections in bursts got through a Russian line
-  in October 2026. Bursts of the hellos of Chrome 155, Edge 159 and Firefox 162 passed four such lines on
-  2026-12-17 (0915). `safari` was not measured since October, and this patch itself on no censored
-  line: a test of bursts on a router decides whether it stays.
+- Bursts on censored lines. The hellos of Chrome 155, Edge 159 and Firefox 162 passed four Russian lines on
+  2026-12-17 (0915). On 2026-12-23 a GL-MT6000 router sent bursts of 64 connections, 16 at a time, with r35 and
+  the fallback off, to two servers, each twice: Chrome 155, Firefox 162 and Edge 159, with AES-GCM and with
+  ChaCha20-Poly1305 first, froze neither. Safari 26.3 froze the server in 4 of 4 bursts, with the first 16
+  connections, and Chrome 133, the control, in 4 of 4. (About one connection in ten to one of the servers was
+  lost before it had sent a hello.) With the full hello of `randomized` 0 of 70 connections got through in October.
+- Limits: the hellos of `safari` and `randomized` without the key share, which go first, were in no burst
+  test on such a line; r34 began with them too. Their full one is still the last candidate with TLS, and with
+  REALITY on a CPU with AES: it goes out when a server takes neither of the first two, stays in use while the
+  program runs when it gets through, and with TLS it is what a rest of the search uses before any hello has
+  worked (all as in r34). With the fallback off, or through a detour, `safari` sends it at once.
 
 #### 1014 naive: insecure_concurrency is 4 at most
 `naive-concurrency` · since r35 · [patch](../patches/v1.14/1014-naive-insecure_concurrency-is-4-at-most.patch)

@@ -32,10 +32,10 @@ Pdk-Layer: 10
  2 files changed, 50 insertions(+), 2 deletions(-)
 
 diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
-index 1926c394c..c1d54189d 100644
+index 7501998f6..c8f32a83b 100644
 --- a/common/tls/utls_fallback.go
 +++ b/common/tls/utls_fallback.go
-@@ -963,8 +963,11 @@ func (d *utlsFallbackDial) unanswered(destination M.Socksaddr) (bool, error) {
+@@ -981,8 +981,11 @@ func (d *utlsFallbackDial) unanswered(destination M.Socksaddr) (bool, error) {
  		return true, nil
  	}
  	if !d.watched || now.Before(path.restUntil) {
@@ -50,10 +50,10 @@ index 1926c394c..c1d54189d 100644
  	// another dial may have moved on already
  	if path.position == d.position {
 diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
-index ba87e58e0..82409e344 100644
+index 5d1dbe65d..34ad6241c 100644
 --- a/common/tls/utls_fallback_test.go
 +++ b/common/tls/utls_fallback_test.go
-@@ -877,6 +877,51 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
+@@ -888,6 +888,51 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
  	warnings.take()
  }
  

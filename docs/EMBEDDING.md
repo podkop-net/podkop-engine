@@ -165,12 +165,16 @@ How the program reaches them, which decides how a change shows up:
   through a detour too. The names in the log and in the cache file are `<fingerprint> (ChaCha20-Poly1305
   first)`, `<fingerprint> (ChaCha20-Poly1305 first, session ID sealed with it)` and `<fingerprint> (AES-GCM
   first)`. A choice stored by r33 or r34 there is not used, and the server is searched again, once.
-- **The full hello first** (1013): with the fingerprint fallback on, `chrome`, `firefox`, `edge159`, `safari`
-  and `random` begin with their X25519MLKEM768 key share. For `LoadDetectOutcome` the configured name now
+- **The full hello first** (1013): with the fingerprint fallback on, `chrome`, `firefox`, `edge159` and
+  `random` begin with their X25519MLKEM768 key share. For `LoadDetectOutcome` the configured name now
   says that this hello is in use, so a server whose connections freeze gets no other hello from the
   fallback; the name with ` without X25519MLKEM768` says that the server or the path did not take it.
-  `DetectRefused` is set for `edge`, `ios`, `qq` and `randomized` only. In the cache file the later candidates
-  end in ` after <the first>`; a choice stored before has no such end, and the server is searched again, once.
+  In the cache file the later candidates end in ` after <the first>`; a choice stored before has no such end,
+  and the server is searched again, once.
+  `safari`, a `random` that has drawn Safari, and `randomized` begin without the key share as before, so the name
+  with ` without X25519MLKEM768` is what `LoadDetectOutcome` has for them where nothing is wrong, and a choice
+  stored by r34 stays, but for the full hello, which no start takes from the file any more.
+  `DetectRefused` is set for these and for `edge`, `ios` and `qq` only.
 - **AnyTLS, SSH and NaiveProxy** (1002 to 1007, 1014, 1015): connections a program holds through a server
   can be closed where they stood still before: after 30 s without a sign of life of an SSH server, and an
   unread NaiveProxy download when the others need its room.

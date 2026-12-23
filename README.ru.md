@@ -25,8 +25,8 @@
   ставят первым ChaCha20-Poly1305 — и с TLS, и с REALITY.
 - **Ответы ТСПУ.** Автосмена отпечатка (по умолчанию выключена, podkop-exp её включает) пробует
   другие ClientHello, когда на один нет ответа, и запоминает рабочий. Начинает она с того hello, который
-  отправляет браузер. `tls.spoof` (поддельный ClientHello из upstream) работает и с REALITY, как и
-  `fragment` и `record_fragment`.
+  отправляет браузер, — кроме `safari`: его hello в наших тестах замораживал серверы. `tls.spoof`
+  (поддельный ClientHello из upstream) работает и с REALITY, как и `fragment` и `record_fragment`.
 - **Протоколы Xray:** транспорт XHTTP и шифрование VLESS. `sing-box tools decode-link` превращает
   ссылки всех протоколов в outbound.
 - **Старт без списков.** Remote rule-set, который не скачался, больше не останавливает sing-box: он
