@@ -87,6 +87,8 @@ and is named under **embedding:** in the changelog entry of the release.
   of x/crypto brings with it, and `go.sum`. Until r34 each copy had a patch of its own. A program that
   embeds the fork repeats the replaces ([EMBEDDING.md](EMBEDDING.md)): a replace counts only in the
   main module. `scripts/check-fork.sh` checks that a copy is based on the version the fork requires.
+- r35: `test/go.mod`, the module of the end-to-end tests, has the same `replace` lines: without them the
+  tests of naive, hysteria2 and tuic do not compile. `go mod tidy` in `test/` writes the rest of it.
 
 **sing-vmess** (since r9)
 - `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.4`: under
@@ -354,6 +356,8 @@ small features are whole in this layer and follow the list.
     4 MiB. An MT7621 with 128 MB gets 1.7 MiB, an x86 VM with 128 MB 1 MiB. HTTP/3 takes it as the
     most the window of a stream grows to; with the Chrome profile the windows announced stay
     Chrome's. No option: what a download left unread holds when memory runs short is 0909's to take.
+  - r35: with nothing left (`MemAvailable` at 0) the window is 1 MiB. Until r34 that was taken for "not
+    known", and the connection got the library's window, the largest.
   - The cost is speed on a long path, a window a round trip: with 50, 100 and 200 ms added to the
     round trip a download ran at 70, 36, 18 MB/s with 4 MiB, 37, 19, 9.7 MB/s with 2 MiB, 19, 9.8,
     5.0 MB/s with 1 MiB, 9.7, 5.0, 2.5 MB/s with 512 KiB.
@@ -1596,6 +1600,9 @@ earlier run and says so.
 - A REALITY server that begins to refuse the hello in use is searched again at once, on a CPU with AES
   too. A server that closes the connection on a hello with the key share counts as one that refuses it
   (Xray-core up to 1.8.3, sing-box up to 1.11). A dial goes on over at most 3 refused handshakes.
+- A connection this host closes during the handshake, as it does with all of them when the network
+  changes, says nothing of the server: what is known of the hello stays, and the dial tries it again.
+  Not through a detour, where the end of a stream may be reported the same way.
 - The error of a failed verification names what may be the cause: which servers refuse such a hello, or
   a wrong `public_key`, `short_id` or `server_name`. It is `tls.ErrRealityVerification` for every
   fingerprint, also when the handshake ended on the target's certificate; the connection of such a
