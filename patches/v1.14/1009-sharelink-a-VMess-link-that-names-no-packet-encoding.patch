@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 21:00:12 +0300
+Subject: [PATCH] sharelink: a VMess link that names no packet encoding gets
+ XUDP
+
+VMess carries the UDP of a socket to one destination: the server sends every packet to the
+address of the request. sing-box, asked for no packet_encoding, therefore sends all packets of
+a UDP socket to the destination of its first one, and what the socket sends elsewhere (another
+STUN server, another peer of a call or of a game) goes to the wrong host without an error. The
+link formats of VMess have no word for it, so the outbound of every VMess link was one of these.
+Xray's client uses XUDP by itself, and mihomo sets xudp for a VMess link that names nothing.
+
+The decoder now writes packet_encoding "xudp" when a link names none, in both of its forms (the
+JSON of v2rayN and the URL). A link that names one keeps it: none, xudp, packetaddr, and the path
+of the option (sb.packet_encoding), also with an empty value. The option itself is unchanged: an
+outbound written by hand without packet_encoding is plain VMess as sing-box documents it.
+
+Checked: TestVMessPacketEncoding (both forms and the explicit values) and the goldens of
+TestSchemes, which fail without the change.
+
+Pdk-Patch: 1009
+Pdk-Feature: decode-link
+Pdk-Zone: tools
+Pdk-Layer: 10
+---
+ common/sharelink/link_review2_test.go | 31 +++++++++++++++++++++++++++
+ common/sharelink/schemes_test.go      | 10 ++++-----
+ common/sharelink/vmess.go             | 10 ++++++++-
+ 3 files changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/common/sharelink/link_review2_test.go b/common/sharelink/link_review2_test.go
+index 86c1dea40..af6dd6499 100644
+--- a/common/sharelink/link_review2_test.go
++++ b/common/sharelink/link_review2_test.go
+@@ -196,3 +196,34 @@ func TestOpenEndedPortRanges(t *testing.T) {
+ 	_, _, err := Decode("hysteria2://p@example.org:443?sb.server_ports=3000%3A2000")
+ 	require.ErrorContains(t, err, "invalid port in the list of ports")
+ }
++
++// UDP of a VMess link: XUDP when the link names no packet encoding, in both of its forms;
++// what it names stays, "none" too. Without an encoding sing-box sends every packet of a
++// socket to the first destination.
++func TestVMessPacketEncoding(t *testing.T) {
++	t.Parallel()
++	const url = "vmess://" + testUUID + "@example.org:443?security=tls"
++	for link, written := range map[string]string{
++		"vmess://" + b64(`{"add":"example.org","port":"443","id":"`+testUUID+`","net":"ws","tls":"tls"}`): "xudp",
++		"vmess://" + b64(`{"add":"example.org","port":443,"id":"`+testUUID+`","aid":64}`):                 "xudp",
++		url:                                    "xudp",
++		url + "&packetEncoding=":               "xudp",
++		url + "&packetEncoding=xudp":           "xudp",
++		url + "&packetEncoding=none":           "",
++		url + "&packetEncoding=packet":         "packetaddr",
++		url + "&packet-encoding=packetaddr":    "packetaddr",
++		url + "&sb.packet_encoding=packetaddr": "packetaddr",
++		url + "&sb.packet_encoding=xudp":       "xudp",
++		url + "&sb.packet_encoding=":           "",
++	} {
++		outbound, warnings, err := Decode(link)
++		require.NoError(t, err, link)
++		require.Equal(t, written, optionsOf[option.VMessOutboundOptions](t, outbound).PacketEncoding, link)
++		require.Empty(t, warnings, link)
++	}
++	// a link that names both: the path wins, and that is told
++	outbound, warnings, err := Decode(url + "&packetEncoding=xudp&sb.packet_encoding=packetaddr")
++	require.NoError(t, err)
++	require.Equal(t, "packetaddr", optionsOf[option.VMessOutboundOptions](t, outbound).PacketEncoding)
++	require.Equal(t, []string{"sb.packet_encoding replaces what the link sets otherwise"}, warnings)
++}
+diff --git a/common/sharelink/schemes_test.go b/common/sharelink/schemes_test.go
+index 40e28574c..f8ff93113 100644
+--- a/common/sharelink/schemes_test.go
++++ b/common/sharelink/schemes_test.go
+@@ -113,7 +113,7 @@ func TestSchemes(t *testing.T) {
+ 		},
+ 		"vmess of Marzban: gRPC with type none, an IPv6 address in brackets": {
+ 			"vmess://" + b64(`{"add": "[2001:db8::10]", "aid": "0", "host": "", "id": "`+testUUID+`", "net": "grpc", "path": "svc", "port": 443, "ps": "m", "scy": "auto", "tls": "tls", "type": "none", "v": "2"}`),
+-			`{"type":"vmess","tag":"m","server":"2001:db8::10","server_port":443,"uuid":"` + testUUID + `","security":"auto","tls":{"enabled":true,"utls":{"enabled":true,"fingerprint":"chrome"}},"transport":{"type":"grpc","service_name":"svc"}}`, nil,
++			`{"type":"vmess","tag":"m","server":"2001:db8::10","server_port":443,"uuid":"` + testUUID + `","security":"auto","packet_encoding":"xudp","tls":{"enabled":true,"utls":{"enabled":true,"fingerprint":"chrome"}},"transport":{"type":"grpc","service_name":"svc"}}`, nil,
+ 		},
+ 		"tuic": {
+ 			"tuic://" + testUUID + ":pass%3Aword@example.org:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=s.example.org&allow_insecure=1&disable_sni=1&reduce_rtt=1&heartbeat_interval=10#t",
+@@ -122,22 +122,22 @@ func TestSchemes(t *testing.T) {
+ 		},
+ 		"vmess of v2rayN, ws with TLS": {
+ 			"vmess://" + b64(`{"v":"2","ps":"имя","add":"example.org","port":"443","id":"`+testUUID+`","aid":"0","scy":"auto","net":"ws","type":"none","host":"h.example.org","path":"/ws?ed=2048","tls":"tls","sni":"s.example.org","alpn":"http/1.1","fp":"firefox"}`),
+-			`{"type":"vmess","tag":"имя","server":"example.org","server_port":443,"uuid":"` + testUUID + `","security":"auto",
++			`{"type":"vmess","tag":"имя","server":"example.org","server_port":443,"uuid":"` + testUUID + `","security":"auto","packet_encoding":"xudp",
+ 			"tls":{"enabled":true,"server_name":"s.example.org","utls":{"enabled":true,"fingerprint":"firefox"}},
+ 			"transport":{"type":"ws","path":"/ws","headers":{"Host":"h.example.org"},"max_early_data":2048,"early_data_header_name":"Sec-WebSocket-Protocol"}}`, nil,
+ 		},
+ 		"vmess of v2rayN, numbers as numbers, grpc": {
+ 			"vmess://" + b64url(`{"v":2,"ps":"g","add":"192.0.2.1","port":8443,"id":"`+testUUID+`","aid":1,"net":"grpc","type":"multi","path":"svc","tls":""}`),
+-			`{"type":"vmess","tag":"g","server":"192.0.2.1","server_port":8443,"uuid":"` + testUUID + `","security":"auto","alter_id":1,"transport":{"type":"grpc","service_name":"svc"}}`,
++			`{"type":"vmess","tag":"g","server":"192.0.2.1","server_port":8443,"uuid":"` + testUUID + `","security":"auto","alter_id":1,"packet_encoding":"xudp","transport":{"type":"grpc","service_name":"svc"}}`,
+ 			[]string{"the gRPC mode multi is not supported, gun is used"},
+ 		},
+ 		"vmess of v2rayN, tcp with an HTTP header": {
+ 			"vmess://" + b64(`{"ps":"h","add":"192.0.2.1","port":"80","id":"`+testUUID+`","scy":"aes-128-gcm","net":"tcp","type":"http","host":"a.example.org","path":"/"}`),
+-			`{"type":"vmess","tag":"h","server":"192.0.2.1","server_port":80,"uuid":"` + testUUID + `","security":"aes-128-gcm","transport":{"type":"http","host":"a.example.org","path":"/"}}`, nil,
++			`{"type":"vmess","tag":"h","server":"192.0.2.1","server_port":80,"uuid":"` + testUUID + `","security":"aes-128-gcm","packet_encoding":"xudp","transport":{"type":"http","host":"a.example.org","path":"/"}}`, nil,
+ 		},
+ 		"vmess as a URL": {
+ 			"vmess://" + testUUID + "@example.org:443?type=httpupgrade&security=tls&encryption=chacha20-poly1305&host=h.example.org&path=%2Fu&alterId=0#u",
+-			`{"type":"vmess","tag":"u","server":"example.org","server_port":443,"uuid":"` + testUUID + `","security":"chacha20-poly1305",
++			`{"type":"vmess","tag":"u","server":"example.org","server_port":443,"uuid":"` + testUUID + `","security":"chacha20-poly1305","packet_encoding":"xudp",
+ 			"tls":{"enabled":true,"utls":{"enabled":true,"fingerprint":"chrome"}},"transport":{"type":"httpupgrade","host":"h.example.org","path":"/u"}}`, nil,
+ 		},
+ 		"http proxy": {
+diff --git a/common/sharelink/vmess.go b/common/sharelink/vmess.go
+index ba2d3121b..b9916ec7f 100644
+--- a/common/sharelink/vmess.go
++++ b/common/sharelink/vmess.go
+@@ -171,7 +171,15 @@ func (d *decoder) vmessOptions(user string, server option.ServerOptions, alterID
+ 		AlterId:       alterID,
+ 	}
+ 	switch packetEncoding := d.first("packetencoding", "packet-encoding"); packetEncoding {
+-	case "", "none":
++	case "":
++		// sing-box sends the UDP of a VMess outbound that names no encoding to one
++		// destination, the first of the socket, as VMess itself does. The client of Xray
++		// uses XUDP, and mihomo gives it to every VMess link that names nothing. A link that
++		// sets the option by its path has said what it wants, "" (none) too.
++		if _, named := d.query["sb.packet_encoding"]; !named {
++			options.PacketEncoding = "xudp"
++		}
++	case "none":
+ 	case "packet":
+ 		options.PacketEncoding = "packetaddr"
+ 	default:
+-- 
+2.53.0
+

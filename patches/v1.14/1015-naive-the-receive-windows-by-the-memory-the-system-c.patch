@@ -1,0 +1,1072 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 01:46:47 +0300
+Subject: [PATCH] naive: the receive windows by the memory the system can still
+ give, and unread downloads let go
+
+Two paused downloads through a naive outbound took an OpenWrt VM with 256 MB from 4 to 149 MB of
+anonymous memory, and a third one stopped every other request through the server. Chromium's windows
+for NaiveProxy are 128 MiB for the connection to the server and half of that for a stream, on a router
+as on a computer. Chromium returns credit only once more than half of a window has been read, or on a
+read 5 s after the last time, so streams nobody reads block every other one as soon as they hold half
+of the connection's window. Measured frame by frame, with the connection at 16 MiB and a stream at
+1 MiB: seven unread streams leave it open, the eighth closes it, and closing one of nine is not enough.
+
+The windows (receive_window.go), of the memory available when the outbound is made:
+
+    available            the connection             a stream
+    up to 512 MiB        a half, 8 to 64 MiB        1 to 4 MiB
+    512 MiB to 1 GiB     an eighth                  4 to 8 MiB
+    1 GiB and more       128 MiB                    8 MiB
+
+- A stream has a sixteenth of the connection's window, 1 MiB at least. insecure_concurrency divides the
+  memory, but each connection keeps its 8 MiB.
+- A system with nothing left gets the least windows, 8 and 1 MiB. memory.Available is 0 there as it is where
+  the memory is not known, and only the second case keeps the library's windows.
+- A window of the configuration keeps its meaning (the connection's, half of it for a stream, less 1/64 so
+  that one unread stream stays below half) and is at most half of the memory and 1 GiB: above 2 GiB
+  Chromium takes neither window and announces its own.
+- Over QUIC the windows stay those of Chrome, 6 and 15 MiB, which an observer can read.
+- The windows are logged at the start.
+
+The watch (unread_streams.go): while the streams unread for 30 s can hold half of the connection's window or
+more, the one unread longest is closed, with a warning. Seven are left alone, eight at most sizes between 512
+MiB and 1 GiB available, where a stream's window is rounded down, and three with a window of 8 MiB. 10 s are
+enough once the connection is seen to stand still: nothing has come from the server for 10 s, and a new
+stream waits for its first byte. Where the windows are not the outbound's own (QUIC, the configuration)
+nothing is closed before it stands still, and after 10 s only if the unread streams can hold the whole
+window. No timer runs at rest.
+
+The options StreamReceiveWindow and ConnectionReceiveWindow are those of the copy of cronet-go in go.mod
+(patch 0002).
+
+Checked on OpenWrt x86-64 VMs, no router; the engine alone, r34 as the control, a request of 100 KB each
+second beside the load.
+
+Memory and requests with 256 MB: two paused downloads 14 MB instead of 149; three paused, 24 of 24 requests
+answered instead of none; ten paused, 49 of 49 instead of 26; 4 and 8 readers at 300 KB/s to 1 MB/s, the
+worst request 0.06 s instead of 5.9; 16 of them, 2.1 s instead of 8.6; ten players with pauses of 40 s, 119
+of 119 instead of 92.
+With 128 MB no case killed the process. r34 was killed in one of two runs with ten paused downloads, in one of
+two with ten players and in the one with 16 readers. Answered is not fast there: with ten paused 49 of 49, on
+average after 0.5 and 1.9 s, the worst after 6.7 s in the first run; with ten players 119 of 119, on average
+after 4.3 and 2.3 s, 85 and 52 of them after more than a second.
+With 2 GB: two, three and seven paused downloads, 26, 32 and 80 MB for the process and the kernel's TCP memory
+together, 24 of 24 requests within 0.05 s (r34: 143 to 152 MB, none answered). The larger windows have a price
+with very many devices: 16 readers at 1 MB/s, a request waits 0.9 s on average and 2.4 s at worst; with 64 and
+4 MiB it was 0.5 and 1.1 s.
+Over QUIC with ten paused downloads (128 MB), 177 of 177 answered instead of 145, the worst after 11.7 s.
+
+Speed in MB/s, r34 / this patch, means of two rounds (2 GB: four); the delay is in the path:
+
+    memory   one download, 50 ms   100 ms        four, 50 ms   100 ms
+    256 MB   12.2 / 14.1           5.6 / 7.1     12.9 / 14.9   6.3 / 7.2
+    512 MB   30.2 / 32.9           14.0 / 15.9   30.1 / 31.8   13.6 / 15.8
+    640 MB   39.0 / 37.5           18.0 / 18.6   -             -
+    1 GB     50.9 / 53.0           24.0 / 24.3   -             -
+    2 GB     50.6 / 52.4           23.7 / 25.0   46.0 / 51.9   20.8 / 24.5
+
+So 5 to 27 % more with 256 and 512 MB, with 640 MB 4 % less for one download at 50 ms, and no loss with 1 and 2
+GB. With 64 and 4 MiB one download on 2 GB made 38 MB/s at 50 ms, a quarter less than r34: hence the eighth.
+Without delay one download is 13 % slower with 512 MB (153 for 176), four are not. By calculation one place is
+left where a single download can be up to a fifth slower: 768 MB of memory or more, of which only 512 to 650
+MiB are available at the start. A container on aarch64, whose kernel gives 2.8 MB, made 40 MB/s instead of 54
+with one download at 50 ms before the eighth; it was not measured again.
+CPU time per GB with 256 and 512 MB: one download 5 to 19 % more than r34, four up to 17 %: it is the smaller
+window, the same code with 128 MB takes what r34 takes. With 2 GB one takes the same, four 7 to 10 % more; runs
+beside the builds of others showed more, and were not repeated on a quiet host. On aarch64 it is less than r34.
+
+Twenty-five changes that each take one rule away or change it make the package's tests fail.
+
+Pdk-Patch: 1015
+Pdk-Feature: naive-windows
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ docs/configuration/outbound/naive.md    |   4 +
+ docs/configuration/outbound/naive.zh.md |   4 +
+ protocol/naive/outbound.go              |  32 ++-
+ protocol/naive/receive_window.go        | 130 +++++++++++
+ protocol/naive/receive_window_test.go   | 180 ++++++++++++++
+ protocol/naive/unread_streams.go        | 205 ++++++++++++++++
+ protocol/naive/unread_streams_test.go   | 296 ++++++++++++++++++++++++
+ 7 files changed, 842 insertions(+), 9 deletions(-)
+ create mode 100644 protocol/naive/receive_window.go
+ create mode 100644 protocol/naive/receive_window_test.go
+ create mode 100644 protocol/naive/unread_streams.go
+ create mode 100644 protocol/naive/unread_streams_test.go
+
+diff --git a/docs/configuration/outbound/naive.md b/docs/configuration/outbound/naive.md
+index c7e243e29..306fccda9 100644
+--- a/docs/configuration/outbound/naive.md
++++ b/docs/configuration/outbound/naive.md
+@@ -90,6 +90,10 @@ When `quic` is enabled, it sets the initial QUIC stream receive window, and `6 M
+ 
+ Otherwise, it sets the HTTP/2 session receive window, the stream receive window is set to half of it, and `4 MB` is used by default on iOS, `128 MB` on other platforms.
+ 
++podkop-engine: without this option the HTTP/2 windows follow the memory of the system. The session window is half of the memory available when the outbound is created, at least `8 MB` and at most `64 MB`. Where an eighth of the available memory is more than that, which begins at `512 MB`, it is the eighth, at most `128 MB`. `insecure_concurrency` divides the memory, but the limits are for each connection. The stream window is a sixteenth of the session window, between `1 MB` and `8 MB`. Up to seven downloads that nobody reads (three with a session window of `8 MB`) leave the others alone. From the next one on, the one that has not been read for longest is closed, if it has not been read for 30 seconds. 10 seconds are enough when nothing has arrived for as long while a new connection waits.
++
++A window set here keeps the meaning above, but is at most half of the memory available. A stream then takes half of the session, so two downloads that nobody reads block the others. One of them is closed only when nothing has arrived for 10 seconds while a new connection waits. The same holds for the default windows of `quic`.
++
+ #### udp_over_tcp
+ 
+ UDP over TCP protocol settings.
+diff --git a/docs/configuration/outbound/naive.zh.md b/docs/configuration/outbound/naive.zh.md
+index 5d139b5bd..4566d73d9 100644
+--- a/docs/configuration/outbound/naive.zh.md
++++ b/docs/configuration/outbound/naive.zh.md
+@@ -90,6 +90,10 @@ HTTP 请求中发送的额外头部。
+ 
+ 否则，它设置 HTTP/2 会话接收窗口，流接收窗口被设置为它的一半，在 iOS 上默认使用 `4 MB`，在其他平台上默认使用 `128 MB`。
+ 
++podkop-engine：未设置此项时，HTTP/2 窗口取决于系统内存。会话窗口是创建出站时可用内存的一半，最小 `8 MB`，最大 `64 MB`。若可用内存的八分之一大于此值（从 `512 MB` 可用内存开始），则取八分之一，最大 `128 MB`。内存会除以 `insecure_concurrency`，但上述限制针对每个连接。流窗口是会话窗口的十六分之一，在 `1 MB` 与 `8 MB` 之间。最多七个（会话窗口为 `8 MB` 时为三个）无人读取的下载不会影响其他连接。超过这个数量时，最久未被读取的下载若已 30 秒未被读取，则会被关闭。若 10 秒内没有任何数据到达且有新连接在等待，则 10 秒未被读取即会被关闭。
++
++在此设置的窗口保持上述含义，但最多为可用内存的一半。此时一个流占会话的一半，因此两个无人读取的下载会阻塞其他连接。只有当 10 秒内没有任何数据到达且有新连接在等待时，其中一个才会被关闭。`quic` 的默认窗口同样如此。
++
+ #### udp_over_tcp
+ 
+ UDP over TCP 配置。
+diff --git a/protocol/naive/outbound.go b/protocol/naive/outbound.go
+index b56cc68d6..f899954a0 100644
+--- a/protocol/naive/outbound.go
++++ b/protocol/naive/outbound.go
+@@ -20,6 +20,7 @@ import (
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
+ 	"github.com/sagernet/sing/common"
++	"github.com/sagernet/sing/common/byteformats"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -46,6 +47,8 @@ type Outbound struct {
+ 	logger       logger.ContextLogger
+ 	client       *cronet.NaiveClient
+ 	uotClient    *uot.Client
++	windows      receiveWindows
++	unread       *unreadStreams
+ 	streamAccess sync.Mutex
+ 	streams      int
+ 	closeIdle    bool
+@@ -200,11 +203,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		logger.Warn("insecure_concurrency ", concurrency, " is too high, ", option.NaiveMaxInsecureConcurrency, " is used")
+ 		concurrency = option.NaiveMaxInsecureConcurrency
+ 	}
+-	// over HTTP/2 the window is the connection's and a stream has half of it, over QUIC each has an option
+-	streamReceiveWindow, connectionReceiveWindow := options.ReceiveWindow.Value()/2, options.ReceiveWindow.Value()
+-	if options.QUIC {
+-		streamReceiveWindow, connectionReceiveWindow = options.ReceiveWindow.Value(), options.QUICSessionReceiveWindow.Value()
+-	}
++	windows := newReceiveWindows(options, max(concurrency, 1), logger)
+ 	client, err := cronet.NewNaiveClient(cronet.NaiveClientOptions{
+ 		Context:                 ctx,
+ 		Logger:                  logger,
+@@ -213,9 +212,9 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		Username:                options.Username,
+ 		Password:                options.Password,
+ 		InsecureConcurrency:     concurrency,
++		StreamReceiveWindow:     windows.stream,
++		ConnectionReceiveWindow: windows.session,
+ 		ExtraHeaders:            extraHeaders,
+-		StreamReceiveWindow:     streamReceiveWindow,
+-		ConnectionReceiveWindow: connectionReceiveWindow,
+ 		TrustedRootCertificates: trustedRootCertificates,
+ 		Dialer:                  outboundDialer,
+ 		DNSResolver:             dnsResolver,
+@@ -240,6 +239,8 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		ctx:     ctx,
+ 		logger:  logger,
+ 		client:  client,
++		windows: windows,
++		unread:  newUnreadStreams(logger, windows),
+ 	}
+ 	if uotOptions.Enabled {
+ 		outbound.uotClient = &uot.Client{
+@@ -260,6 +261,10 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	}
+ 	scope.Add(h.client.Close)
+ 	h.logger.Info("NaiveProxy started, version: ", h.client.Engine().Version())
++	if h.windows.session > 0 {
++		h.logger.Info("receive windows: ", byteformats.FormatMemoryBytes(h.windows.session), " for a connection to the server, ",
++			byteformats.FormatMemoryBytes(h.windows.stream), " for a stream; ", byteformats.FormatMemoryBytes(h.windows.available), " of memory were available")
++	}
+ 	return nil
+ }
+ 
+@@ -321,7 +326,9 @@ func (h *Outbound) dialStream(ctx context.Context, destination M.Socksaddr) (net
+ 		h.releaseStream(keepSession)
+ 		return nil, err
+ 	}
+-	return &streamConn{NaiveConn: conn, onClose: func() { h.releaseStream(keepSession) }}, nil
++	stream := &streamConn{NaiveConn: conn, onClose: func() { h.releaseStream(keepSession) }}
++	h.unread.add(&stream.unread, destination, stream.Close)
++	return stream, nil
+ }
+ 
+ func (h *Outbound) releaseStream(keepSession bool) {
+@@ -349,11 +356,17 @@ func (d *naiveDialer) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ 
+ type streamConn struct {
+ 	cronet.NaiveConn
++	unread    unreadStream
+ 	closeOnce sync.Once
+ 	onClose   func()
+ }
+ 
++func (c *streamConn) Read(p []byte) (n int, err error) {
++	return c.unread.read(c.NaiveConn, p)
++}
++
+ func (c *streamConn) Close() error {
++	c.unread.remove()
+ 	err := c.NaiveConn.Close()
+ 	c.closeOnce.Do(c.onClose)
+ 	return err
+@@ -363,8 +376,9 @@ func (c *streamConn) Upstream() any {
+ 	return c.NaiveConn
+ }
+ 
++// ReaderReplaceable: the reads go through the watch of the unread streams.
+ func (c *streamConn) ReaderReplaceable() bool {
+-	return true
++	return false
+ }
+ 
+ func (c *streamConn) WriterReplaceable() bool {
+diff --git a/protocol/naive/receive_window.go b/protocol/naive/receive_window.go
+new file mode 100644
+index 000000000..f96fd30ee
+--- /dev/null
++++ b/protocol/naive/receive_window.go
+@@ -0,0 +1,130 @@
++package naive
++
++import (
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/byteformats"
++	"github.com/sagernet/sing/common/memory"
++)
++
++// The receive windows of a naive outbound (podkop-engine).
++//
++// All downloads through a server share one HTTP/2 connection (a session). The server sends what the
++// windows allow, one of each stream and one of the session, and what a device has not taken yet
++// stays in Chromium's memory. Chromium's windows for NaiveProxy are 128 MiB for the session and 64 MiB
++// for a stream, on a router as on a computer: on an OpenWrt VM with 256 MB two slow downloads took the
++// process from 7 to 152 MB and stopped the router (lab/runs/2026-12-22-full-review, P2-1).
++//
++// Chromium gives credit back late: once more than half of a window has been read, or on a read 5 s
++// after the last time (SpdySession::IncreaseRecvWindowSize; measured frame by frame,
++// lab/runs/2026-12-22-r35-build/naive.md). So streams nobody reads block all others once they hold half
++// of the session's window: what is left can be used up without the update ever being due. With a
++// stream of half the session, as the library has it, one is enough. Here a stream gets a sixteenth, so
++// that seven unread ones leave the session open; unread_streams.go sees to the eighth.
++//
++// The session gets half of the memory the system can still give when the outbound is made, 8 MiB at
++// least and 64 MiB at most: the other half is for the rest of the router, and for the memory the
++// kernel holds towards the devices. From 512 MiB available on an eighth of the memory is more than
++// those 64 MiB, and then the session gets the eighth, 128 MiB at most, the library's own window. A
++// stream gets 1 MiB at least, as in the transport xhttp (transport/v2rayxhttp/window.go: 256 KiB cost
++// speed on an MT7621, 1 MiB did not), and by its share 8 MiB at most.
++//
++// A stream brings half of its window a round trip, 42 MB/s with 4 MiB and 50 ms. The kernel's receive
++// window, which all streams share, is smaller than that half on the router measured, 1.35 MB on an MT6000
++// (lab/runs/2026-12-19-t3, 7.4), and on OpenWrt with 256 and 512 MB of memory. With 2 GB the kernel gives
++// 2.0 to 2.9 MB, and there one download took 4 MiB for the limit: 38 MB/s at 50 ms instead of 50 with the
++// library's windows (lab/runs/2026-12-22-r35-build/naive-review.md). Hence the eighth.
++const (
++	sessionWindowShare = 2 // the session's window is this part of the memory available,
++	sessionWindowLeast = 8 << 20
++	sessionWindowMost  = 64 << 20  // no more than this,
++	ampleWindowShare   = 8         // or this part of it, where that is more,
++	ampleWindowMost    = 128 << 20 // and no more than this
++	streamWindowShare  = 16        // a stream's window is this part of the session's
++	streamWindowLeast  = 1 << 20
++	windowRounds       = 64 << 10
++	// windowMost: a window of HTTP/2 is below 2 GiB, and Chromium takes neither of two windows when one
++	// is not (it announced its own, 15 and 6 MiB, for 5.7 and 2.8 GiB)
++	windowMost = 1 << 30
++
++	// the windows Chrome announces over QUIC, which cronet-go takes too when it is given none: an
++	// observer of the handshake can read them, so they stay whatever the memory is
++	quicStreamWindow  = 6 << 20
++	quicSessionWindow = 15 << 20
++)
++
++// availableMemory is what the system can still give, 0 where that is not known; a variable for the tests.
++var availableMemory = func() uint64 {
++	return knownMemory(memory.Available(), memory.AvailableAvailable())
++}
++
++// knownMemory tells "nothing left" from "not known": memory.Available is 0 for both. The kernel cuts
++// MemAvailable off at 0, and a container that has used up its limit, page cache included, has 0 too.
++// There the windows have to be the least, not the library's 128 and 64 MiB with nothing watching them.
++func knownMemory(available uint64, known bool) uint64 {
++	if known {
++		return max(available, 1)
++	}
++	return available
++}
++
++type receiveWindows struct {
++	session uint64 // 0: the windows of cronet-go, the memory is not known
++	stream  uint64
++	// bounded tells that a stream has a small part of the session's window, as in the windows made
++	// here. Chrome's over QUIC and those of the configuration leave room for a single unread stream.
++	bounded   bool
++	available uint64 // the memory the windows were made for
++}
++
++// newReceiveWindows are the windows of an outbound made now, its connections to the server being
++// connections (each has a session of its own).
++func newReceiveWindows(options option.NaiveOutboundOptions, connections int, logger log.ContextLogger) receiveWindows {
++	available := availableMemory()
++	// what one connection may take of the memory
++	budget := roundWindow(max(available/sessionWindowShare/uint64(connections), sessionWindowLeast))
++	most := uint64(windowMost)
++	if available > 0 {
++		most = min(most, budget)
++	}
++	configured := func(name string, value *byteformats.MemoryBytes, byDefault uint64) uint64 {
++		window := value.Value()
++		if window == 0 {
++			return byDefault
++		}
++		if window > most {
++			logger.Warn(name, " is ", byteformats.FormatMemoryBytes(window), ", too large for this system: ", byteformats.FormatMemoryBytes(most), " is used")
++			return most
++		}
++		return window
++	}
++	if options.QUIC {
++		return receiveWindows{
++			session:   configured("quic_session_receive_window", options.QUICSessionReceiveWindow, quicSessionWindow),
++			stream:    configured("stream_receive_window", options.ReceiveWindow, quicStreamWindow),
++			available: available,
++		}
++	}
++	if session := configured("stream_receive_window", options.ReceiveWindow, 0); session > 0 {
++		// half of the session's window for a stream, as upstream has it, less a little: a stream of
++		// exactly half blocks the others when it is not read, one below half does not
++		return receiveWindows{session: session, stream: session/2 - session/64, available: available}
++	}
++	if available == 0 || C.IsIos {
++		return receiveWindows{}
++	}
++	// both parts grow with the memory, so the larger of them does too
++	ample := roundWindow(available / ampleWindowShare / uint64(connections))
++	session := max(min(budget, sessionWindowMost), min(ample, ampleWindowMost))
++	return receiveWindows{
++		session:   session,
++		stream:    roundWindow(max(session/streamWindowShare, streamWindowLeast)),
++		bounded:   true,
++		available: available,
++	}
++}
++
++func roundWindow(window uint64) uint64 {
++	return window - window%windowRounds
++}
+diff --git a/protocol/naive/receive_window_test.go b/protocol/naive/receive_window_test.go
+new file mode 100644
+index 000000000..490b5ba97
+--- /dev/null
++++ b/protocol/naive/receive_window_test.go
+@@ -0,0 +1,180 @@
++package naive
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/byteformats"
++	"github.com/sagernet/sing/common/json"
++
++	"github.com/stretchr/testify/require"
++)
++
++const (
++	kiB = 1 << 10
++	miB = 1 << 20
++)
++
++func memoryBytes(t *testing.T, value string) *byteformats.MemoryBytes {
++	var bytes byteformats.MemoryBytes
++	require.NoError(t, json.Unmarshal([]byte(`"`+value+`"`), &bytes))
++	return &bytes
++}
++
++func withAvailableMemory(t *testing.T, available uint64) {
++	read := availableMemory
++	availableMemory = func() uint64 { return available }
++	t.Cleanup(func() { availableMemory = read })
++}
++
++// The session's window is half of the memory available, 8 to 64 MiB, or an eighth of it where that is more,
++// up to 128 MiB. A stream's is a sixteenth of the session's, 1 to 8 MiB, and seven streams nobody reads (three
++// or four where the least of a stream decides) stay below half.
++func TestReceiveWindowsByAvailableMemory(t *testing.T) {
++	for _, test := range []struct {
++		name            string
++		available       uint64
++		connections     int
++		session, stream uint64
++		most            int
++	}{
++		{"nothing left", 1, 1, 8 * miB, miB, 3},
++		{"an x86 VM with 128 MB: 17 MB available", 17 * miB, 1, 8*miB + 512*kiB, miB, 4},
++		{"an MT7621 with 128 MB: 54 MB", 54 * miB, 1, 27 * miB, 1728 * kiB, 7},
++		{"256 MB with files in /tmp: 121 MB", 121 * miB, 1, 60*miB + 512*kiB, 3840 * kiB, 8},
++		{"512 MB: 378 MB", 378 * miB, 1, 64 * miB, 4 * miB, 7},
++		{"512 MB, two connections", 378 * miB, 2, 64 * miB, 4 * miB, 7},
++		{"121 MB, four connections share the half", 121 * miB, 4, 15*miB + 128*kiB, miB, 7},
++		{"1 GB: 880 MB", 880 * miB, 1, 110 * miB, 7040 * kiB, 7},
++		{"an x86 VM with 2 GB: 1909 MB", 1909 * miB, 1, 128 * miB, 8 * miB, 7},
++		{"2 GB, two connections share the eighth", 1909 * miB, 2, 119*miB + 320*kiB, 7616 * kiB, 8},
++		{"2 GB, four connections: 64 MiB each are more", 1909 * miB, 4, 64 * miB, 4 * miB, 7},
++	} {
++		withAvailableMemory(t, test.available)
++		windows := newReceiveWindows(option.NaiveOutboundOptions{}, test.connections, log.NewNOPFactory().Logger())
++		require.Equal(t, test.session, windows.session, test.name)
++		require.Equal(t, test.stream, windows.stream, test.name)
++		require.True(t, windows.bounded, test.name)
++		require.Equal(t, test.most, newUnreadStreams(log.NewNOPFactory().Logger(), windows).most, test.name)
++	}
++	// the memory is not known: the windows of cronet-go, and nothing to watch by
++	withAvailableMemory(t, 0)
++	windows := newReceiveWindows(option.NaiveOutboundOptions{}, 1, log.NewNOPFactory().Logger())
++	require.Zero(t, windows.session)
++	require.Zero(t, windows.stream)
++	require.Nil(t, newUnreadStreams(log.NewNOPFactory().Logger(), windows))
++}
++
++// Over the whole range, with each number of connections: up to 512 MiB available the windows are half of the
++// memory, 8 to 64 MiB, and a sixteenth of that; they never get smaller when there is more memory; from there
++// they grow to 128 and 8 MiB. A window of the configuration may always be as large as the one made here.
++func TestReceiveWindowsOverTheWholeRange(t *testing.T) {
++	const beforeTheEighth, theMost = 512 * miB, 1024 * miB
++	logger := log.NewNOPFactory().Logger()
++	byHand := option.NaiveOutboundOptions{ReceiveWindow: memoryBytes(t, "100 GB")}
++	withAvailableMemory(t, 0) // put back at the end
++	for connections := uint64(1); connections <= option.NaiveMaxInsecureConcurrency; connections++ {
++		sizes := []uint64{1}
++		for available := uint64(511 * kiB); available < 5<<30; available += 511 * kiB {
++			sizes = append(sizes, available)
++		}
++		for _, border := range []uint64{16 * miB, 128 * miB, beforeTheEighth, theMost, beforeTheEighth * connections, theMost * connections} {
++			sizes = append(sizes, border-64*kiB, border-1, border, border+1, border+64*kiB, border+128*kiB)
++		}
++		slices.Sort(sizes)
++		var last receiveWindows
++		for _, available := range sizes {
++			availableMemory = func() uint64 { return available }
++			windows := newReceiveWindows(option.NaiveOutboundOptions{}, int(connections), logger)
++			if windows.session < last.session || windows.stream < last.stream {
++				t.Fatalf("%d connections, %d bytes available: %+v is less than %+v", connections, available, windows, last)
++			}
++			last = windows
++			half := min(max(available/2/connections, 8*miB), 64*miB)
++			half -= half % (64 * kiB)
++			if available <= beforeTheEighth*connections && windows.session != half {
++				t.Fatalf("%d connections, %d bytes available: %d, not half of the memory, %d", connections, available, windows.session, half)
++			}
++			if available >= theMost*connections && windows.session != 128*miB {
++				t.Fatalf("%d connections, %d bytes available: %d, not the most", connections, available, windows.session)
++			}
++			stream := max(windows.session/16, miB)
++			stream -= stream % (64 * kiB)
++			if windows.stream != stream || !windows.bounded {
++				t.Fatalf("%d connections, %d bytes available: %+v, a stream has to have %d", connections, available, windows, stream)
++			}
++			most := uint64(newUnreadStreams(logger, windows).most)
++			if most < 3 || most*windows.stream >= windows.session/2 || (most+1)*windows.stream < windows.session/2 {
++				t.Fatalf("%d connections, %d bytes available: %d unread streams are let be with %+v", connections, available, most, windows)
++			}
++			if most := newReceiveWindows(byHand, int(connections), logger).session; most < windows.session {
++				t.Fatalf("%d connections, %d bytes available: %d at most by hand, %d by itself", connections, available, most, windows.session)
++			}
++		}
++		require.EqualValues(t, 128*miB, last.session)
++		require.EqualValues(t, 8*miB, last.stream)
++	}
++}
++
++// A system with nothing left is not one whose memory is not known: it gets the least windows, and the watch.
++func TestReceiveWindowsWithNothingLeft(t *testing.T) {
++	require.Zero(t, knownMemory(0, false))
++	require.EqualValues(t, 17*miB, knownMemory(17*miB, true))
++	withAvailableMemory(t, knownMemory(0, true))
++	logger := log.NewNOPFactory().Logger()
++	windows := newReceiveWindows(option.NaiveOutboundOptions{}, 1, logger)
++	require.EqualValues(t, 8*miB, windows.session)
++	require.EqualValues(t, miB, windows.stream)
++	require.NotNil(t, newUnreadStreams(logger, windows))
++	windows = newReceiveWindows(option.NaiveOutboundOptions{ReceiveWindow: memoryBytes(t, "128 MB")}, 1, logger)
++	require.EqualValues(t, 8*miB, windows.session)
++}
++
++// A window of the configuration is the session's, and a stream has half of it as upstream has it, but a
++// little less, so that one unread stream is below half. It is no larger than half of the memory available, or 1 GiB.
++func TestReceiveWindowsOfTheConfiguration(t *testing.T) {
++	logger := log.NewNOPFactory().Logger()
++	withAvailableMemory(t, 121*miB)
++	windows := newReceiveWindows(option.NaiveOutboundOptions{ReceiveWindow: memoryBytes(t, "16 MB")}, 1, logger)
++	require.EqualValues(t, 16*miB, windows.session)
++	require.EqualValues(t, 8*miB-256*kiB, windows.stream)
++	require.False(t, windows.bounded)
++	require.Equal(t, 1, newUnreadStreams(logger, windows).most)
++
++	windows = newReceiveWindows(option.NaiveOutboundOptions{ReceiveWindow: memoryBytes(t, "1 GB")}, 1, logger)
++	require.EqualValues(t, 60*miB+512*kiB, windows.session)
++
++	// not above the most of the windows made here only: 100 MB are taken where they are there
++	withAvailableMemory(t, 378*miB)
++	windows = newReceiveWindows(option.NaiveOutboundOptions{ReceiveWindow: memoryBytes(t, "100 MB")}, 1, logger)
++	require.EqualValues(t, 100*miB, windows.session)
++
++	// a window HTTP/2 does not have, on a system with 12 GB available and where the memory is not known
++	for _, available := range []uint64{12 << 30, 0} {
++		withAvailableMemory(t, available)
++		windows = newReceiveWindows(option.NaiveOutboundOptions{ReceiveWindow: memoryBytes(t, "100 GB")}, 1, logger)
++		require.EqualValues(t, 1024*miB, windows.session)
++		require.EqualValues(t, 496*miB, windows.stream)
++	}
++}
++
++// Over QUIC the windows an observer can read are Chrome's, whatever the memory is.
++func TestReceiveWindowsOverQUIC(t *testing.T) {
++	logger := log.NewNOPFactory().Logger()
++	for _, available := range []uint64{0, 17 * miB, 378 * miB} {
++		withAvailableMemory(t, available)
++		windows := newReceiveWindows(option.NaiveOutboundOptions{QUIC: true}, 1, logger)
++		require.EqualValues(t, 15*miB, windows.session)
++		require.EqualValues(t, 6*miB, windows.stream)
++		require.False(t, windows.bounded)
++		require.Equal(t, 1, newUnreadStreams(logger, windows).most)
++	}
++	withAvailableMemory(t, 121*miB)
++	windows := newReceiveWindows(option.NaiveOutboundOptions{
++		QUIC: true, ReceiveWindow: memoryBytes(t, "2 MB"), QUICSessionReceiveWindow: memoryBytes(t, "1 GB"),
++	}, 1, logger)
++	require.EqualValues(t, 60*miB+512*kiB, windows.session)
++	require.EqualValues(t, 2*miB, windows.stream)
++}
+diff --git a/protocol/naive/unread_streams.go b/protocol/naive/unread_streams.go
+new file mode 100644
+index 000000000..7763c5358
+--- /dev/null
++++ b/protocol/naive/unread_streams.go
+@@ -0,0 +1,205 @@
++package naive
++
++import (
++	"net"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/common/byteformats"
++	M "github.com/sagernet/sing/common/metadata"
++)
++
++// Streams nobody reads (podkop-engine).
++//
++// A paused download keeps its part of the session's window, and once the unread ones hold half of it the
++// server may send nothing to any device (receive_window.go). Chromium does not tell how much a stream
++// holds, but the relay of a device reads its stream only when the device's socket has room, so a stream
++// whose relay has not come back for a while holds up to its window. While the streams unread for
++// unreadAfter can hold half of the session's window, the one unread longest is closed: Chromium lets go
++// of its data and the credit returns at once. The device gets what is on its way to it and then the end
++// of the connection; a player or a browser asks for the rest again.
++//
++// Of a small window that many can hold the most at once, and then unreadAfter is too long to wait: ten players
++// that paused together, with a session's window of 8 MiB, left the others 35 s without an answer. So the
++// streams unread for stuckAfter count once the session is seen to stand still: nothing has come on any stream
++// for stuckAfter, and a stream opened before that is still without its first byte.
++//
++// Where the windows are not the ones of this outbound (Chrome's over QUIC, those of the configuration), two
++// unread streams are too many already, and a server that sends little goes on for long beside them. There
++// a stream is closed only when the session stands still, and stuckAfter is enough only if the unread ones can
++// hold all of the window: two devices at 64 KB/s and an idle connection look the same for 10 s.
++//
++// A stream that waits for data is not unread: a router at rest, however many idle connections it has,
++// runs no check.
++
++var (
++	// unreadAfter: the relay of a slow device reads about every 1.1-1.3 MB (half of the router's send
++	// buffer towards it), at 64 KB/s every 20 s at the most (lab/runs/2026-12-05-hy2fc/s6m-512-g1, the
++	// same path). 30 s keeps devices down to about 45 KB/s, as for the streams of Hysteria2 and TUIC in
++	// quic-go (stalled_streams.go of that fork).
++	unreadAfter = 30 * time.Second
++	// stuckAfter: a session whose streams are read stands still for up to 5 s, the time after which
++	// Chromium returns the credit of a small read (kDefaultTimeToBufferSmallWindowUpdates), and the gap to
++	// that read, 4 s for a device at 256 KB/s (s6m, above).
++	stuckAfter = 10 * time.Second
++	// checkInterval: a session that stands still is seen after 10 to 12 s
++	checkInterval = 2 * time.Second
++)
++
++type unreadStreams struct {
++	logger  log.ContextLogger
++	windows receiveWindows
++	started time.Time
++	most    int          // so many unread streams stay below half of the session's window
++	arrived atomic.Int64 // when data last came on any stream, on the clock of now
++	armed   atomic.Bool  // a check is due
++	open    atomic.Int32
++	access  sync.Mutex
++	streams map[*unreadStream]struct{}
++}
++
++// newUnreadStreams watches the streams of an outbound; nil where the windows are not known.
++// With several connections (insecure_concurrency) cronet-go spreads the streams over them, and which
++// stream is on which is not known: they are counted as if on one, so that none of them can block.
++func newUnreadStreams(logger log.ContextLogger, windows receiveWindows) *unreadStreams {
++	if windows.session == 0 || windows.stream == 0 {
++		return nil
++	}
++	return &unreadStreams{
++		logger:  logger,
++		windows: windows,
++		started: time.Now(),
++		most:    int((windows.session/2 - 1) / windows.stream),
++		streams: make(map[*unreadStream]struct{}),
++	}
++}
++
++// now is the time since the start of the watch in nanoseconds, never 0.
++func (w *unreadStreams) now() int64 {
++	return max(int64(time.Since(w.started)), 1)
++}
++
++// unreadStream is what the watch keeps of a stream; the zero value is a stream of no watch.
++type unreadStream struct {
++	watch       *unreadStreams
++	destination M.Socksaddr
++	close       func() error
++	opened      int64
++	answered    atomic.Bool // the first read has ended
++	// since is when the relay took the last data and has not asked for more; 0 while it waits for
++	// data and after the end of the data, streamCut once the stream was closed by the watch
++	since atomic.Int64
++}
++
++const streamCut = -1
++
++// add takes a stream into the watch; closeStream closes it. A nil watch takes none.
++func (w *unreadStreams) add(stream *unreadStream, destination M.Socksaddr, closeStream func() error) {
++	if w == nil {
++		return
++	}
++	stream.watch, stream.destination, stream.close, stream.opened = w, destination, closeStream, w.now()
++	w.access.Lock()
++	w.streams[stream] = struct{}{}
++	w.open.Store(int32(len(w.streams)))
++	w.access.Unlock()
++}
++
++func (s *unreadStream) remove() {
++	w := s.watch
++	if w == nil {
++		return
++	}
++	w.access.Lock()
++	delete(w.streams, s)
++	w.open.Store(int32(len(w.streams)))
++	w.access.Unlock()
++}
++
++// read is a read of the relay.
++func (s *unreadStream) read(reader net.Conn, p []byte) (n int, err error) {
++	w := s.watch
++	if w == nil {
++		return reader.Read(p)
++	}
++	if since := s.since.Load(); since == streamCut || !s.since.CompareAndSwap(since, 0) {
++		return 0, net.ErrClosed
++	}
++	n, err = reader.Read(p)
++	now := w.now()
++	if n > 0 {
++		w.arrived.Store(now)
++	}
++	if !s.answered.Load() {
++		s.answered.Store(true)
++	}
++	if err != nil {
++		return // the server ended it: nothing is held, whatever the device still sends
++	}
++	s.since.CompareAndSwap(0, now)
++	if !w.armed.Load() && int(w.open.Load()) > w.most {
++		w.arm()
++	}
++	return
++}
++
++func (w *unreadStreams) arm() {
++	if w.armed.CompareAndSwap(false, true) {
++		time.AfterFunc(checkInterval, w.check)
++	}
++}
++
++func (w *unreadStreams) check() {
++	// a read that ends from here on arms the next check itself
++	w.armed.Store(false)
++	now := w.now()
++	type unread struct {
++		stream *unreadStream
++		since  int64
++	}
++	var streams []unread
++	waiting := false
++	w.access.Lock()
++	for stream := range w.streams {
++		since := stream.since.Load()
++		switch {
++		case since > 0:
++			streams = append(streams, unread{stream, since})
++		case since == 0 && !stream.answered.Load() && now-stream.opened >= int64(stuckAfter):
++			waiting = true
++		}
++	}
++	w.access.Unlock()
++	if len(streams) > 0 && int(w.open.Load()) > w.most {
++		w.arm()
++	}
++	unreadFor := func(least time.Duration) []unread {
++		return slices.DeleteFunc(slices.Clone(streams), func(u unread) bool { return now-u.since < int64(least) })
++	}
++	stuck := waiting && now-w.arrived.Load() >= int64(stuckAfter)
++	if !stuck && !w.windows.bounded {
++		return
++	}
++	if all := unreadFor(stuckAfter); stuck && (w.windows.bounded || uint64(len(all))*w.windows.stream >= w.windows.session) {
++		streams = all
++	} else {
++		streams = unreadFor(unreadAfter)
++	}
++	excess := len(streams) - w.most
++	if excess <= 0 {
++		return
++	}
++	slices.SortFunc(streams, func(a, b unread) int { return int(min(max(a.since-b.since, -1), 1)) })
++	for _, longest := range streams[:excess] {
++		if !longest.stream.since.CompareAndSwap(longest.since, streamCut) {
++			continue // read again meanwhile
++		}
++		w.logger.Warn("closing the connection to ", longest.stream.destination, ": its device has read nothing for ",
++			time.Duration(now-longest.since).Round(time.Second), ", and the ", len(streams), " connections of this server left unread can hold ",
++			byteformats.FormatMemoryBytes(uint64(len(streams))*w.windows.stream), " of the receive window of ", byteformats.FormatMemoryBytes(w.windows.session), " all share")
++		longest.stream.close()
++	}
++}
+diff --git a/protocol/naive/unread_streams_test.go b/protocol/naive/unread_streams_test.go
+new file mode 100644
+index 000000000..e63f42eb3
+--- /dev/null
++++ b/protocol/naive/unread_streams_test.go
+@@ -0,0 +1,296 @@
++package naive
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"maps"
++	"net"
++	"slices"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// fakeStream is a stream of the server: a read gets what there is, or waits.
++type fakeStream struct {
++	net.Conn
++	data   chan int
++	closed chan struct{}
++}
++
++func (s *fakeStream) Read(p []byte) (int, error) {
++	select {
++	case n := <-s.data:
++		if n == 0 {
++			return 0, io.EOF
++		}
++		return n, nil
++	case <-s.closed:
++		return 0, io.ErrClosedPipe
++	}
++}
++
++type testStream struct {
++	*fakeStream
++	unread unreadStream
++	cut    atomic.Bool
++}
++
++type unreadTest struct {
++	t       *testing.T
++	watch   *unreadStreams
++	streams int
++}
++
++func (u *unreadTest) open() *testStream {
++	u.streams++
++	stream := &testStream{fakeStream: &fakeStream{data: make(chan int, 1<<20), closed: make(chan struct{})}}
++	u.watch.add(&stream.unread, M.ParseSocksaddrHostPort(fmt.Sprintf("d%d.example.org", u.streams), 443), sync.OnceValue(func() error {
++		stream.cut.Store(stream.unread.since.Load() == streamCut)
++		stream.unread.remove()
++		close(stream.closed)
++		return nil
++	}))
++	return stream
++}
++
++// paused is a stream whose device took one piece and nothing since.
++func (u *unreadTest) paused() *testStream {
++	stream := u.open()
++	stream.data <- 1000
++	n, err := stream.unread.read(stream, make([]byte, 1000))
++	require.NoError(u.t, err)
++	require.Equal(u.t, 1000, n)
++	return stream
++}
++
++// device is a stream whose device takes a piece every gap; it is closed with the context.
++func (u *unreadTest) device(ctx context.Context, gap time.Duration) *testStream {
++	stream := u.open()
++	go func() {
++		defer stream.unread.close()
++		for ctx.Err() == nil {
++			stream.data <- 1000
++			if _, err := stream.unread.read(stream, make([]byte, 1000)); err != nil {
++				return
++			}
++			select {
++			case <-time.After(gap):
++			case <-ctx.Done():
++			}
++		}
++	}()
++	return stream
++}
++
++// waiting is a stream whose relay waits for the first byte.
++func (u *unreadTest) waiting() *testStream {
++	stream := u.open()
++	go stream.unread.read(stream, make([]byte, 1000))
++	return stream
++}
++
++func cuts(streams []*testStream) (which []int) {
++	for i, stream := range streams {
++		if stream.cut.Load() {
++			which = append(which, i)
++		}
++	}
++	return
++}
++
++func testUnread(t *testing.T, windows receiveWindows, test func(t *testing.T, u *unreadTest)) {
++	synctest.Test(t, func(t *testing.T) {
++		u := &unreadTest{t: t, watch: newUnreadStreams(log.NewNOPFactory().Logger(), windows)}
++		defer func() {
++			// the reads that wait end
++			u.watch.access.Lock()
++			left := slices.Collect(maps.Keys(u.watch.streams))
++			u.watch.access.Unlock()
++			for _, stream := range left {
++				stream.close()
++			}
++			time.Sleep(time.Minute)
++			synctest.Wait()
++			assert.False(t, u.watch.armed.Load(), "no check is due when nothing is open")
++		}()
++		test(t, u)
++	})
++}
++
++var bounded = receiveWindows{session: 64 * miB, stream: 4 * miB, bounded: true}
++
++// Seven unread downloads stay as long as they like; with the eighth, which would block the others, the
++// one unread longest is closed, once it has not been read for 30 s, and only it.
++func TestUnreadStreamsCutBeyondHalfTheWindow(t *testing.T) {
++	testUnread(t, bounded, func(t *testing.T, u *unreadTest) {
++		var streams []*testStream
++		for i := 0; i < 7; i++ {
++			streams = append(streams, u.paused())
++			time.Sleep(time.Second)
++		}
++		time.Sleep(10 * time.Minute)
++		require.Empty(t, cuts(streams))
++		// the eighth: nothing for 30 s, then the first one goes
++		streams = append(streams, u.paused())
++		time.Sleep(29 * time.Second)
++		require.Empty(t, cuts(streams))
++		time.Sleep(checkInterval + 2*time.Second)
++		require.Equal(t, []int{0}, cuts(streams))
++		time.Sleep(10 * time.Minute)
++		require.Equal(t, []int{0}, cuts(streams))
++		// five more at once: five more go, the longest first
++		for i := 0; i < 5; i++ {
++			streams = append(streams, u.paused())
++		}
++		time.Sleep(36 * time.Second)
++		require.Equal(t, []int{0, 1, 2, 3, 4, 5}, cuts(streams))
++		// a read after the cut ends the relay
++		_, err := streams[0].unread.read(streams[0], make([]byte, 10))
++		require.ErrorIs(t, err, net.ErrClosed)
++	})
++}
++
++// Ten downloads that pause together leave the others nothing of a window of 8 MiB. Once a new connection has
++// waited for 10 s they are closed down to three, not after 30 s. While nobody waits, or while data come,
++// they have their 30 s, and over QUIC they have them unless they can hold all of the window.
++func TestUnreadStreamsCutSoonerWhenTheSessionStandsStill(t *testing.T) {
++	small := receiveWindows{session: 8 * miB, stream: miB, bounded: true}
++	quic := receiveWindows{session: quicSessionWindow, stream: quicStreamWindow}
++	for _, test := range []struct {
++		name          string
++		windows       receiveWindows
++		paused        int
++		waiting, data bool
++		after         time.Duration
++		cut           int
++	}{
++		{"one waits", small, 10, true, false, stuckAfter, 7},
++		// they need not hold all of it: the server may send nothing once half is unread
++		{"one waits, and six hold three quarters", small, 6, true, false, stuckAfter, 3},
++		{"nobody waits", small, 10, false, false, unreadAfter, 7},
++		{"data come", small, 10, true, true, unreadAfter, 7},
++		{"QUIC, all of the window", quic, 3, true, false, stuckAfter, 2},
++		{"QUIC, less than that", quic, 2, true, false, unreadAfter, 1},
++	} {
++		testUnread(t, test.windows, func(t *testing.T, u *unreadTest) {
++			ctx, cancel := context.WithCancel(t.Context())
++			defer cancel()
++			var streams []*testStream
++			for range test.paused {
++				streams = append(streams, u.paused())
++			}
++			if test.waiting {
++				u.waiting()
++			}
++			if test.data {
++				u.device(ctx, time.Second)
++			}
++			time.Sleep(test.after - time.Second)
++			require.Empty(t, cuts(streams), test.name)
++			time.Sleep(checkInterval + 2*time.Second)
++			require.Len(t, cuts(streams), test.cut, test.name)
++			time.Sleep(10 * time.Minute)
++			require.Len(t, cuts(streams), test.cut, test.name)
++		})
++	}
++}
++
++// A device that reads, however slowly, is not cut: 64 KB/s is a read every 20 s, each device at its own
++// time. Nor is a stream that waits for data, whatever their number.
++func TestUnreadStreamsKeepReadersAndIdleConnections(t *testing.T) {
++	testUnread(t, bounded, func(t *testing.T, u *unreadTest) {
++		ctx, cancel := context.WithCancel(t.Context())
++		var streams []*testStream
++		for i := 0; i < 20; i++ {
++			streams = append(streams, u.device(ctx, 20*time.Second))
++			time.Sleep(time.Second)
++		}
++		for i := 0; i < 20; i++ {
++			streams = append(streams, u.waiting())
++		}
++		for i := 0; i < 7; i++ {
++			streams = append(streams, u.paused())
++		}
++		time.Sleep(10 * time.Minute)
++		require.Empty(t, cuts(streams))
++		cancel()
++	})
++}
++
++// A download that has ended while its device still sends (a half-closed connection) holds nothing: it is
++// neither counted nor closed.
++func TestUnreadStreamsPassOverEndedDownloads(t *testing.T) {
++	testUnread(t, bounded, func(t *testing.T, u *unreadTest) {
++		var streams []*testStream
++		for i := 0; i < 20; i++ {
++			stream := u.paused()
++			stream.data <- 0
++			_, err := stream.unread.read(stream, make([]byte, 1000))
++			require.ErrorIs(t, err, io.EOF)
++			streams = append(streams, stream)
++		}
++		for i := 0; i < 7; i++ {
++			streams = append(streams, u.paused())
++		}
++		time.Sleep(10 * time.Minute)
++		require.Empty(t, cuts(streams))
++	})
++}
++
++// A router at rest: many connections that wait for data and none that is unread run no check.
++func TestUnreadStreamsAtRestRunNoCheck(t *testing.T) {
++	testUnread(t, bounded, func(t *testing.T, u *unreadTest) {
++		for i := 0; i < 30; i++ {
++			stream := u.open()
++			stream.data <- 100
++			_, err := stream.unread.read(stream, make([]byte, 100))
++			require.NoError(t, err)
++			go stream.unread.read(stream, make([]byte, 100))
++		}
++		time.Sleep(2 * checkInterval)
++		synctest.Wait()
++		require.False(t, u.watch.armed.Load())
++	})
++}
++
++// Chrome's windows over QUIC: two unread downloads can block the server. The longer one is closed when
++// the session stands still while a new connection waits, and not before.
++func TestUnreadStreamsOverQUICCutOnlyWhenOthersWait(t *testing.T) {
++	quic := receiveWindows{session: quicSessionWindow, stream: quicStreamWindow}
++	testUnread(t, quic, func(t *testing.T, u *unreadTest) {
++		ctx, cancel := context.WithCancel(t.Context())
++		streams := []*testStream{u.paused()}
++		time.Sleep(time.Second)
++		streams = append(streams, u.paused())
++		// an idle session, then one on which data comes
++		time.Sleep(10 * time.Minute)
++		require.Empty(t, cuts(streams))
++		u.device(ctx, time.Second)
++		u.waiting() // a server that is slow to answer
++		time.Sleep(10 * time.Minute)
++		require.Empty(t, cuts(streams))
++		// nothing comes any more, and one waits
++		cancel()
++		time.Sleep(stuckAfter + checkInterval + 2*time.Second)
++		require.Equal(t, []int{0}, cuts(streams))
++		time.Sleep(10 * time.Minute)
++		require.Equal(t, []int{0}, cuts(streams), "one unread stream leaves the session open")
++	})
++	// a single one is never closed, even on a server that does not answer
++	testUnread(t, quic, func(t *testing.T, u *unreadTest) {
++		streams := []*testStream{u.paused()}
++		u.waiting()
++		time.Sleep(10 * time.Minute)
++		require.Empty(t, cuts(streams))
++	})
++}
+-- 
+2.53.0
+

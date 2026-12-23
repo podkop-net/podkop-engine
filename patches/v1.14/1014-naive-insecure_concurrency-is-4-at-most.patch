@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 01:46:47 +0300
+Subject: [PATCH] naive: insecure_concurrency is 4 at most
+
+insecure_concurrency comes from a share link or a subscription as any number, and each connection
+is a whole network stack of Chromium in this process, about 1 MB and two threads at rest. The review
+of podkop-exp-full 0.8.28 measured 49 MB for 50 of them, 257 MB for 300 and 2.5 GB for 3000
+(lab/runs/2026-12-22-full-review, P2): a link is enough to take a router down.
+
+NaiveMaxInsecureConcurrency is 4: the authors of NaiveProxy "strongly recommend against using more
+than 4 connections" (USAGE.txt), because several connections make the tunnel easier to recognise. The
+outbound lowers a larger number to it with a warning, and so does the reader of share links, whose
+warning a program that shows links can pass on to a person.
+
+Checked: a link with insecure-concurrency=300 gives 4 and the warning (TestSchemes; it fails on the
+reader before this change, which passes 300 on). With 300 in the configuration and 12 requests at once
+the server saw 4 connections, 12 before. On an OpenWrt VM with 128 MB and 300 in the configuration the
+process took 15 MB and answered 26 of 26 requests; before, 30 MB, no memory available and not one answer.
+
+Pdk-Patch: 1014
+Pdk-Feature: naive-concurrency
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ common/sharelink/schemes_test.go        | 5 +++++
+ common/sharelink/tlsproxy.go            | 4 ++++
+ docs/configuration/outbound/naive.md    | 2 ++
+ docs/configuration/outbound/naive.zh.md | 2 ++
+ option/naive.go                         | 4 ++++
+ protocol/naive/outbound.go              | 9 ++++++++-
+ 6 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/common/sharelink/schemes_test.go b/common/sharelink/schemes_test.go
+index f8ff93113..db9052276 100644
+--- a/common/sharelink/schemes_test.go
++++ b/common/sharelink/schemes_test.go
+@@ -166,6 +166,11 @@ func TestSchemes(t *testing.T) {
+ 			`{"type":"naive","tag":"n","server":"example.org","server_port":443,"username":"user","password":"pass","insecure_concurrency":2,
+ 			"extra_headers":{"X-A":"one","X-B":"two"},"tls":{"enabled":true,"server_name":"s.example.org"}}`, nil,
+ 		},
++		"naive with more connections than its authors ever advise": {
++			"naive+https://user:pass@example.org?insecure-concurrency=300",
++			`{"type":"naive","server":"example.org","server_port":443,"username":"user","password":"pass","insecure_concurrency":4,"tls":{"enabled":true}}`,
++			[]string{"insecure-concurrency=300 is too high, 4 is used"},
++		},
+ 		"naive over QUIC": {
+ 			"naive+quic://user:pass@example.org:8443",
+ 			`{"type":"naive","server":"example.org","server_port":8443,"username":"user","password":"pass","quic":true,"tls":{"enabled":true}}`, nil,
+diff --git a/common/sharelink/tlsproxy.go b/common/sharelink/tlsproxy.go
+index c4cea4560..76b7c953a 100644
+--- a/common/sharelink/tlsproxy.go
++++ b/common/sharelink/tlsproxy.go
+@@ -46,6 +46,10 @@ func (d *decoder) naive() (any, error) {
+ 	options.Username, options.Password, _ = strings.Cut(user, ":")
+ 	if concurrency := d.query["insecure-concurrency"]; concurrency != "" {
+ 		options.InsecureConcurrency, _ = strconv.Atoi(concurrency)
++		if options.InsecureConcurrency > option.NaiveMaxInsecureConcurrency {
++			d.warn("insecure-concurrency=", options.InsecureConcurrency, " is too high, ", option.NaiveMaxInsecureConcurrency, " is used")
++			options.InsecureConcurrency = option.NaiveMaxInsecureConcurrency
++		}
+ 	}
+ 	if headers := d.query["extra-headers"]; headers != "" {
+ 		// "Name: value" lines
+diff --git a/docs/configuration/outbound/naive.md b/docs/configuration/outbound/naive.md
+index 40b32e2e2..c7e243e29 100644
+--- a/docs/configuration/outbound/naive.md
++++ b/docs/configuration/outbound/naive.md
+@@ -76,6 +76,8 @@ Authentication password.
+ 
+ Number of concurrent tunnel connections. Multiple connections make the tunneling easier to detect through traffic analysis, which defeats the purpose of NaiveProxy's design to resist traffic analysis.
+ 
++podkop-engine: `4` at most, more is lowered to it with a warning. Each connection is a network stack of its own.
++
+ #### extra_headers
+ 
+ Extra headers to send in HTTP requests.
+diff --git a/docs/configuration/outbound/naive.zh.md b/docs/configuration/outbound/naive.zh.md
+index 1efafa442..5d139b5bd 100644
+--- a/docs/configuration/outbound/naive.zh.md
++++ b/docs/configuration/outbound/naive.zh.md
+@@ -76,6 +76,8 @@ icon: material/new-box
+ 
+ 并发隧道连接数。多连接使隧道更容易被流量分析检测，违背 NaiveProxy 抵抗流量分析的设计目的。
+ 
++podkop-engine：最多 `4`，更大的值会被降为 `4` 并输出警告。每个连接都是一个独立的网络栈。
++
+ #### extra_headers
+ 
+ HTTP 请求中发送的额外头部。
+diff --git a/option/naive.go b/option/naive.go
+index eee3c9597..0d2eb534f 100644
+--- a/option/naive.go
++++ b/option/naive.go
+@@ -14,6 +14,10 @@ type NaiveInboundOptions struct {
+ 	InboundTLSOptionsContainer
+ }
+ 
++// NaiveMaxInsecureConcurrency is the most connections a naive outbound opens to its server: the
++// authors of NaiveProxy "strongly recommend against using more than 4 connections" (podkop-engine)
++const NaiveMaxInsecureConcurrency = 4
++
+ type NaiveOutboundOptions struct {
+ 	DialerOptions
+ 	ServerOptions
+diff --git a/protocol/naive/outbound.go b/protocol/naive/outbound.go
+index 6905746c3..b56cc68d6 100644
+--- a/protocol/naive/outbound.go
++++ b/protocol/naive/outbound.go
+@@ -193,6 +193,13 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	default:
+ 		return nil, E.New("unknown quic congestion control: ", options.QUICCongestionControl)
+ 	}
++	// a number that comes from a share link or a subscription: each connection is a network stack of its
++	// own, about 1 MB and two threads at rest, 300 of them 257 MB (podkop-engine)
++	concurrency := options.InsecureConcurrency
++	if concurrency > option.NaiveMaxInsecureConcurrency {
++		logger.Warn("insecure_concurrency ", concurrency, " is too high, ", option.NaiveMaxInsecureConcurrency, " is used")
++		concurrency = option.NaiveMaxInsecureConcurrency
++	}
+ 	// over HTTP/2 the window is the connection's and a stream has half of it, over QUIC each has an option
+ 	streamReceiveWindow, connectionReceiveWindow := options.ReceiveWindow.Value()/2, options.ReceiveWindow.Value()
+ 	if options.QUIC {
+@@ -205,7 +212,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		ServerName:              serverName,
+ 		Username:                options.Username,
+ 		Password:                options.Password,
+-		InsecureConcurrency:     options.InsecureConcurrency,
++		InsecureConcurrency:     concurrency,
+ 		ExtraHeaders:            extraHeaders,
+ 		StreamReceiveWindow:     streamReceiveWindow,
+ 		ConnectionReceiveWindow: connectionReceiveWindow,
+-- 
+2.53.0
+

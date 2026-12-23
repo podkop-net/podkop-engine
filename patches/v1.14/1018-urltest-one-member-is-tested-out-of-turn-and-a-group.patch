@@ -1,0 +1,952 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 03:48:28 +0300
+Subject: [PATCH] urltest: one member is tested out of turn, and a group tells
+ whether its rounds run
+
+A group runs its rounds while connections go through it, and rests otherwise. What the last round found
+stays then: a server that has died since goes on showing its delay for hours. A program that embeds
+sing-box had only tests of its own to ask with, whose URL a hoster may block where those of the group
+work, and nothing told it whether the delay it showed was of a group at rest.
+
+- TestMember has the group that holds a server test it once, as a round does: with the URLs of the
+  group, a second one when the first does not answer, its limits, and the delay as the median of the
+  last rounds. All URL test groups that hold it, themselves or through a group in them, select by the
+  result, the inner ones first, before the answer is given. The answer says what happened: no group
+  holds it, it was left alone, the test is not finished, it failed, or it passed with this delay. A
+  test on a group that is closed in the middle writes nothing and says so.
+- With force somebody waits for the answer: the test is made whatever the rounds do and takes none of the
+  four places the tests of the process share. When a round already waits for a place with a test of the same
+  server and URL, it joins that one, and waits as long.
+- Without force nobody waits, as after a failed test of a client. A server the rounds test is left to them,
+  and such tests go one at a time, so that three of the four places stay with the rounds. A server whose test
+  waits or runs is not taken again, however often it is asked for, and when its turn comes it is left to the
+  rounds if they run by then. Without that turn a client that tests the servers of a rule at rest one after
+  another puts every dead one before the next round of a rule in use: with 60 servers that fail after 0.1 s
+  that round took 1.5 s instead of 1 ms, and the time limits of a test are 5 to 30 s for a server.
+- RoundsRun tells whether an outbound is tested by rounds now. The age of its result does not: in a
+  long round it is older than an interval.
+- ExtraRound is the limit of the rounds nobody asked for: one after a member turned silent in such a
+  test; on request also one an interval while no outbound of the group has a result.
+- NoteTest tells the tester of a connection made past it, so that the next one through the same first
+  server keeps its distance of 2 s.
+
+In the engine only the Clash API calls them, from patch 1019 on.
+
+Checked: the thirteen tests of urltest_one_test.go. Rules were taken out in a copy of the code, one at a time
+(a closed group, a group in a group, their order, the rounds that test the server, those that pass it
+over, the places, the turn, the note of who asked, what is done when the turn comes or the group ends, the
+limit of the extra rounds), and the distance after NoteTest: the test of the rule fails there.
+
+Pdk-Patch: 1018
+Pdk-Feature: urltest-test-member
+Pdk-Zone: groups
+Pdk-Layer: 10
+---
+ protocol/group/urltestgroup/urltest.go        |  23 +-
+ protocol/group/urltestgroup/urltest_dead.go   |   7 +
+ .../group/urltestgroup/urltest_failure.go     |   6 +-
+ .../urltestgroup/urltest_interval_test.go     |   6 +
+ protocol/group/urltestgroup/urltest_one.go    | 228 +++++++++
+ .../group/urltestgroup/urltest_one_test.go    | 473 ++++++++++++++++++
+ protocol/group/urltestgroup/urltest_probe.go  |  12 +
+ .../group/urltestgroup/urltest_r20_test.go    |   2 +-
+ 8 files changed, 744 insertions(+), 13 deletions(-)
+ create mode 100644 protocol/group/urltestgroup/urltest_one.go
+ create mode 100644 protocol/group/urltestgroup/urltest_one_test.go
+
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index 36abb22de..4b57bf0ae 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -382,6 +382,7 @@ type URLTestGroup struct {
+ 	recheck                      atomic.Bool
+ 	lastRound                    atomic.Int64  // when the last round began, since epoch
+ 	roundEnd                     atomic.Int64  // when the last round ended, since epoch; 0: none did (oldestRival)
++	silenced                     atomic.Int64  // when a test out of turn last found a member silent that had answered, since epoch (ExtraRound)
+ 	roundDone                    atomic.Bool   // a round has tested the members (see selectAmong)
+ 	blockRetry                   time.Duration // the delay of the round retryBlock armed last; under updateAccess
+ 	blockRetryTimer              *time.Timer   // that round while it waits; under updateAccess
+@@ -829,7 +830,7 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
+ 	}()
+ 	// the members that stay down rest from the periodic rounds (urltest_dead.go)
+ 	members = g.withoutResting(members, force)
+-	result := urlTestOutboundsOf(ctx, g, g.outbound, g.history, g.logger, members, roundPlan(g.links, g.interval, time.Now()), g.interval, force, wait, concurrency)
++	result := urlTestOutboundsOf(ctx, g, g.outbound, g.history, g.logger, members, roundPlan(g.links, g.interval, time.Now()), g.interval, force, wait, concurrency, probeSlots)
+ 	if ctx.Err() == nil {
+ 		// a round cut short (a delay test of the Clash API that timed out) tested only some
+ 		g.roundDone.Store(true)
+@@ -850,9 +851,11 @@ type urlTestBatch struct {
+ 	// group is the group whose round this is; nil for a test the Clash API asks for of
+ 	// outbounds that are not a group of this kind. What the round finds of a member is
+ 	// written by the group (memberUp, memberDown)
+-	group   *URLTestGroup
+-	logger  log.Logger
+-	batch   *batch.Batch[any]
++	group  *URLTestGroup
++	logger log.Logger
++	batch  *batch.Batch[any]
++	// slots are the places its tests take (probeSlots); nil: none
++	slots   chan struct{}
+ 	checked map[string]bool
+ 	groups  []adapter.OutboundGroup
+ 	wait    bool
+@@ -874,12 +877,13 @@ func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
+ const urlTestConcurrency = 10
+ 
+ func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int) map[string]uint16 {
+-	return urlTestOutboundsOf(ctx, nil, outboundManager, history, logger, outbounds, plan, interval, force, wait, concurrency)
++	return urlTestOutboundsOf(ctx, nil, outboundManager, history, logger, outbounds, plan, interval, force, wait, concurrency, probeSlots)
+ }
+ 
+ // urlTestOutboundsOf is urlTestOutbounds for the round of a group, which writes what the
+-// round finds of its members (nil: the history is written as it is).
+-func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int) map[string]uint16 {
++// round finds of its members (nil: the history is written as it is). The tests take their places
++// among slots.
++func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int, slots chan struct{}) map[string]uint16 {
+ 	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](concurrency))
+ 	testBatch := &urlTestBatch{
+ 		ctx:      ctx,
+@@ -888,6 +892,7 @@ func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManage
+ 		group:    owner,
+ 		logger:   logger,
+ 		batch:    b,
++		slots:    slots,
+ 		checked:  make(map[string]bool),
+ 		wait:     wait,
+ 		result:   make(map[string]uint16),
+@@ -970,14 +975,14 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 			b.checked[tag] = true
+ 			b.batch.Go(tag, func() (any, error) {
+ 				var testResult urlTestResult
+-				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour)
++				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour, b.slots)
+ 				b.storeLinkResult(plan, tag, plan.links[0], testResult.err)
+ 				if testResult.err != nil && !roundEnded(b.ctx) && !serverNotReached(detour, testResult.err) {
+ 					// one URL that does not answer through a member is not the member down; a
+ 					// member whose own server was not reached is (urltest_dead.go)
+ 					if retry := plan.retryLink(b.history, tag); retry != "" {
+ 						b.logger.Debug("outbound ", tag, " did not answer ", plan.links[0], ": ", testResult.err, "; trying ", retry)
+-						testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, retry, detour)
++						testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, retry, detour, b.slots)
+ 						b.storeLinkResult(plan, tag, retry, testResult.err)
+ 					}
+ 				}
+diff --git a/protocol/group/urltestgroup/urltest_dead.go b/protocol/group/urltestgroup/urltest_dead.go
+index 5241b0563..c4a580b3f 100644
+--- a/protocol/group/urltestgroup/urltest_dead.go
++++ b/protocol/group/urltestgroup/urltest_dead.go
+@@ -93,6 +93,13 @@ func (g *URLTestGroup) withoutResting(members []adapter.Outbound, force bool) []
+ 	return tested
+ }
+ 
++// rests tells whether the periodic rounds pass the member over now.
++func (g *URLTestGroup) rests(tag string) bool {
++	g.deadAccess.Lock()
++	defer g.deadAccess.Unlock()
++	return time.Now().Before(g.state(tag).deadUntil) && !g.alive(tag)
++}
++
+ // countDead takes what a round came to for the members it tested: one that has no result
+ // has failed one round more, one that has a result none.
+ func (g *URLTestGroup) countDead(tested []adapter.Outbound) {
+diff --git a/protocol/group/urltestgroup/urltest_failure.go b/protocol/group/urltestgroup/urltest_failure.go
+index 5c9952c26..cb2729e63 100644
+--- a/protocol/group/urltestgroup/urltest_failure.go
++++ b/protocol/group/urltestgroup/urltest_failure.go
+@@ -388,11 +388,11 @@ func (g *URLTestGroup) confirmWith(of func(*memberState) *memberConfirm, tag str
+ // hellos are what operators' DPI freezes, and a small CPU lags under them.
+ var probeSlots = make(chan struct{}, 4)
+ 
+-// testOutbound runs one URL test of detour (probeOutbound) once one of probeSlots is free and
++// testOutbound runs one URL test of detour (probeOutbound) once one of slots is free and
+ // the first server of detour may take a new connection (probes): the waits do not take the
+ // time of the test. A test of detour with link another group runs is waited for instead.
+-func testOutbound(ctx context.Context, manager adapter.OutboundManager, link string, detour adapter.Outbound) (uint16, error) {
+-	return probes.test(ctx, manager, link, detour, probeSlots)
++func testOutbound(ctx context.Context, manager adapter.OutboundManager, link string, detour adapter.Outbound, slots chan struct{}) (uint16, error) {
++	return probes.test(ctx, manager, link, detour, slots)
+ }
+ 
+ // probeOutbound runs one URL test of detour, bounded by the TCP timeout.
+diff --git a/protocol/group/urltestgroup/urltest_interval_test.go b/protocol/group/urltestgroup/urltest_interval_test.go
+index d1ba3ced5..98cccc97b 100644
+--- a/protocol/group/urltestgroup/urltest_interval_test.go
++++ b/protocol/group/urltestgroup/urltest_interval_test.go
+@@ -2,10 +2,12 @@ package urltestgroup
+ 
+ import (
+ 	"context"
++	"maps"
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"os"
++	"slices"
+ 	"sync/atomic"
+ 	"testing"
+ 	"time"
+@@ -67,6 +69,10 @@ func (m *testOutboundManager) Outbound(tag string) (adapter.Outbound, bool) {
+ 	return member, loaded
+ }
+ 
++func (m *testOutboundManager) Outbounds() []adapter.Outbound {
++	return slices.Collect(maps.Values(m.members))
++}
++
+ // The periodic test runs every interval: this group's own result from the previous round is
+ // not fresh any more, while a result another group got within this round is.
+ func TestURLTestFreshness(t *testing.T) {
+diff --git a/protocol/group/urltestgroup/urltest_one.go b/protocol/group/urltestgroup/urltest_one.go
+new file mode 100644
+index 000000000..21a98318d
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_one.go
+@@ -0,0 +1,228 @@
++package urltestgroup
++
++import (
++	"context"
++	"slices"
++	"sync"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/protocol/group"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// One member tested out of turn (podkop-engine).
++//
++// A group no connection goes through runs no rounds, and what its last one found stays for hours: a
++// server that has died since goes on showing its delay. Whoever wants to know of one server (a
++// client of the Clash API, the page of a program that embeds sing-box) had only a test of its own,
++// with a URL that a server's hoster may block while the group's work. Its failure was dropped where
++// the delay is the median of rounds, as one test is no round, and believed where it is not.
++//
++// TestMember has the group test the member as a round does: with its URLs, a second one when the
++// first does not answer, its limits and its median, and what it finds is written as that of a
++// round. The groups that hold the member select by it. It starts no rounds: a group at rest stays
++// at rest, and RoundsRun tells that it is.
++
++// MemberResult is what TestMember came to.
++type MemberResult int
++
++const (
++	// MemberNoGroup: no URL test group holds the outbound, itself or through another group.
++	MemberNoGroup MemberResult = iota
++	// MemberNotTested: the group left it alone and nothing was written. There is no network, the
++	// group is closed, or, without force, its rounds test the member as it is, or another such test
++	// of it waits or runs.
++	MemberNotTested
++	// MemberNotFinished: ctx was over before the test, which goes on and writes what it finds. Or
++	// the group was closed (replaced) in the middle of it, and nothing is written.
++	MemberNotFinished
++	// MemberFailed: the member does not answer, and has no result now.
++	MemberFailed
++	// MemberPassed: the member answers, and has a new result.
++	MemberPassed
++)
++
++// MemberTest is the end of a test of one member.
++type MemberTest struct {
++	Result MemberResult
++	// Delay is the delay the member has now, in milliseconds, when it passed: as after a round,
++	// the median of its last ones.
++	Delay uint16
++}
++
++// TestMember has the URL test group that holds the outbound tag, itself or through a group in it,
++// test it once now. For the tag of a group it is the outbound its connections go to now.
++//
++// With force somebody waits for the answer: the test is made whatever the rounds do, and takes none
++// of their places (probeSlots). Without it, a member the rounds of a group test is left to them,
++// unless they pass it over for having stayed down, and the test waits for its turn (aloneTurn), then
++// for a place.
++func TestMember(ctx context.Context, manager adapter.OutboundManager, tag string, force bool) MemberTest {
++	member, loaded := manager.Outbound(tag)
++	if loaded {
++		tag = group.RealTag(member, N.NetworkTCP)
++		member, loaded = manager.Outbound(tag)
++	}
++	if !loaded {
++		return MemberTest{Result: MemberNoGroup}
++	}
++	groups := holders(manager, tag)
++	if len(groups) == 0 {
++		return MemberTest{Result: MemberNoGroup}
++	}
++	g := groups[0].group
++	if member.Type() == C.TypeBlock || g.closed.Load() || g.networkPaused() {
++		return MemberTest{Result: MemberNotTested}
++	}
++	leftToRounds := func() bool {
++		return !force && slices.ContainsFunc(groups, (*URLTest).roundsRun) &&
++			!slices.ContainsFunc(groups, func(it *URLTest) bool { return it.group.rests(tag) })
++	}
++	if leftToRounds() {
++		return MemberTest{Result: MemberNotTested}
++	}
++	slots := probeSlots
++	if force {
++		slots = nil
++	} else if _, asked := aloneAsked.LoadOrStore(member, true); asked {
++		return MemberTest{Result: MemberNotTested}
++	}
++	var answered bool
++	test := func() MemberTest {
++		if !force {
++			defer aloneAsked.Delete(member)
++			select {
++			case aloneTurn <- struct{}{}:
++				defer func() { <-aloneTurn }()
++			case <-g.ctx.Done():
++				return MemberTest{Result: MemberNotFinished}
++			}
++			if leftToRounds() {
++				return MemberTest{Result: MemberNotTested}
++			}
++		}
++		answered = g.alive(tag)
++		// on the context of the group: a caller that stops waiting does not cut the test
++		delays := urlTestOutboundsOf(g.ctx, g, manager, g.history, g.logger, []adapter.Outbound{member}, roundPlan(g.links, g.interval, time.Now()), g.interval, true, false, 1, slots)
++		if delay, passed := delays[tag]; passed {
++			return MemberTest{Result: MemberPassed, Delay: delay}
++		}
++		if g.ctx.Err() != nil {
++			return MemberTest{Result: MemberNotFinished}
++		}
++		return MemberTest{Result: MemberFailed}
++	}
++	done := make(chan MemberTest, 1)
++	go func() {
++		tested := test()
++		if tested.Result == MemberFailed || tested.Result == MemberPassed {
++			for _, holder := range groups {
++				if answered && tested.Result == MemberFailed {
++					holder.group.silenced.Store(int64(holder.group.now()))
++				}
++				holder.group.performUpdateCheck()
++			}
++		}
++		done <- tested
++	}()
++	select {
++	case tested := <-done:
++		return tested
++	case <-ctx.Done():
++		return MemberTest{Result: MemberNotFinished}
++	}
++}
++
++// aloneTurn is the turn of the tests nobody waits for: one at a time in the whole process, so that they
++// take no more than one of the places of the rounds (probeSlots). A client that tests the servers of a
++// rule at rest one after another has the group test every dead one, each for up to two time limits. All
++// of them waited for the four places at once, which are given in the order of asking, and the next
++// round of a rule in use came after the last: with 60 such servers after 15 times the time of one.
++// aloneAsked are the members whose test waits for it or runs: one for each, however often a client asks.
++var (
++	aloneTurn  = make(chan struct{}, 1)
++	aloneAsked sync.Map
++)
++
++// holders are the URL test groups that hold the outbound tag, themselves or through a group in
++// them (a selector, the group of a tier of fallbacks), each after those it holds: a group chooses
++// by what the groups in it have chosen.
++func holders(manager adapter.OutboundManager, tag string) []*URLTest {
++	outbounds := manager.Outbounds()
++	var found []*URLTest
++	level := []string{tag}
++	// groups do not hold each other in a circle: the count is a bound, not a rule
++	for range outbounds {
++		var above []string
++		for _, detour := range outbounds {
++			holder, isGroup := detour.(adapter.OutboundGroup)
++			if !isGroup || !slices.ContainsFunc(holder.All(), func(it string) bool { return slices.Contains(level, it) }) {
++				continue
++			}
++			above = append(above, detour.Tag())
++			if s, isURLTest := detour.(*URLTest); isURLTest && s.group != nil {
++				found = append(slices.DeleteFunc(found, func(it *URLTest) bool { return it == s }), s)
++			}
++		}
++		if len(above) == 0 {
++			break
++		}
++		level = above
++	}
++	return found
++}
++
++// RoundsRun tells whether the outbound tag is tested by rounds now, one an interval: it is a URL
++// test group, or is held by one, itself or through another group, that a connection went through
++// within its idle_timeout or is open through. When not, what the tests found last stays as it is
++// until a connection comes, however old. How old a result is does not tell it: in a round of many
++// members, some of them silent, the result of a member that answers grows older than an interval. A
++// pause of the network stops the rounds for its time and is no rest.
++func RoundsRun(manager adapter.OutboundManager, tag string) bool {
++	groups := holders(manager, tag)
++	if detour, loaded := manager.Outbound(tag); loaded {
++		if s, isURLTest := detour.(*URLTest); isURLTest && s.group != nil {
++			groups = append(groups, s)
++		}
++	}
++	return slices.ContainsFunc(groups, (*URLTest).roundsRun)
++}
++
++func (s *URLTest) roundsRun() bool {
++	s.group.access.Lock()
++	defer s.group.access.Unlock()
++	return s.group.ticker != nil
++}
++
++// ExtraRound runs a round of the group at rest for somebody who looks at its members and has not
++// asked for one, and tells whether it did. It is the limit of such rounds: each costs a test of
++// every member, and whoever looks at a group whose server is dead would ask for one a minute. One
++// is made when a member has turned silent in a test out of turn (TestMember) since the last round
++// began; with repeat also while no outbound of the group has a result, which is how a group at
++// rest learns that its servers are back. None while the rounds run, and none sooner than an
++// interval after the last. For a group whose connections do not go by its choice (a selector above
++// it is on one of its members), repeat is not worth its cost.
++func (s *URLTest) ExtraRound(repeat bool) bool {
++	g := s.group
++	if g == nil || g.closed.Load() || g.checking.Load() || g.networkPaused() || RoundsRun(s.outbound, s.Tag()) {
++		return false
++	}
++	now, last := int64(g.now()), g.lastRound.Load()
++	if now-last < int64(g.interval) || g.silenced.Load() <= last && !(repeat && !g.anyOutboundAnswers()) {
++		return false
++	}
++	if !g.lastRound.CompareAndSwap(last, now) {
++		return false
++	}
++	go g.CheckOutbounds(g.ctx, false)
++	return true
++}
++
++// NoteTest tells the tester of the process of a connection to the server of detour that was begun
++// at began past it: the test of a client, a probe. The next test through the same first server
++// waits until hopSpacing after it, as after a test of its own (podkop-engine).
++func NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time) {
++	probes.note(firstHop(manager, detour), began)
++}
+diff --git a/protocol/group/urltestgroup/urltest_one_test.go b/protocol/group/urltestgroup/urltest_one_test.go
+new file mode 100644
+index 000000000..0f93f23ce
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_one_test.go
+@@ -0,0 +1,473 @@
++package urltestgroup
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strconv"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++
++	"github.com/stretchr/testify/require"
++)
++
++// asOutbound puts the group into its manager under the tag, as the box has it.
++func asOutbound(group *URLTestGroup, tag string) *URLTest {
++	manager := group.outbound.(*testOutboundManager)
++	s := &URLTest{
++		Adapter:  outbound.NewAdapter(C.TypeURLTest, tag, []string{N.NetworkTCP, N.NetworkUDP}, nil),
++		outbound: manager, group: group, logger: log.NewNOPFactory().NewLogger("urltest"),
++	}
++	for _, member := range group.members {
++		s.all = append(s.all, member.Tag())
++	}
++	manager.members[tag] = s
++	return s
++}
++
++// restRule is a restGroup as an outbound with two test URLs of one server.
++func restRule(t *testing.T, delay time.Duration, members ...*testMember) *URLTest {
++	link, _ := testURL(t, delay)
++	return asOutbound(restGroup(t, link+","+link+"/2", members...), testGroupTag)
++}
++
++func (s *URLTest) testOne(tag string, force bool) MemberTest {
++	return TestMember(context.Background(), s.outbound, tag, force)
++}
++
++// requireOld holds that the result of a member is the one of the last round.
++func requireOld(t *testing.T, group *URLTestGroup, tag string) {
++	t.Helper()
++	result := group.history.LoadURLTestHistory(tag)
++	require.NotNil(t, result)
++	require.Greater(t, time.Since(result.Time), restAge-time.Second)
++}
++
++func requireTCP(t *testing.T, s *URLTest, tag string) {
++	t.Helper()
++	waitSettled(t, s.group)
++	tcp, _ := selectedTags(s.group)
++	require.Equal(t, tag, tcp)
++}
++
++func dialSlowlyRefused(wait time.Duration) func(context.Context, string, M.Socksaddr) (net.Conn, error) {
++	return func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++		select {
++		case <-time.After(wait):
++			return dialRefused(ctx, network, destination)
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		}
++	}
++}
++
++// touch starts the rounds of the group, as a connection does. Its last round is of now, so that none
++// comes within the test.
++func touch(t *testing.T, group *URLTestGroup) {
++	group.interval = time.Hour
++	group.idleTimeout = time.Hour
++	group.started.Store(true)
++	group.lastActive.Store(time.Now())
++	group.Touch()
++	group.access.Lock()
++	defer group.access.Unlock()
++	require.NotNil(t, group.ticker)
++}
++
++// A server that has died while the group rested loses its result, and the group leaves it; one that
++// answers has a result of now. Nothing else is tested and the group goes on resting.
++func TestMemberOutOfTurn(t *testing.T) {
++	dead := newTestMember(C.TypeVLESS, "dead", dialRefused)
++	live := newTestMember(C.TypeVLESS, "live", dialWorking)
++	s := restRule(t, 0, dead, live)
++	require.Equal(t, MemberTest{Result: MemberFailed}, s.testOne("dead", true))
++	require.False(t, s.group.alive("dead"))
++	require.Equal(t, int32(1), dead.dials.Load(), "its server was not reached: no second URL")
++	requireTCP(t, s, "live")
++	requireOld(t, s.group, "live")
++
++	test := s.testOne("live", true)
++	require.Equal(t, MemberPassed, test.Result)
++	result := s.group.history.LoadURLTestHistory("live")
++	require.Equal(t, result.Delay, test.Delay)
++	require.Less(t, time.Since(result.Time), 5*time.Second)
++	require.Equal(t, int32(1), live.dials.Load())
++	require.False(t, RoundsRun(s.outbound, "live"), "no rounds start")
++
++	require.Equal(t, MemberTest{Result: MemberNoGroup}, s.testOne("unknown", true))
++	s.outbound.(*testOutboundManager).members["alone"] = newTestMember(C.TypeVLESS, "alone", dialWorking)
++	require.Equal(t, MemberTest{Result: MemberNoGroup}, s.testOne("alone", true))
++	// the tag of the group: what its connections go through
++	require.Equal(t, MemberPassed, s.testOne(testGroupTag, true).Result)
++	require.Equal(t, int32(2), live.dials.Load())
++}
++
++// One URL of the group that is blocked behind a working server takes nothing away.
++func TestMemberOutOfTurnBlockedURL(t *testing.T) {
++	works, _ := testURL(t, 0)
++	blocked := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
++	t.Cleanup(blocked.Close)
++	for _, links := range []string{works + "," + blocked.URL, blocked.URL + "," + works} {
++		live := newTestMember(C.TypeVLESS, "live", dialWorking)
++		s := asOutbound(restGroup(t, links, live), testGroupTag)
++		require.Equal(t, MemberPassed, s.testOne("live", true).Result)
++	}
++}
++
++// The rule rests on a living server whose delay was renewed, and a third one, not in use and dead,
++// is tested: the rule stays, and does not go to a server that has only its old delay and is dead.
++// (check-design.md 2.1)
++func TestMemberOutOfTurnMovesNoOther(t *testing.T) {
++	live := newTestMember(C.TypeVLESS, "live", dialWorking)
++	gone := newTestMember(C.TypeVLESS, "gone", dialRefused)
++	third := newTestMember(C.TypeVLESS, "third", dialRefused)
++	s := restRule(t, 300*time.Millisecond, live, gone, third)
++	test := s.testOne("live", true)
++	require.Equal(t, MemberPassed, test.Result)
++	require.Greater(t, test.Delay, uint16(260), "slower than the old delay of gone by more than the tolerance")
++	requireTCP(t, s, "live")
++	require.Equal(t, MemberFailed, s.testOne("third", true).Result)
++	requireTCP(t, s, "live")
++}
++
++// Without force the rounds that run test the member, however old its result is: in a round of 100
++// members, 30 of them silent, the results of the others were up to 281 s old at an interval of a
++// minute (check-design.md 2.5). At rest nobody does, and one the rounds pass over is tested too.
++func TestMemberOutOfTurnLeftToTheRounds(t *testing.T) {
++	dead := newTestMember(C.TypeVLESS, "dead", dialRefused)
++	live := newTestMember(C.TypeVLESS, "live", dialWorking)
++	s := restRule(t, 0, live, dead)
++	require.False(t, RoundsRun(s.outbound, testGroupTag))
++	touch(t, s.group)
++	for _, tag := range []string{testGroupTag, "live", "dead"} {
++		require.True(t, RoundsRun(s.outbound, tag), tag)
++	}
++	require.Equal(t, MemberTest{Result: MemberNotTested}, s.testOne("dead", false))
++	require.Zero(t, dead.dials.Load())
++	requireOld(t, s.group, "dead")
++
++	s.group.memberDown("dead", time.Now())
++	dead.dial = dialWorking
++	require.Equal(t, MemberNotTested, s.testOne("dead", false).Result)
++	s.group.deadAccess.Lock()
++	s.group.state("dead").deadUntil = time.Now().Add(time.Hour)
++	s.group.deadAccess.Unlock()
++	require.Equal(t, MemberPassed, s.testOne("dead", false).Result, "the rounds pass it over, and it is back")
++	require.Equal(t, MemberNotTested, s.testOne("dead", false).Result, "they test it again")
++
++	require.Equal(t, MemberPassed, s.testOne("live", true).Result, "with force")
++
++	// nothing for idle_timeout: the group rests
++	idle := restRule(t, 0, newTestMember(C.TypeVLESS, "dead", dialRefused))
++	idle.group.interval, idle.group.idleTimeout = 20*time.Millisecond, time.Millisecond
++	idle.group.started.Store(true)
++	idle.group.lastActive.Store(time.Now())
++	idle.group.Touch()
++	require.Eventually(t, func() bool { return !RoundsRun(idle.outbound, "dead") }, 5*time.Second, 5*time.Millisecond)
++	setResult(idle.group, "dead", 100)
++	require.Equal(t, MemberFailed, idle.testOne("dead", false).Result)
++}
++
++// No network, or a closed group: nothing is tested and nothing written.
++func TestMemberOutOfTurnNotNow(t *testing.T) {
++	dead := newTestMember(C.TypeVLESS, "dead", dialRefused)
++	s := restRule(t, 0, dead)
++	paused := s.group.pause.(*testPause)
++	paused.set(true)
++	require.Equal(t, MemberTest{Result: MemberNotTested}, s.testOne("dead", true))
++	paused.set(false)
++	require.NoError(t, s.group.Close())
++	require.Equal(t, MemberTest{Result: MemberNotTested}, s.testOne("dead", true))
++	require.Zero(t, dead.dials.Load())
++	requireOld(t, s.group, "dead")
++}
++
++// A caller that stops waiting is told so, and the test goes on. A group that is closed in the middle
++// of it (another took its tag) writes nothing, and the caller is not told that the member was
++// tested: the result in the history is the old one (check-design.md 2.7 and 5).
++func TestMemberOutOfTurnNotFinished(t *testing.T) {
++	s := restRule(t, 0, newTestMember(C.TypeVLESS, "dead", dialSlowlyRefused(300*time.Millisecond)))
++	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
++	defer cancel()
++	require.Equal(t, MemberTest{Result: MemberNotFinished}, TestMember(ctx, s.outbound, "dead", true))
++	requireOld(t, s.group, "dead")
++	require.Eventually(t, func() bool { return !s.group.alive("dead") }, 5*time.Second, 5*time.Millisecond)
++
++	s = restRule(t, 0, newTestMember(C.TypeVLESS, "dead", dialSlowlyRefused(300*time.Millisecond)))
++	time.AfterFunc(50*time.Millisecond, func() { s.group.Close() })
++	require.Equal(t, MemberTest{Result: MemberNotFinished}, s.testOne("dead", true))
++	time.Sleep(400 * time.Millisecond)
++	requireOld(t, s.group, "dead")
++}
++
++// The only server of a tier of fallbacks, a group of its own in the group of the rule, dies: the rule
++// goes on to the next tier. With two servers in the tier it goes on with the other one, and does
++// not leave the tier for a moment (check-design.md 2.9).
++func TestMemberOutOfTurnOfAGroupInAGroup(t *testing.T) {
++	for _, tier := range [][]string{{"s1"}, {"s1", "s2"}} {
++		link, _ := testURL(t, 0)
++		history := urltest.NewHistoryStorage()
++		ctx := service.ContextWith[pause.Manager](service.ContextWithPtr(context.Background(), history), &testPause{})
++		manager := &testOutboundManager{members: make(map[string]adapter.Outbound)}
++		old := time.Now().Add(-restAge)
++		build := func(tag string, outbounds, fallbacks []adapter.Outbound) *URLTest {
++			group, err := NewURLTestGroup(ctx, manager, log.NewNOPFactory().Logger(), outbounds, fallbacks, link, "", time.Minute, 50, 0, false)
++			require.NoError(t, err)
++			t.Cleanup(func() { group.Close() })
++			group.tag = tag
++			group.roundDone.Store(true)
++			settle(t, group)
++			return asOutbound(group, tag)
++		}
++		rest := func(tag string, dial func(context.Context, string, M.Socksaddr) (net.Conn, error)) *testMember {
++			member := newTestMember(C.TypeVLESS, tag, dial)
++			manager.members[tag] = member
++			history.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: old, Delay: 100})
++			return member
++		}
++		main, last := rest("main", dialRefused), rest("last", dialWorking)
++		history.StoreURLTestFailure("main", old)
++		var servers []*testMember
++		for _, tag := range tier {
++			servers = append(servers, rest(tag, dialRefused))
++		}
++		nested := build("fallback-1", members(servers...), nil)
++		rule := build("rule", members(main), []adapter.Outbound{nested, last})
++		requireTCP(t, rule, "fallback-1")
++		require.Equal(t, []*URLTest{nested, rule}, holders(manager, "s1"))
++
++		require.Equal(t, MemberFailed, rule.testOne("s1", true).Result)
++		if len(tier) == 1 {
++			requireTCP(t, rule, "last")
++		} else {
++			requireTCP(t, nested, "s2")
++			requireTCP(t, rule, "fallback-1")
++			require.True(t, rule.group.returnedTCP.IsZero(), "it went away and came back")
++		}
++		// the rounds of the rule test the servers of the group in it
++		require.False(t, RoundsRun(manager, "s1"))
++		touch(t, rule.group)
++		require.True(t, RoundsRun(manager, "s1"))
++		require.True(t, RoundsRun(manager, "fallback-1"))
++	}
++}
++
++// A round and the test of one of its members at once: one dial.
++func TestMemberOutOfTurnWithARound(t *testing.T) {
++	dead := newTestMember(C.TypeVLESS, "dead", dialSlowlyRefused(300*time.Millisecond))
++	s := restRule(t, 0, dead)
++	done := make(chan struct{})
++	go func() {
++		s.group.CheckOutbounds(s.group.ctx, true)
++		close(done)
++	}()
++	require.Eventually(t, func() bool { return dead.dials.Load() == 1 }, 5*time.Second, time.Millisecond)
++	require.Equal(t, MemberFailed, s.testOne("dead", true).Result)
++	<-done
++	require.Equal(t, int32(1), dead.dials.Load())
++}
++
++// Silent members hold the places of the tests of the process, each for up to 15 s. A test somebody
++// waits for does not wait behind them; one nobody waits for does.
++func TestMemberOutOfTurnPlaces(t *testing.T) {
++	live := newTestMember(C.TypeVLESS, "live", dialWorking)
++	s := restRule(t, 0, live)
++	for range cap(probeSlots) {
++		probeSlots <- struct{}{}
++	}
++	taken := true
++	release := func() {
++		if taken {
++			taken = false
++			for range cap(probeSlots) {
++				<-probeSlots
++			}
++		}
++	}
++	defer release()
++	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++	defer cancel()
++	require.Equal(t, MemberNotFinished, TestMember(ctx, s.outbound, "live", false).Result)
++	require.Zero(t, live.dials.Load())
++	release()
++	require.Eventually(t, func() bool { return time.Since(s.group.history.LoadURLTestHistory("live").Time) < restAge/2 }, 5*time.Second, time.Millisecond)
++
++	other := newTestMember(C.TypeVLESS, "other", dialWorking)
++	s = restRule(t, 0, other)
++	for range cap(probeSlots) {
++		probeSlots <- struct{}{}
++	}
++	taken = true
++	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++	require.Equal(t, MemberPassed, TestMember(ctx, s.outbound, "other", true).Result)
++}
++
++// A client tests the servers of a rule at rest one by one, and most are silent: the tests of the group
++// that follow take one place at a time, and the round of another rule goes on beside them. A server
++// that is asked for again meanwhile is tested once.
++func TestMemberOutOfTurnLeavesPlacesToTheRounds(t *testing.T) {
++	release := make(chan struct{})
++	var silent []*testMember
++	for i := range 2 * cap(probeSlots) {
++		silent = append(silent, newTestMember(C.TypeVLESS, "silent"+strconv.Itoa(i), func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++			select {
++			case <-release:
++			case <-ctx.Done():
++			}
++			return dialRefused(ctx, network, destination)
++		}))
++	}
++	rest := restRule(t, 0, silent...)
++	results := make(chan MemberResult, 2*len(silent))
++	for range 2 {
++		for _, member := range silent {
++			go func() { results <- rest.testOne(member.Tag(), false).Result }()
++		}
++	}
++	dials := func() (count int32) {
++		for _, member := range silent {
++			count += member.dials.Load()
++		}
++		return
++	}
++	require.Eventually(t, func() bool { return dials() > 0 }, 5*time.Second, time.Millisecond)
++	time.Sleep(50 * time.Millisecond)
++	used := restRule(t, 0, newTestMember(C.TypeVLESS, "live", dialWorking))
++	done := make(chan struct{})
++	go func() {
++		used.group.CheckOutbounds(used.group.ctx, true)
++		close(done)
++	}()
++	var waited bool
++	select {
++	case <-done:
++	case <-time.After(3 * time.Second):
++		waited = true
++	}
++	taken := dials()
++	close(release)
++	<-done
++	require.False(t, waited, "the round waits behind the tests of the client")
++	require.Equal(t, int32(1), taken)
++	count := make(map[MemberResult]int)
++	for range cap(results) {
++		count[<-results]++
++	}
++	require.Equal(t, map[MemberResult]int{MemberFailed: len(silent), MemberNotTested: len(silent)}, count)
++	require.Equal(t, int32(len(silent)), dials())
++}
++
++// A test that waits for its turn is left to the rounds when they begin, and to nobody when the group ends.
++func TestMemberOutOfTurnWaitsForItsTurn(t *testing.T) {
++	aloneTurn <- struct{}{}
++	taken := true
++	defer func() {
++		if taken {
++			<-aloneTurn
++		}
++	}()
++	member := newTestMember(C.TypeVLESS, "dead", dialRefused)
++	closed, touched := restRule(t, 0, member), restRule(t, 0, member)
++	results := make(chan MemberTest, 2)
++	go func() { results <- closed.testOne("dead", false) }()
++	time.Sleep(50 * time.Millisecond)
++	closed.Retire()
++	require.Equal(t, MemberTest{Result: MemberNotFinished}, <-results)
++	go func() { results <- touched.testOne("dead", false) }()
++	time.Sleep(50 * time.Millisecond)
++	touch(t, touched.group)
++	<-aloneTurn
++	taken = false
++	require.Equal(t, MemberTest{Result: MemberNotTested}, <-results)
++	require.Zero(t, member.dials.Load())
++}
++
++// The limit of the rounds nobody asked for. A chosen server that is dead fails every test: there is
++// one round when it turns silent, and no other. With repeat, one an interval while no outbound
++// answers. None while the rounds run.
++func TestExtraRound(t *testing.T) {
++	dead := newTestMember(C.TypeVLESS, "dead", dialRefused)
++	other := newTestMember(C.TypeVLESS, "other", dialWorking)
++	s := restRule(t, 0, dead, other)
++	group := s.group
++	// an hour of asking once a minute: the clock of the group is what moves
++	ago := func(by time.Duration) {
++		group.epoch = group.epoch.Add(-by)
++	}
++	extra := func(repeat bool) bool {
++		ran := s.ExtraRound(repeat)
++		require.Eventually(t, func() bool { return !group.checking.Load() }, 5*time.Second, time.Millisecond)
++		if ran {
++			require.Eventually(t, func() bool { return group.roundEnd.Load() >= group.lastRound.Load() }, 5*time.Second, time.Millisecond)
++			waitSettled(t, group)
++		}
++		return ran
++	}
++	ago(restAge)
++	require.False(t, extra(false), "nothing has changed")
++	require.False(t, extra(true), "an outbound has a result")
++	rounds := 0
++	for range 60 {
++		require.Equal(t, MemberFailed, s.testOne("dead", true).Result)
++		if extra(false) {
++			rounds++
++		}
++		ago(group.interval)
++	}
++	require.Equal(t, 1, rounds)
++	require.Less(t, time.Since(group.history.LoadURLTestHistory("other").Time), 5*time.Minute, "the round tested the other one")
++
++	other.dial = dialRefused
++	require.Equal(t, MemberFailed, s.testOne("other", true).Result)
++	require.True(t, extra(false), "another one has turned silent")
++	require.False(t, extra(true), "within an interval of the last")
++	ago(group.interval)
++	require.False(t, extra(false))
++	require.True(t, extra(true), "none answers")
++	ago(group.interval)
++	other.dial = dialWorking
++	require.True(t, extra(true))
++	ago(group.interval)
++	require.True(t, group.alive("other"))
++	require.False(t, extra(true), "one answers again")
++
++	other.dial = dialRefused
++	require.Equal(t, MemberFailed, s.testOne("other", true).Result)
++	touch(t, group)
++	ago(2 * group.interval)
++	require.False(t, s.ExtraRound(true), "the rounds run")
++}
++
++// A connection to a server that was made past the tester keeps the spacing of the tests of that server.
++func TestNoteTest(t *testing.T) {
++	saved := probes
++	probes = newProber(300 * time.Millisecond)
++	defer func() { probes = saved }()
++	var at atomic.Int64
++	member := newTestMember(C.TypeVLESS, "live", func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++		at.Store(time.Now().UnixNano())
++		return dialWorking(ctx, network, destination)
++	})
++	s := restRule(t, 0, member)
++	began := time.Now()
++	NoteTest(s.outbound, member, began)
++	require.Equal(t, MemberPassed, s.testOne("live", true).Result)
++	require.GreaterOrEqual(t, time.Unix(0, at.Load()).Sub(began), 300*time.Millisecond)
++	NoteTest(s.outbound, member, began) // an earlier one takes nothing away
++	probes.access.Lock()
++	require.True(t, probes.hops[firstHop(s.outbound, member)].After(began.Add(500*time.Millisecond)))
++	probes.access.Unlock()
++}
+diff --git a/protocol/group/urltestgroup/urltest_probe.go b/protocol/group/urltestgroup/urltest_probe.go
+index dc185bbda..35397cb99 100644
+--- a/protocol/group/urltestgroup/urltest_probe.go
++++ b/protocol/group/urltestgroup/urltest_probe.go
+@@ -152,6 +152,18 @@ func (p *prober) reserve(hop any, now time.Time) time.Duration {
+ 	return 0
+ }
+ 
++// note takes a connection through hop that was begun past the prober.
++func (p *prober) note(hop any, began time.Time) {
++	if p.spacing <= 0 {
++		return
++	}
++	p.access.Lock()
++	defer p.access.Unlock()
++	if next := began.Add(p.spacing); next.After(p.hops[hop]) {
++		p.hops[hop] = next
++	}
++}
++
+ func sleepContext(ctx context.Context, wait time.Duration) error {
+ 	timer := time.NewTimer(wait)
+ 	defer timer.Stop()
+diff --git a/protocol/group/urltestgroup/urltest_r20_test.go b/protocol/group/urltestgroup/urltest_r20_test.go
+index f2fb20b30..dfc50a5a0 100644
+--- a/protocol/group/urltestgroup/urltest_r20_test.go
++++ b/protocol/group/urltestgroup/urltest_r20_test.go
+@@ -98,7 +98,7 @@ func TestProbeLimit(t *testing.T) {
+ 		done.Add(1)
+ 		go func() {
+ 			defer done.Done()
+-			_, _ = testOutbound(context.Background(), nil, "http://www.example.com/generate_204", member)
++			_, _ = testOutbound(context.Background(), nil, "http://www.example.com/generate_204", member, probeSlots)
+ 		}()
+ 	}
+ 	require.Eventually(t, func() bool { return now.Load() == int32(cap(probeSlots)) }, 5*time.Second, 10*time.Millisecond)
+-- 
+2.53.0
+

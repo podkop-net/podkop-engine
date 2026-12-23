@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 23:00:01 +0300
+Subject: [PATCH] anytls: a limit for the padding a server may ask for in a
+ session
+
+A padding scheme of 64 KB, the most a frame holds, has room for four thousand records of 1 MiB, each
+of a size sing-anytls takes. One request then sends the server up to 4 GB, and nothing ends that:
+the write of the session outlives the stream that was given up. A server that was only tested by a
+URL test group took all of an uplink of 20 Mbit/s for as long as it was in the group (191 MB in
+100 s), and one in use kept a session with a record of 1 MiB in memory for each connection (45 MB
+after 16 of them, and growing). r34 does the same.
+
+The connection of a session now counts the padding frames written to it. The write that would go
+past 1 MiB fails, which closes the session; a write that contains padding has the TCP timeout (15 s),
+for a server that stops to read. 1 MiB is the largest single record the library takes from a scheme;
+the default scheme makes 10 KB in a session. Data is not counted and has no new deadline.
+
+A server whose scheme asks for more than that in a session does not work any more.
+
+Tests: TestPaddingLimit (without the change five requests send 2.6 GB of padding), TestSessionConnCount,
+TestSessionConnLimit, TestSessionConnStalledServer. The same stand: 3.4 MB in 100 s to a server that is
+only tested, memory of the process at 14 MB at most with one in use.
+
+Pdk-Patch: 1003
+Pdk-Feature: anytls-padding-limit
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ protocol/anytls/outbound.go      |   2 +-
+ protocol/anytls/outbound_test.go |  30 +++++++-
+ protocol/anytls/padding.go       |  99 ++++++++++++++++++++++++++
+ protocol/anytls/padding_test.go  | 118 +++++++++++++++++++++++++++++++
+ 4 files changed, 247 insertions(+), 2 deletions(-)
+ create mode 100644 protocol/anytls/padding.go
+ create mode 100644 protocol/anytls/padding_test.go
+
+diff --git a/protocol/anytls/outbound.go b/protocol/anytls/outbound.go
+index c8d39bb34..743de06b7 100644
+--- a/protocol/anytls/outbound.go
++++ b/protocol/anytls/outbound.go
+@@ -125,7 +125,7 @@ func (h *Outbound) dialOut(ctx context.Context) (net.Conn, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &linkedConn{Conn: conn}, nil
++	return &linkedConn{Conn: &sessionConn{Conn: conn}}, nil
+ }
+ 
+ func (h *Outbound) MultiplexEnabled() bool {
+diff --git a/protocol/anytls/outbound_test.go b/protocol/anytls/outbound_test.go
+index 313484473..585eb081a 100644
+--- a/protocol/anytls/outbound_test.go
++++ b/protocol/anytls/outbound_test.go
+@@ -269,7 +269,7 @@ func TestPaddingSchemeOfTheServer(t *testing.T) {
+ 		"-1 in 32 bits":       lines("4294967295-4294967295"),
+ 		"over a frame":        lines("65536-65536"),
+ 		"over 1 MiB":          lines("1048577-1048577"),
+-		"1 MiB":               lines("1048576-1048576"),
++		"1 MiB in all":        "stop=8\n1=262144-262144\n3=262144-262144\n5=262144-262144",
+ 		"zero":                lines("0-0"),
+ 		"negative":            lines("-500--100") + "\n1=-5",
+ 		"reversed":            lines("500-100"),
+@@ -309,6 +309,34 @@ func TestPaddingSchemeOfTheServer(t *testing.T) {
+ 	}
+ }
+ 
++// A scheme of 500 records of 1 MiB for each packet: the session that would send them ends at
++// the limit, the request that waits for it fails at once, and nothing of the session stays.
++func TestPaddingLimit(t *testing.T) {
++	for _, late := range []bool{false, true} {
++		t.Run(fmt.Sprint("late ", late), func(t *testing.T) {
++			scheme := []byte(lines(strings.TrimSuffix(strings.Repeat("1048576-1048576,", 500), ",")))
++			server := &testServer{scheme: scheme}
++			if late {
++				server = &testServer{lateScheme: scheme}
++			}
++			newTestServer(t, server)
++			outbound := newTestOutbound(t, server)
++			link := newWebServer(t)
++			startAt := time.Now()
++			var failed int
++			for range 5 {
++				if request(t, outbound, link) != nil {
++					failed++
++				}
++			}
++			require.LessOrEqual(t, server.waste.Load(), int64(server.sessions.Load())<<20, "bytes of padding")
++			require.NotZero(t, failed)
++			require.Less(t, time.Since(startAt), 5*time.Second)
++			require.Eventually(t, func() bool { return server.open.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "sessions left")
++		})
++	}
++}
++
+ // Data of more than 65535 bytes in one write, as a burst of UDP packets over TCP makes it,
+ // arrives whole, and the session can be used after it. sing-anytls 0.0.11 wrote the length
+ // modulo 65536, and the server lost its place in the stream.
+diff --git a/protocol/anytls/padding.go b/protocol/anytls/padding.go
+new file mode 100644
+index 000000000..83c3f7200
+--- /dev/null
++++ b/protocol/anytls/padding.go
+@@ -0,0 +1,99 @@
++package anytls
++
++import (
++	"encoding/binary"
++	"net"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	E "github.com/sagernet/sing/common/exceptions"
++)
++
++// The padding of a session has a limit (podkop-engine). The padding scheme is the server's to
++// choose, and one of 64 KB holds four thousand records of 1 MiB, the largest sing-anytls takes:
++// a single request then sends the server 4 GB. Nothing ends such a session when the request is
++// given up, since the write of the session outlives the stream that waits for it, so a server
++// that is only tested keeps the uplink full, and every further request or test leaves one more
++// session with a record of 1 MiB in memory.
++//
++// sessionConn counts the padding (cmdWaste) of the connection of a session and fails the write
++// that goes past paddingLimit, and gives a write that contains padding paddingTimeout, for the
++// server that stops to read. The library closes the session at the first error of a write. The
++// limit is the largest single record sing-anytls takes from a scheme (maxPaddingSize); the
++// default scheme makes 10 KB at most in a session.
++const (
++	paddingLimit   = 1 << 20
++	paddingTimeout = C.TCPTimeout
++)
++
++const (
++	// the password, its SHA-256, and the length of the padding that follows it
++	requestOverhead = 32 + 2
++	frameOverhead   = 7
++	commandWaste    = 0
++)
++
++// sessionConn is written by one goroutine at a time, the holder of the session's write lock.
++type sessionConn struct {
++	net.Conn
++	requestWritten bool
++	header         [frameOverhead]byte
++	headerLen      int
++	// what is left of the data of the frame whose header was the last
++	remaining int
++	padding   int
++	deadline  time.Time
++}
++
++func (c *sessionConn) Write(p []byte) (int, error) {
++	before := c.padding
++	c.count(p)
++	if c.padding == before {
++		return c.Conn.Write(p)
++	}
++	if c.padding > paddingLimit {
++		return 0, E.New("the padding scheme of the server asks for more than ", paddingLimit, " bytes of padding in a session")
++	}
++	limit := time.Now().Add(paddingTimeout)
++	if !c.deadline.IsZero() && c.deadline.Before(limit) {
++		return c.Conn.Write(p)
++	}
++	c.Conn.SetWriteDeadline(limit)
++	defer c.Conn.SetWriteDeadline(c.deadline)
++	return c.Conn.Write(p)
++}
++
++// count follows the frames through p, which may begin and end anywhere in one.
++func (c *sessionConn) count(p []byte) {
++	if !c.requestWritten {
++		// the request is written at once
++		c.requestWritten = true
++		c.padding += max(0, len(p)-requestOverhead)
++		return
++	}
++	for len(p) > 0 {
++		if c.remaining > 0 {
++			n := min(c.remaining, len(p))
++			c.remaining -= n
++			p = p[n:]
++			continue
++		}
++		n := copy(c.header[c.headerLen:], p)
++		c.headerLen += n
++		p = p[n:]
++		if c.headerLen < frameOverhead {
++			return
++		}
++		c.headerLen = 0
++		c.remaining = int(binary.BigEndian.Uint16(c.header[5:]))
++		if c.header[0] == commandWaste {
++			c.padding += c.remaining
++		}
++	}
++}
++
++// SetWriteDeadline is called under the write lock of the session as well.
++func (c *sessionConn) SetWriteDeadline(t time.Time) error {
++	c.deadline = t
++	return c.Conn.SetWriteDeadline(t)
++}
+diff --git a/protocol/anytls/padding_test.go b/protocol/anytls/padding_test.go
+new file mode 100644
+index 000000000..1a19007f8
+--- /dev/null
++++ b/protocol/anytls/padding_test.go
+@@ -0,0 +1,118 @@
++package anytls
++
++import (
++	"bytes"
++	"encoding/binary"
++	"io"
++	"net"
++	"os"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++func testFrame(command byte, length int) []byte {
++	frame := make([]byte, frameOverhead+length)
++	frame[0] = command
++	binary.BigEndian.PutUint32(frame[1:], 1)
++	binary.BigEndian.PutUint16(frame[5:], uint16(length))
++	return frame
++}
++
++// The padding is counted wherever the writes cut the frames, and nothing else is.
++func TestSessionConnCount(t *testing.T) {
++	const commandPSH = 2
++	request := make([]byte, requestOverhead+30)
++	stream := bytes.Join([][]byte{
++		testFrame(4, 60), testFrame(commandPSH, 0), testFrame(commandPSH, 65535), testFrame(commandWaste, 1), testFrame(commandPSH, 500),
++		testFrame(commandWaste, 0), testFrame(commandWaste, 65535), testFrame(3, 0), testFrame(commandWaste, 700),
++	}, nil)
++	for _, size := range []int{1, 2, 6, 7, 8, 13, 500, 1400, 65535, len(stream)} {
++		var written bytes.Buffer
++		conn := &sessionConn{Conn: &recordConn{writer: &written}}
++		_, err := conn.Write(request)
++		require.NoError(t, err)
++		for left := stream; len(left) > 0; {
++			n := min(size, len(left))
++			_, err = conn.Write(left[:n])
++			require.NoError(t, err)
++			left = left[n:]
++		}
++		require.Equal(t, 30+1+65535+700, conn.padding, "writes of %d bytes", size)
++		require.True(t, bytes.Equal(append(bytes.Clone(request), stream...), written.Bytes()))
++	}
++}
++
++// A session stops at the limit, before the write that goes past it, and data has none.
++func TestSessionConnLimit(t *testing.T) {
++	var written bytes.Buffer
++	conn := &sessionConn{Conn: &recordConn{writer: &written}, requestWritten: true}
++	for range 40 {
++		_, err := conn.Write(testFrame(2, 65535))
++		require.NoError(t, err)
++	}
++	var (
++		count int
++		err   error
++	)
++	for err == nil {
++		_, err = conn.Write(testFrame(commandWaste, 65535))
++		count++
++	}
++	require.ErrorContains(t, err, "padding")
++	require.Equal(t, paddingLimit/65535+1, count)
++	require.Equal(t, (40+paddingLimit/65535)*(frameOverhead+65535), written.Len())
++}
++
++type recordConn struct {
++	net.Conn
++	writer    io.Writer
++	deadlines []time.Time
++}
++
++func (c *recordConn) Write(p []byte) (int, error) {
++	return c.writer.Write(p)
++}
++
++func (c *recordConn) SetWriteDeadline(t time.Time) error {
++	c.deadlines = append(c.deadlines, t)
++	return nil
++}
++
++// A write that contains padding ends when the server does not read; one that has a nearer
++// deadline of the library keeps it, and one without padding waits as before.
++func TestSessionConnStalledServer(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		client, server := net.Pipe()
++		defer server.Close()
++		conn := &sessionConn{Conn: client, requestWritten: true}
++		defer conn.Close()
++
++		startAt := time.Now()
++		_, err := conn.Write(testFrame(commandWaste, 100))
++		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
++		require.Equal(t, paddingTimeout, time.Since(startAt))
++
++		startAt = time.Now()
++		conn.SetWriteDeadline(startAt.Add(5 * time.Second))
++		_, err = conn.Write(testFrame(commandWaste, 100))
++		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
++		require.Equal(t, 5*time.Second, time.Since(startAt))
++		conn.SetWriteDeadline(time.Time{})
++
++		startAt = time.Now()
++		written := make(chan error, 1)
++		go func() {
++			_, writeErr := conn.Write(testFrame(2, 100))
++			written <- writeErr
++		}()
++		time.Sleep(time.Hour)
++		synctest.Wait()
++		require.Empty(t, written)
++		_, err = io.ReadFull(server, make([]byte, frameOverhead+100))
++		require.NoError(t, err)
++		require.NoError(t, <-written)
++	})
++}
+-- 
+2.53.0
+

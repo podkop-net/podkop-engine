@@ -1,0 +1,1015 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 23:00:01 +0300
+Subject: [PATCH] anytls: sing-box 1.15's AnyTLS, on SagerNet's sing-anytls
+
+github.com/anytls/sing-anytls v0.0.11 has two faults that sing-box 1.14.10 still carries:
+
+- It takes the sizes of a padding scheme as they come. The scheme is the server's to choose, in the
+  answer to the settings of a session or at any time after it, so a server could end the process with
+  one frame: a size near the end of int64 is a panic ("makeslice: len out of range"), one of 400 MB
+  takes the memory, one of 2 GB and more turns negative on a 32-bit CPU, which is a panic too. It is
+  enough that the server is a member of a URL test group.
+- It writes the length of a data frame modulo 65536. UDP over TCP writes up to 64 waiting packets at
+  once; of 1200 bytes they make more than that, the server loses its place in the stream, the flow
+  gets no answer any more, and the session goes back to the pool for the next connection.
+
+sing-box 1.15 has a library of its own, github.com/sagernet/sing-anytls: sizes under 1 and over
+1 MiB are left out, a write is split into frames of 65535 bytes. This takes protocol/anytls of
+v1.15.0-beta.1 (aefe83afe, 71071ba7e, ce4f96db8), the line of common/urltest that keeps the session
+of a warm-up request for the request that is timed, and that one requirement of go.mod; no other
+dependency moves. Two lines of 1.14.10 stay: the comment about TCP Fast Open, and the user of the
+context in the inbound. The access to private fields of the old library by reflect and unsafe goes
+with it (client_metadata). The configuration is the same.
+
+What changes besides: the sessions are closed at a change of the default interface by the outbound
+itself, the idle ones of an outbound nothing refers to at once and not after 30 s, and the request
+of a stream is written with its first data or read, not in the dial.
+
+One thing is not upstream's (close.go). The end of a stream writes a FIN under the write lock of its
+session, and a write of data that waits in the connection, because the way to the server is dead or the
+server does not read, holds that lock without a limit: the close waits until TCP gives the connection
+up, and without end when the server only does not read. (0.0.11 set the deadline of the FIN before it
+took the lock, r34 closes after 10 s.) Who closes one connection after another waits with it: the
+guard against a shortage of memory closed none of 23 quiet connections in 30 s beside a stuck upload,
+and a URL test group with interrupt_exist_connections made no choice until the old way was back. So
+the stream the outbound returns closes the connection of its session when the close took 5 s, the time
+the library gives the FIN itself. A session carries one stream at a time, so nothing else is lost.
+
+Tests: TestPaddingSchemeOfTheServer (22 schemes, as the first answer and later, with a bound of time
+and memory), TestLargeWrite, TestInterfaceUpdated, TestURLTestOfAnUnreferencedOutbound; with v0.0.11
+20 of 47 fail, two of them because its outbound has no such interface. TestCloseDuringAStuckWrite and
+TestStreamIsReplaceable for the close; without close.go the first hangs. Against r34 in containers on
+an arm64 server: a hostile server ended r34 in 22 of 78 runs (14 of 40 as mipsle under qemu) and this
+one in none; 30 Mbit/s of datagrams of 1200 bytes into 20 Mbit/s broke the flow in 5 of 5 runs with
+r34 and in none here; both directions work with anytls-go 0.0.13, sing-box 1.14.10 and mihomo 1.19.35
+(40 pairs); a change of the uplink, the TLS connections an hour of a tested server (60) and the CPU
+per GB are the same as with r34, the last within a few per cent. The guard closes 23 of 23, the first
+after 6 s, and the group closes its connections after 10 s (r34: 15 s) and goes on choosing.
+
+To drop with the move to sing-box 1.15, close.go when the library gives the write or the close a limit.
+
+Pdk-Patch: 1002
+Pdk-Feature: anytls-lib
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ common/urltest/urltest.go          |   2 +
+ go.mod                             |   2 +-
+ go.sum                             |   4 +-
+ protocol/anytls/client_metadata.go |  64 ----
+ protocol/anytls/close.go           |  83 ++++++
+ protocol/anytls/inbound.go         |  20 +-
+ protocol/anytls/outbound.go        |  73 ++---
+ protocol/anytls/outbound_test.go   | 454 +++++++++++++++++++++++++++++
+ test/go.mod                        |   2 +-
+ test/go.sum                        |   4 +-
+ 10 files changed, 593 insertions(+), 115 deletions(-)
+ delete mode 100644 protocol/anytls/client_metadata.go
+ create mode 100644 protocol/anytls/close.go
+ create mode 100644 protocol/anytls/outbound_test.go
+
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+index 780a3f986..790b2ca43 100644
+--- a/common/urltest/urltest.go
++++ b/common/urltest/urltest.go
+@@ -10,6 +10,7 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	"github.com/sagernet/sing-anytls"
+ 	"github.com/sagernet/sing-box/adapter"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-mux"
+@@ -120,6 +121,7 @@ func URLTest(ctx context.Context, link string, detour N.Dialer) (uint16, error)
+ 	if isMultiplexOutbound && multiplexOutbound.MultiplexEnabled() {
+ 		warmContext := adapter.ContextWithKeepSession(ctx)
+ 		warmContext = mux.ContextWithKeepSession(warmContext)
++		warmContext = anytls.ContextWithKeepSession(warmContext)
+ 		warmContext = contextWithQUICKeepSession(warmContext)
+ 		warmContext = snell.ContextWithKeepSession(warmContext)
+ 		_, err := urlTest(warmContext, link, detour)
+diff --git a/go.mod b/go.mod
+index 981b4181f..bd4daae1f 100644
+--- a/go.mod
++++ b/go.mod
+@@ -4,7 +4,6 @@ go 1.26.0
+ 
+ require (
+ 	filippo.io/age v1.3.1
+-	github.com/anytls/sing-anytls v0.0.11
+ 	github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6
+ 	github.com/caddyserver/zerossl v0.1.5
+ 	github.com/coder/websocket v1.8.14
+@@ -44,6 +43,7 @@ require (
+ 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b
+ 	github.com/sagernet/quic-go v0.61.0-sing-box-mod.16
+ 	github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6
++	github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1
+ 	github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868
+ 	github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04
+ 	github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a
+diff --git a/go.sum b/go.sum
+index 09d85f99f..b9215b449 100644
+--- a/go.sum
++++ b/go.sum
+@@ -28,8 +28,6 @@ github.com/andybalholm/brotli v1.1.0 h1:eLKJA0d02Lf0mVpIDgYnqXcUn0GqVmEFny3VuID1
+ github.com/andybalholm/brotli v1.1.0/go.mod h1:sms7XGricyQI9K10gOSf56VKKWS4oLer58Q+mhRPtnY=
+ github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be h1:9AeTilPcZAjCFIImctFaOjnTIavg87rW78vTPkQqLI8=
+ github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be/go.mod h1:ySMOLuWl6zY27l47sB3qLNK6tF2fkHG55UZxx8oIVo4=
+-github.com/anytls/sing-anytls v0.0.11 h1:w8e9Uj1oP3m4zxkyZDewPk0EcQbvVxb7Nn+rapEx4fc=
+-github.com/anytls/sing-anytls v0.0.11/go.mod h1:7rjN6IukwysmdusYsrV51Fgu1uW6vsrdd6ctjnEAln8=
+ github.com/axiomhq/hyperloglog v0.0.0-20240319100328-84253e514e02 h1:bXAPYSbdYbS5VTy92NIUbeDI1qyggi+JYh5op9IFlcQ=
+ github.com/axiomhq/hyperloglog v0.0.0-20240319100328-84253e514e02/go.mod h1:k08r+Yj1PRAmuayFiRK6MYuR5Ve4IuZtTfxErMIh0+c=
+ github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6 h1:LYSB6VgWzKtNrcxElw3c97BP40Oc7bizKxA9K1Vi/5k=
+@@ -318,6 +316,8 @@ github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b h1:dgnXJ
+ github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b/go.mod h1:8kslHG4VvYNihcco+i6uxIX7qbT8A56T0y5q7U44ZaQ=
+ github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6 h1:LAZcfYky0CCqfleRGw+ooh4/HljQGZ9TVYdQ3aYDRJQ=
+ github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
++github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1 h1:ZzcpfoMH6J7ZSqEdC98mV34gHgj3yTbDJOTyzrlm7bo=
++github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1/go.mod h1:VRKLnj0ObEsN228h+zuzf91p+6sjtYE8SBaLPVsBy5o=
+ github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 h1:G20n8jPbe7OLidQ/QNKQk0BcrgCmqfg7a3DL7vtNsaY=
+ github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868/go.mod h1:XEqEDYRCAYLaoPjZ1ifVWJg5iWAJHL2gOAXe/PM28Cg=
+ github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04 h1:xlWv0DynYUx/8YSRTEmwMndKzwB/42TbACyPNKuFFYw=
+diff --git a/protocol/anytls/client_metadata.go b/protocol/anytls/client_metadata.go
+deleted file mode 100644
+index 09e21195d..000000000
+--- a/protocol/anytls/client_metadata.go
++++ /dev/null
+@@ -1,64 +0,0 @@
+-package anytls
+-
+-import (
+-	"encoding/binary"
+-	"net"
+-	"reflect"
+-	"strings"
+-	"sync"
+-	"unsafe"
+-
+-	"github.com/sagernet/sing/common"
+-
+-	anytls "github.com/anytls/sing-anytls"
+-	"github.com/anytls/sing-anytls/session"
+-)
+-
+-const (
+-	commandSettings = 4
+-	frameHeaderSize = 7
+-)
+-
+-var (
+-	clientSessionField, _   = reflect.TypeFor[anytls.Client]().FieldByName("sessionClient")
+-	streamSessionField, _   = reflect.TypeFor[session.Stream]().FieldByName("sess")
+-	sessionConnLockField, _ = reflect.TypeFor[session.Session]().FieldByName("connLock")
+-	sessionBufferField, _   = reflect.TypeFor[session.Session]().FieldByName("buffer")
+-)
+-
+-func sessionClientOf(client *anytls.Client) *session.Client {
+-	return *(**session.Client)(unsafe.Add(unsafe.Pointer(client), clientSessionField.Offset))
+-}
+-
+-func (h *Outbound) rewriteClientMetadata(conn net.Conn) {
+-	sess := *(**session.Session)(unsafe.Add(unsafe.Pointer(conn.(*session.Stream)), streamSessionField.Offset))
+-	connLock := (*sync.Mutex)(unsafe.Add(unsafe.Pointer(sess), sessionConnLockField.Offset))
+-	bufferPointer := (*[]byte)(unsafe.Add(unsafe.Pointer(sess), sessionBufferField.Offset))
+-	connLock.Lock()
+-	defer connLock.Unlock()
+-	buffer := *bufferPointer
+-	offset := 0
+-	for offset+frameHeaderSize <= len(buffer) {
+-		dataLength := int(binary.BigEndian.Uint16(buffer[offset+5 : offset+7]))
+-		frameEnd := offset + frameHeaderSize + dataLength
+-		if frameEnd > len(buffer) {
+-			return
+-		}
+-		if buffer[offset] == commandSettings {
+-			data := []byte(strings.Join(common.Map(strings.Split(string(buffer[offset+frameHeaderSize:frameEnd]), "\n"), func(line string) string {
+-				if strings.HasPrefix(line, "client=") {
+-					return "client=" + h.clientMetadata
+-				}
+-				return line
+-			}), "\n"))
+-			newBuffer := make([]byte, 0, offset+frameHeaderSize+len(data)+len(buffer)-frameEnd)
+-			newBuffer = append(newBuffer, buffer[:offset+5]...)
+-			newBuffer = binary.BigEndian.AppendUint16(newBuffer, uint16(len(data)))
+-			newBuffer = append(newBuffer, data...)
+-			newBuffer = append(newBuffer, buffer[frameEnd:]...)
+-			*bufferPointer = newBuffer
+-			return
+-		}
+-		offset = frameEnd
+-	}
+-}
+diff --git a/protocol/anytls/close.go b/protocol/anytls/close.go
+new file mode 100644
+index 000000000..90d9b350b
+--- /dev/null
++++ b/protocol/anytls/close.go
+@@ -0,0 +1,83 @@
++package anytls
++
++import (
++	"context"
++	"net"
++	"time"
++
++	"github.com/sagernet/sing/common/bufio"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// The close of a stream while a write of it is stuck (podkop-engine). The end of a stream writes
++// a FIN, under the write lock of its session. A write that waits in the connection, because the way
++// to the server is dead or the server does not read, holds that lock, and sing-anytls gives a write
++// of data no limit: the close would wait until TCP gives the connection up, some 15 minutes on a
++// dead way, and without end when the server only does not read. Those who close may not wait so
++// long: a URL test group that left a member closes its connections one after another, under the lock
++// of its selection when it interrupts them, and so does the guard against a shortage of memory.
++//
++// streamConn gives the close closeTimeout and then closes the connection of the session, which ends
++// the write. Nothing else is lost with it: a session carries one stream at a time. closeTimeout is
++// what the library gives the FIN itself once it has the lock (controlFrameWriteTimeout), and what
++// sing-anytls 0.0.11 gave the stuck write, whose deadline it set before it took the lock.
++const closeTimeout = 5 * time.Second
++
++type streamConn struct {
++	N.ExtendedConn
++	// the connection of the session that carries the stream
++	session net.Conn
++}
++
++func (h *Outbound) dialStream(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
++	stream, err := h.client.DialContext(ctx, destination)
++	if err != nil {
++		return nil, err
++	}
++	address, isLinked := stream.LocalAddr().(*linkedAddr)
++	if !isLinked {
++		return stream, nil
++	}
++	return &streamConn{ExtendedConn: bufio.NewExtendedConn(stream), session: address.session}, nil
++}
++
++func (c *streamConn) Close() error {
++	timer := time.AfterFunc(closeTimeout, func() {
++		c.session.Close()
++	})
++	defer timer.Stop()
++	return c.ExtendedConn.Close()
++}
++
++func (c *streamConn) LocalAddr() net.Addr {
++	return c.session.LocalAddr()
++}
++
++func (c *streamConn) ReaderReplaceable() bool {
++	return true
++}
++
++func (c *streamConn) WriterReplaceable() bool {
++	return true
++}
++
++func (c *streamConn) Upstream() any {
++	return c.ExtendedConn
++}
++
++// linkedConn is what the library gets as the connection of a session. A stream does not tell its
++// session, but it asks the connection of the session for the local address, and that one leads
++// back to the connection.
++type linkedConn struct {
++	net.Conn
++}
++
++type linkedAddr struct {
++	M.Socksaddr
++	session net.Conn
++}
++
++func (c *linkedConn) LocalAddr() net.Addr {
++	return &linkedAddr{Socksaddr: M.SocksaddrFromNet(c.Conn.LocalAddr()), session: c.Conn}
++}
+diff --git a/protocol/anytls/inbound.go b/protocol/anytls/inbound.go
+index 5862bd20e..965d51a56 100644
+--- a/protocol/anytls/inbound.go
++++ b/protocol/anytls/inbound.go
+@@ -5,6 +5,7 @@ import (
+ 	"net"
+ 	"strings"
+ 
++	"github.com/sagernet/sing-anytls"
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/adapter/inbound"
+ 	"github.com/sagernet/sing-box/common/listener"
+@@ -19,9 +20,6 @@ import (
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+-
+-	anytls "github.com/anytls/sing-anytls"
+-	"github.com/anytls/sing-anytls/padding"
+ )
+ 
+ func RegisterInbound(registry *inbound.Registry) {
+@@ -34,7 +32,7 @@ type Inbound struct {
+ 	router    adapter.ConnectionRouterEx
+ 	logger    logger.ContextLogger
+ 	listener  *listener.Listener
+-	service   *anytls.Service
++	service   *anytls.MultiService[string]
+ }
+ 
+ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.AnyTLSInboundOptions) (adapter.Inbound, error) {
+@@ -52,15 +50,12 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 		inbound.tlsConfig = tlsConfig
+ 	}
+ 
+-	paddingScheme := padding.DefaultPaddingScheme
++	var paddingScheme []byte
+ 	if len(options.PaddingScheme) > 0 {
+ 		paddingScheme = []byte(strings.Join(options.PaddingScheme, "\n"))
+ 	}
+ 
+-	service, err := anytls.NewService(anytls.ServiceConfig{
+-		Users: common.Map(options.Users, func(it option.AnyTLSUser) anytls.User {
+-			return anytls.User(it)
+-		}),
++	service, err := anytls.NewMultiService[string](anytls.ServiceOptions{
+ 		PaddingScheme: paddingScheme,
+ 		Handler:       (*inboundHandler)(inbound),
+ 		Logger:        logger,
+@@ -68,6 +63,13 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	err = service.UpdateUsers(
++		common.Map(options.Users, func(it option.AnyTLSUser) string { return it.Name }),
++		common.Map(options.Users, func(it option.AnyTLSUser) string { return it.Password }),
++	)
++	if err != nil {
++		return nil, err
++	}
+ 	inbound.service = service
+ 	inbound.listener = listener.New(listener.Options{
+ 		Context:           ctx,
+diff --git a/protocol/anytls/outbound.go b/protocol/anytls/outbound.go
+index 7d0054890..c8d39bb34 100644
+--- a/protocol/anytls/outbound.go
++++ b/protocol/anytls/outbound.go
+@@ -5,6 +5,7 @@ import (
+ 	"net"
+ 	"os"
+ 
++	"github.com/sagernet/sing-anytls"
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/adapter/outbound"
+ 	"github.com/sagernet/sing-box/common/dialer"
+@@ -17,34 +18,32 @@ import (
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/common/uot"
+-
+-	anytls "github.com/anytls/sing-anytls"
+-	"github.com/anytls/sing-anytls/session"
+ )
+ 
+ func RegisterOutbound(registry *outbound.Registry) {
+ 	outbound.Register[option.AnyTLSOutboundOptions](registry, C.TypeAnyTLS, NewOutbound)
+ }
+ 
+-var _ adapter.OutboundWithMultiplex = (*Outbound)(nil)
++var (
++	_ adapter.OutboundWithMultiplex   = (*Outbound)(nil)
++	_ adapter.InterfaceUpdateListener = (*Outbound)(nil)
++	_ adapter.IdleConnectionKeeper    = (*Outbound)(nil)
++)
+ 
+ type Outbound struct {
+ 	outbound.Adapter
+-	ctx            context.Context
+-	dialer         tls.Dialer
+-	server         M.Socksaddr
+-	tlsConfig      tls.Config
+-	clientOptions  anytls.ClientConfig
+-	clientMetadata string
+-	sessionClient  *session.Client
+-	uotClient      *uot.Client
+-	logger         log.ContextLogger
++	dialer        tls.Dialer
++	server        M.Socksaddr
++	tlsConfig     tls.Config
++	clientOptions anytls.ClientOptions
++	client        *anytls.Client
++	uotClient     *uot.Client
++	logger        log.ContextLogger
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.AnyTLSOutboundOptions) (adapter.Outbound, error) {
+ 	outbound := &Outbound{
+ 		Adapter: outbound.NewAdapterWithDialerOptions(C.TypeAnyTLS, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.DialerOptions),
+-		ctx:     ctx,
+ 		server:  options.ServerOptions.Build(),
+ 		logger:  logger,
+ 	}
+@@ -82,15 +81,15 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 
+ 	outbound.dialer = tls.NewDialer(outboundDialer, tlsConfig)
+ 
+-	outbound.clientOptions = anytls.ClientConfig{
++	outbound.clientOptions = anytls.ClientOptions{
+ 		Password:                 options.Password,
++		ClientMetadata:           options.ClientMetadata,
++		DialOut:                  outbound.dialOut,
+ 		IdleSessionCheckInterval: options.IdleSessionCheckInterval.Build(),
+ 		IdleSessionTimeout:       options.IdleSessionTimeout.Build(),
+ 		MinIdleSession:           options.MinIdleSession,
+-		DialOut:                  outbound.dialOut,
+ 		Logger:                   logger,
+ 	}
+-	outbound.clientMetadata = options.ClientMetadata
+ 	return outbound, nil
+ }
+ 
+@@ -98,33 +97,19 @@ func (h *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	if stage != adapter.StartStateInitialize {
+ 		return nil
+ 	}
+-	client, err := anytls.NewClient(h.ctx, h.clientOptions)
++	client, err := anytls.NewClient(h.clientOptions)
+ 	if err != nil {
+ 		return err
+ 	}
++	h.client = client
+ 	scope.Add(client.Close)
+-	h.sessionClient = sessionClientOf(client)
+ 	h.uotClient = &uot.Client{
+-		Dialer:  anytlsDialer(h.createProxy),
++		Dialer:  anytlsDialer(h.dialStream),
+ 		Version: uot.Version,
+ 	}
+ 	return nil
+ }
+ 
+-func (h *Outbound) createProxy(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
+-	conn, err := h.sessionClient.CreateStream(ctx)
+-	if err != nil {
+-		return nil, err
+-	}
+-	h.rewriteClientMetadata(conn)
+-	err = M.SocksaddrSerializer.WriteAddrPort(conn, destination)
+-	if err != nil {
+-		conn.Close()
+-		return nil, err
+-	}
+-	return conn, nil
+-}
+-
+ type anytlsDialer func(ctx context.Context, destination M.Socksaddr) (net.Conn, error)
+ 
+ func (d anytlsDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+@@ -136,13 +121,29 @@ func (d anytlsDialer) ListenPacket(ctx context.Context, destination M.Socksaddr)
+ }
+ 
+ func (h *Outbound) dialOut(ctx context.Context) (net.Conn, error) {
+-	return h.dialer.DialTLSContext(adapter.ContextForMultiplexSession(ctx), h.server)
++	conn, err := h.dialer.DialTLSContext(adapter.ContextForMultiplexSession(ctx), h.server)
++	if err != nil {
++		return nil, err
++	}
++	return &linkedConn{Conn: conn}, nil
+ }
+ 
+ func (h *Outbound) MultiplexEnabled() bool {
+ 	return true
+ }
+ 
++func (h *Outbound) InterfaceUpdated(ctx context.Context) {
++	h.client.Reset()
++}
++
++func (h *Outbound) SetKeepIdleConnections(keep bool) {
++	h.client.SetKeepIdleConnections(keep)
++}
++
++func (h *Outbound) CloseIdleConnections() {
++	h.client.CloseIdleConnections()
++}
++
+ func (h *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	ctx, metadata := adapter.ExtendContext(ctx)
+ 	metadata.Outbound = h.Tag()
+@@ -150,7 +151,7 @@ func (h *Outbound) DialContext(ctx context.Context, network string, destination
+ 	switch N.NetworkName(network) {
+ 	case N.NetworkTCP:
+ 		h.logger.InfoContext(ctx, "outbound connection to ", destination)
+-		return h.createProxy(ctx, destination)
++		return h.dialStream(ctx, destination)
+ 	case N.NetworkUDP:
+ 		h.logger.InfoContext(ctx, "outbound UoT packet connection to ", destination)
+ 		return h.uotClient.DialContext(ctx, network, destination)
+diff --git a/protocol/anytls/outbound_test.go b/protocol/anytls/outbound_test.go
+new file mode 100644
+index 000000000..313484473
+--- /dev/null
++++ b/protocol/anytls/outbound_test.go
+@@ -0,0 +1,454 @@
++package anytls_test
++
++import (
++	"bytes"
++	"context"
++	"crypto/tls"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"runtime"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	boxTLS "github.com/sagernet/sing-box/common/tls"
++	"github.com/sagernet/sing-box/common/urltest"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing-box/protocol/anytls"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The frames of the AnyTLS protocol, version 2.
++const (
++	frameWaste         = 0
++	frameSYN           = 1
++	framePSH           = 2
++	frameFIN           = 3
++	frameSettings      = 4
++	frameUpdatePadding = 6
++	frameSYNACK        = 7
++	frameServerSetting = 10
++)
++
++// testServer is an AnyTLS server that proxies, and that may send the client any padding scheme.
++type testServer struct {
++	net.Listener
++	// answers the settings of a session, before the server's own
++	scheme []byte
++	// sent when the first stream of a session was answered
++	lateScheme []byte
++
++	sessions atomic.Int32
++	open     atomic.Int32
++	waste    atomic.Int64
++	unknown  atomic.Int32
++}
++
++type testSession struct {
++	*testServer
++	net.Conn
++	access sync.Mutex
++}
++
++func newTestServer(t *testing.T, server *testServer) *testServer {
++	t.Helper()
++	certificate, err := boxTLS.GenerateKeyPair(nil, nil, time.Now, "localhost")
++	require.NoError(t, err)
++	server.Listener, err = tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{*certificate}})
++	require.NoError(t, err)
++	done := make(chan struct{})
++	t.Cleanup(func() {
++		close(done)
++		server.Close()
++	})
++	go func() {
++		for {
++			conn, err := server.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				<-done
++				conn.Close()
++			}()
++			go func() {
++				server.sessions.Add(1)
++				server.open.Add(1)
++				(&testSession{testServer: server, Conn: conn}).serve()
++				conn.Close()
++				server.open.Add(-1)
++			}()
++		}
++	}()
++	return server
++}
++
++func (s *testSession) send(command byte, streamID uint32, data []byte) {
++	frame := make([]byte, 7, 7+len(data))
++	frame[0] = command
++	binary.BigEndian.PutUint32(frame[1:], streamID)
++	binary.BigEndian.PutUint16(frame[5:], uint16(len(data)))
++	s.access.Lock()
++	defer s.access.Unlock()
++	s.Conn.Write(append(frame, data...))
++}
++
++func (s *testSession) serve() {
++	head := make([]byte, 34)
++	_, err := io.ReadFull(s.Conn, head)
++	if err != nil {
++		return
++	}
++	_, err = io.CopyN(io.Discard, s.Conn, int64(binary.BigEndian.Uint16(head[32:])))
++	if err != nil {
++		return
++	}
++	streams := make(map[uint32]net.Conn)
++	defer func() {
++		for _, target := range streams {
++			target.Close()
++		}
++	}()
++	late := s.lateScheme
++	for {
++		var header [7]byte
++		_, err = io.ReadFull(s.Conn, header[:])
++		if err != nil {
++			return
++		}
++		streamID := binary.BigEndian.Uint32(header[1:])
++		data := make([]byte, binary.BigEndian.Uint16(header[5:]))
++		_, err = io.ReadFull(s.Conn, data)
++		if err != nil {
++			return
++		}
++		switch header[0] {
++		case frameWaste:
++			s.waste.Add(int64(len(data)))
++		case frameSettings:
++			if s.scheme != nil {
++				s.send(frameUpdatePadding, 0, s.scheme)
++			}
++			s.send(frameServerSetting, 0, []byte("v=2"))
++		case frameSYN:
++		case framePSH:
++			target := streams[streamID]
++			if target != nil {
++				target.Write(data)
++				continue
++			}
++			destination, err := M.SocksaddrSerializer.ReadAddrPort(bytes.NewReader(data))
++			if err != nil {
++				s.unknown.Add(1)
++				continue
++			}
++			target, err = net.Dial("tcp", destination.String())
++			if err != nil {
++				s.send(frameSYNACK, streamID, []byte(err.Error()))
++				continue
++			}
++			streams[streamID] = target
++			s.send(frameSYNACK, streamID, nil)
++			scheme := late
++			late = nil
++			go func() {
++				buffer := make([]byte, 16384)
++				for {
++					n, readErr := target.Read(buffer)
++					if n > 0 {
++						s.send(framePSH, streamID, buffer[:n])
++						if scheme != nil {
++							s.send(frameUpdatePadding, 0, scheme)
++							scheme = nil
++						}
++					}
++					if readErr != nil {
++						s.send(frameFIN, streamID, nil)
++						return
++					}
++				}
++			}()
++		case frameFIN:
++			target := streams[streamID]
++			if target != nil {
++				target.Close()
++				delete(streams, streamID)
++			}
++		default:
++			s.unknown.Add(1)
++		}
++	}
++}
++
++func newTestOutbound(t *testing.T, server *testServer) adapter.Outbound {
++	t.Helper()
++	address := M.SocksaddrFromNet(server.Addr())
++	outbound, err := anytls.NewOutbound(context.Background(), nil, log.NewNOPFactory().NewLogger("anytls"), "anytls", option.AnyTLSOutboundOptions{
++		ServerOptions: option.ServerOptions{Server: address.AddrString(), ServerPort: address.Port},
++		OutboundTLSOptionsContainer: option.OutboundTLSOptionsContainer{
++			TLS: &option.OutboundTLSOptions{Enabled: true, Insecure: true},
++		},
++		Password: "password",
++	})
++	require.NoError(t, err)
++	scope := adapter.NewScope(context.Background(), log.NewNOPFactory().Logger())
++	require.NoError(t, scope.Start("anytls", outbound.(adapter.Lifecycle), adapter.StartStateInitialize))
++	t.Cleanup(func() { scope.Close() })
++	return outbound
++}
++
++// request asks the web server through the outbound, on a connection of its own.
++func request(t *testing.T, outbound adapter.Outbound, link string) error {
++	t.Helper()
++	client := &http.Client{
++		Timeout: 10 * time.Second,
++		Transport: &http.Transport{
++			DisableKeepAlives: true,
++			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
++				return outbound.DialContext(ctx, network, M.ParseSocksaddr(address))
++			},
++		},
++	}
++	response, err := client.Get(link)
++	if err != nil {
++		return err
++	}
++	defer response.Body.Close()
++	content, err := io.ReadAll(response.Body)
++	if err != nil {
++		return err
++	}
++	require.Equal(t, "ok", string(content))
++	return nil
++}
++
++func newWebServer(t *testing.T) string {
++	t.Helper()
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		io.Copy(io.Discard, r.Body)
++		io.WriteString(w, "ok")
++	}))
++	t.Cleanup(server.Close)
++	return server.URL
++}
++
++// lines is a scheme that says the same of the packets 1 to 7.
++func lines(sizes string) string {
++	var scheme strings.Builder
++	scheme.WriteString("stop=8")
++	for packet := 1; packet < 8; packet++ {
++		fmt.Fprintf(&scheme, "\n%d=%s", packet, sizes)
++	}
++	return scheme.String()
++}
++
++// The padding scheme is the server's to choose, and the client writes with it from the next
++// packet on. No scheme may end the process, take its memory or keep the requests of the same
++// server from being answered, whether it answers the settings of the first session or comes
++// while a session carries traffic. The process of sing-anytls 0.0.11 ended with the first of
++// them ("makeslice: len out of range").
++func TestPaddingSchemeOfTheServer(t *testing.T) {
++	const largest = "9223372036854775807"
++	for name, scheme := range map[string]string{
++		"largest int64":       lines(largest + "-" + largest),
++		"range of int64":      lines("9000000000000000000-" + largest),
++		"400 MB":              lines("400000000-400000001"),
++		"over int32":          lines("2147483648-2147483648"),
++		"over uint32":         lines("4294967296-4294967297"),
++		"-1 in 32 bits":       lines("4294967295-4294967295"),
++		"over a frame":        lines("65536-65536"),
++		"over 1 MiB":          lines("1048577-1048577"),
++		"1 MiB":               lines("1048576-1048576"),
++		"zero":                lines("0-0"),
++		"negative":            lines("-500--100") + "\n1=-5",
++		"reversed":            lines("500-100"),
++		"no numbers":          lines("a-b,-,c,,"),
++		"thousands of 1":      "stop=2\n1=" + strings.TrimSuffix(strings.Repeat("1-1,", 16000), ","),
++		"thousands of checks": "stop=2\n1=" + strings.TrimSuffix(strings.Repeat("c,", 32000), ","),
++		"stop -1":             "stop=-1\n1=100-400\n2=" + largest + "-" + largest,
++		"stop over int64":     "stop=99999999999999999999\n1=100-400",
++		"no stop":             "1=100-400",
++		"line 0 over 1 MiB":   "stop=8\n0=" + largest + "-" + largest,
++		"line 0 a check":      "stop=8\n0=c",
++		"no lines":            "\x00\xff",
++		"empty":               "",
++	} {
++		for _, late := range []bool{false, true} {
++			t.Run(fmt.Sprint(name, ", late ", late), func(t *testing.T) {
++				server := &testServer{scheme: []byte(scheme)}
++				if late {
++					server = &testServer{lateScheme: []byte(scheme)}
++				}
++				newTestServer(t, server)
++				outbound := newTestOutbound(t, server)
++				link := newWebServer(t)
++				var before, after runtime.MemStats
++				runtime.ReadMemStats(&before)
++				startAt := time.Now()
++				for i := range 4 {
++					require.NoError(t, request(t, outbound, link), "request %d", i)
++				}
++				require.Less(t, time.Since(startAt), 5*time.Second)
++				runtime.ReadMemStats(&after)
++				// the padding and what reads it here
++				require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "bytes allocated")
++				require.Zero(t, server.unknown.Load(), "frames the server does not know")
++			})
++		}
++	}
++}
++
++// Data of more than 65535 bytes in one write, as a burst of UDP packets over TCP makes it,
++// arrives whole, and the session can be used after it. sing-anytls 0.0.11 wrote the length
++// modulo 65536, and the server lost its place in the stream.
++func TestLargeWrite(t *testing.T) {
++	server := newTestServer(t, &testServer{})
++	outbound := newTestOutbound(t, server)
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	go func() {
++		conn, err := listener.Accept()
++		if err != nil {
++			return
++		}
++		defer conn.Close()
++		io.Copy(conn, conn)
++	}()
++	conn, err := outbound.DialContext(context.Background(), N.NetworkTCP, M.SocksaddrFromNet(listener.Addr()))
++	require.NoError(t, err)
++	defer conn.Close()
++	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
++	for _, size := range []int{65535, 65536, 64 * 1210, 3*65535 + 1} {
++		sent := bytes.Repeat([]byte{1, 2, 3, 4, 5, 6, 7}, size/7+1)[:size]
++		n, err := conn.Write(sent)
++		require.NoError(t, err)
++		require.Equal(t, size, n)
++		received := make([]byte, size)
++		_, err = io.ReadFull(conn, received)
++		require.NoError(t, err, "%d bytes in one write", size)
++		require.True(t, bytes.Equal(sent, received), "%d bytes in one write", size)
++	}
++	require.Zero(t, server.unknown.Load())
++}
++
++// A close does not wait for an upload the server takes nothing of any more: the write that is
++// stuck in the connection of the session ends with it. sing-anytls 0.0.11 did so after 10 s; its
++// successor waits for the write lock until TCP gives the connection up.
++func TestCloseDuringAStuckWrite(t *testing.T) {
++	server := newTestServer(t, &testServer{})
++	outbound := newTestOutbound(t, server)
++	// the target never reads, so neither does the server
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	conn, err := outbound.DialContext(context.Background(), N.NetworkTCP, M.SocksaddrFromNet(listener.Addr()))
++	require.NoError(t, err)
++	var written atomic.Int64
++	writeEnded := make(chan error, 1)
++	go func() {
++		for {
++			n, writeErr := conn.Write(make([]byte, 32768))
++			written.Add(int64(n))
++			if writeErr != nil {
++				writeEnded <- writeErr
++				return
++			}
++		}
++	}()
++	for before := int64(-1); before != written.Load(); time.Sleep(time.Second) {
++		before = written.Load()
++	}
++	require.NotZero(t, written.Load())
++
++	startAt := time.Now()
++	closed := make(chan struct{})
++	go func() {
++		conn.Close()
++		close(closed)
++	}()
++	select {
++	case <-closed:
++		t.Log("closed after ", time.Since(startAt).Round(time.Millisecond))
++	case <-time.After(15 * time.Second):
++		t.Fatal("the close waits for the stuck write")
++	}
++	select {
++	case err = <-writeEnded:
++		require.Error(t, err)
++	case <-time.After(5 * time.Second):
++		t.Fatal("the write is still stuck")
++	}
++}
++
++// What the outbound returns is passed over by a copy, tells that its request is not written yet,
++// and has the address of the connection to the server.
++func TestStreamIsReplaceable(t *testing.T) {
++	server := newTestServer(t, &testServer{})
++	outbound := newTestOutbound(t, server)
++	target := M.ParseSocksaddr(strings.TrimPrefix(newWebServer(t), "http://"))
++	conn, err := outbound.DialContext(context.Background(), N.NetworkTCP, target)
++	require.NoError(t, err)
++	defer conn.Close()
++	require.IsType(t, (*net.TCPAddr)(nil), conn.LocalAddr())
++	require.Equal(t, server.Addr().String(), conn.RemoteAddr().String())
++	require.True(t, N.NeedHandshakeForWrite(conn))
++	writer := N.UnwrapWriter(conn)
++	require.NotEqual(t, any(conn), any(writer))
++	require.Implements(t, (*N.ExtendedWriter)(nil), writer)
++	require.Implements(t, (*N.ReadWaiter)(nil), N.UnwrapReader(conn))
++	_, err = conn.Write(nil)
++	require.NoError(t, err)
++	require.False(t, N.NeedHandshakeForWrite(conn))
++}
++
++// The sessions of the old uplink end with it: what is open is closed, and the next connection
++// makes a session of its own.
++func TestInterfaceUpdated(t *testing.T) {
++	server := newTestServer(t, &testServer{})
++	outbound := newTestOutbound(t, server)
++	link := newWebServer(t)
++	require.NoError(t, request(t, outbound, link))
++	require.NoError(t, request(t, outbound, link))
++	require.EqualValues(t, 1, server.sessions.Load(), "the second request takes the idle session")
++	listener, isListener := outbound.(adapter.InterfaceUpdateListener)
++	require.True(t, isListener)
++	listener.InterfaceUpdated(context.Background())
++	require.Eventually(t, func() bool { return server.open.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
++	require.NoError(t, request(t, outbound, link))
++	require.EqualValues(t, 2, server.sessions.Load())
++}
++
++// A URL test of an outbound nothing refers to makes one session, not two: the one its first
++// request opened is kept for the second, whose time counts, and closed after it.
++func TestURLTestOfAnUnreferencedOutbound(t *testing.T) {
++	server := newTestServer(t, &testServer{})
++	outbound := newTestOutbound(t, server)
++	link := newWebServer(t)
++	keeper, isKeeper := outbound.(adapter.IdleConnectionKeeper)
++	require.True(t, isKeeper)
++	keeper.SetKeepIdleConnections(false)
++	_, err := urltest.URLTest(context.Background(), link, outbound)
++	require.NoError(t, err)
++	require.EqualValues(t, 1, server.sessions.Load())
++	require.Eventually(t, func() bool { return server.open.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
++
++	keeper.SetKeepIdleConnections(true)
++	for range 2 {
++		_, err = urltest.URLTest(context.Background(), link, outbound)
++		require.NoError(t, err)
++	}
++	require.EqualValues(t, 2, server.sessions.Load(), "a referenced one keeps its session")
++	require.EqualValues(t, 1, server.open.Load())
++}
+diff --git a/test/go.mod b/test/go.mod
+index d99cef657..89730e58b 100644
+--- a/test/go.mod
++++ b/test/go.mod
+@@ -35,7 +35,6 @@ require (
+ 	github.com/anchore/go-lzo v0.1.0 // indirect
+ 	github.com/andybalholm/brotli v1.1.0 // indirect
+ 	github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be // indirect
+-	github.com/anytls/sing-anytls v0.0.11 // indirect
+ 	github.com/axiomhq/hyperloglog v0.0.0-20240319100328-84253e514e02 // indirect
+ 	github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6 // indirect
+ 	github.com/caddyserver/zerossl v0.1.5 // indirect
+@@ -151,6 +150,7 @@ require (
+ 	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.1 // indirect
+ 	github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077 // indirect
+ 	github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b // indirect
++	github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1 // indirect
+ 	github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 // indirect
+ 	github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04 // indirect
+ 	github.com/sagernet/sing-openconnect v0.1.1-0.20261217090357-61861c9f342a // indirect
+diff --git a/test/go.sum b/test/go.sum
+index a5c36eef4..3d430f560 100644
+--- a/test/go.sum
++++ b/test/go.sum
+@@ -24,8 +24,6 @@ github.com/andybalholm/brotli v1.1.0 h1:eLKJA0d02Lf0mVpIDgYnqXcUn0GqVmEFny3VuID1
+ github.com/andybalholm/brotli v1.1.0/go.mod h1:sms7XGricyQI9K10gOSf56VKKWS4oLer58Q+mhRPtnY=
+ github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be h1:9AeTilPcZAjCFIImctFaOjnTIavg87rW78vTPkQqLI8=
+ github.com/anmitsu/go-shlex v0.0.0-20200514113438-38f4b401e2be/go.mod h1:ySMOLuWl6zY27l47sB3qLNK6tF2fkHG55UZxx8oIVo4=
+-github.com/anytls/sing-anytls v0.0.11 h1:w8e9Uj1oP3m4zxkyZDewPk0EcQbvVxb7Nn+rapEx4fc=
+-github.com/anytls/sing-anytls v0.0.11/go.mod h1:7rjN6IukwysmdusYsrV51Fgu1uW6vsrdd6ctjnEAln8=
+ github.com/axiomhq/hyperloglog v0.0.0-20240319100328-84253e514e02 h1:bXAPYSbdYbS5VTy92NIUbeDI1qyggi+JYh5op9IFlcQ=
+ github.com/axiomhq/hyperloglog v0.0.0-20240319100328-84253e514e02/go.mod h1:k08r+Yj1PRAmuayFiRK6MYuR5Ve4IuZtTfxErMIh0+c=
+ github.com/caddyserver/certmagic v0.25.3-0.20260421143802-60d9d8b415d6 h1:LYSB6VgWzKtNrcxElw3c97BP40Oc7bizKxA9K1Vi/5k=
+@@ -321,6 +319,8 @@ github.com/sagernet/quic-go v0.61.0-sing-box-mod.16 h1:lbYSW7JcDaNnBKIc6x4c8FHGr
+ github.com/sagernet/quic-go v0.61.0-sing-box-mod.16/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
+ github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6 h1:LAZcfYky0CCqfleRGw+ooh4/HljQGZ9TVYdQ3aYDRJQ=
+ github.com/sagernet/sing v0.9.7-0.20261215065025-7151e5119da6/go.mod h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo=
++github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1 h1:ZzcpfoMH6J7ZSqEdC98mV34gHgj3yTbDJOTyzrlm7bo=
++github.com/sagernet/sing-anytls v0.0.0-20261130041010-3d7db6ab4eb1/go.mod h1:VRKLnj0ObEsN228h+zuzf91p+6sjtYE8SBaLPVsBy5o=
+ github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868 h1:G20n8jPbe7OLidQ/QNKQk0BcrgCmqfg7a3DL7vtNsaY=
+ github.com/sagernet/sing-cloudflared v0.1.4-0.20261215151234-52a3a5dde868/go.mod h1:XEqEDYRCAYLaoPjZ1ifVWJg5iWAJHL2gOAXe/PM28Cg=
+ github.com/sagernet/sing-mux v0.3.10-0.20261130041420-bc4e03cf6f04 h1:xlWv0DynYUx/8YSRTEmwMndKzwB/42TbACyPNKuFFYw=
+-- 
+2.53.0
+

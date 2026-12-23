@@ -1,0 +1,1904 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 21:04:06 +0300
+Subject: [PATCH] ssh: a server that has fallen silent is left after 30 s, a
+ limit for the opening of one connection
+
+Every connection of the outbound is a channel of one SSH connection, and nothing asked whether the
+server was still there. When the way dropped that connection without a word, every request failed
+until the kernel gave up its retransmissions: 952 to 963 s, while a second engine started beside it
+connected at once. client.Dial, which opens a channel, had no limit and did not know its context, and
+the session in use was read without the lock when the network changed and at the end.
+
+After 15 s without a byte the server is asked keepalive@openssh.com, which every server has to answer
+(RFC 4254, section 4); any byte counts as an answer. While no connection is open nothing is sent. A
+question once sent is followed to its end although nothing is open any more, and a channel whose
+caller has gone stays counted until the server answers it: a client that opens one connection at a
+time and gives each up would otherwise never let the watch finish.
+
+No answer within 15 s means two things. The way is gone, or the server is busy: OpenSSH and dropbear
+look up the name of a destination in the thread that serves the session, and with a DNS server that
+does not answer they say nothing for the whole of it, one name after the other. TCP_INFO tells them
+apart: the TCP of a busy server confirms the question. When it confirms nothing the session is closed
+(30 s after the last byte); when it does, the server gets 30 s more for each name it may be looking
+up, ten at most, so a server silent for longer than 330 s loses its session. Confirms nothing means
+data in flight, or three window probes of the kernel nobody answered, and no confirmation since the
+question: with the address of the connection gone from this host (a PPPoE line dialled again) nothing is
+in flight either. Where the kernel cannot tell, the session ends after the 45 s of an OpenSSH client:
+not on Linux, and through another outbound, whose proxy confirms whether the SSH server behind it
+lives or not.
+
+The opening of one connection gets 20 s, longer than the answer to the question: a session found dead
+by the first connection after a rest is replaced, and the connection opened again in the new one,
+while its caller still waits. The 20 s hold for a destination that does not answer, not for one that
+waits behind others: SSH works off in turn what it gets, so the answer to a question that was sent after
+the opening says that the server has come past it. The server is asked 14 s after the opening, and the
+opening is given up 5 s after its answer. With a server whose first nameserver is dead a name takes 5 s,
+and four at once would be given up for ever. A session is closed for silence only and never because
+one destination does not answer.
+
+One dial now serves all who wait for a session, and its failure is the failure of all: they used to
+dial one after the other under the lock, so that with a server that is not there the last of twenty
+waited for twenty dials. The session is read under a lock that is never held over a dial. A dial given
+up between the last byte of the login and its return ended the process with a nil pointer (r34 too, for
+a goroutine that starts late): the goroutine that waits for the end of the session has a variable of its
+own.
+
+Tests: with r34's outbound.go TestSilentDrop, TestSilentAfterRest (dead after 20 minutes),
+TestDeadDestination, TestUnreachable, TestDialOutlivesItsCaller, TestDialGivenUpAtItsEnd,
+TestSessionEndsWhileOpening and TestInterfaceUpdatedWhileOpening (a data race) fail. TestSlowServer:
+everybody behind slow names is served, the dead destination is given up. TestKernelTCPStateClosedWindow
+and the other tests of TCP_INFO drop packets with a socket filter and are skipped without
+CAP_NET_ADMIN. Against OpenSSH 10.0 and dropbear in containers: a dropped flow is replaced after 30 s
+with a connection open and after 15 s when the first request comes after five minutes of rest (r34:
+951 to 956 s), also when the address of the client is replaced meanwhile; behind an HTTP proxy after
+45 s. Ten living connections stay open while the DNS of the server does not answer, for up to 330 s; a
+watch without TCP_INFO closed them again and again. Eight devices on a server with a dead first
+nameserver get 40 pages in 180 s, as with r34. Ten minutes at 300 ms and 10 % loss each way: no
+session of 48 was closed.
+
+Pdk-Patch: 1004
+Pdk-Feature: ssh-keepalive
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ protocol/ssh/outbound.go             | 316 +++++++++---
+ protocol/ssh/outbound_test.go        | 717 +++++++++++++++++++++++++++
+ protocol/ssh/session.go              | 265 ++++++++++
+ protocol/ssh/session_test.go         | 210 ++++++++
+ protocol/ssh/tcp_state_linux.go      |  53 ++
+ protocol/ssh/tcp_state_linux_test.go | 104 ++++
+ protocol/ssh/tcp_state_other.go      |  12 +
+ 7 files changed, 1612 insertions(+), 65 deletions(-)
+ create mode 100644 protocol/ssh/outbound_test.go
+ create mode 100644 protocol/ssh/session.go
+ create mode 100644 protocol/ssh/session_test.go
+ create mode 100644 protocol/ssh/tcp_state_linux.go
+ create mode 100644 protocol/ssh/tcp_state_linux_test.go
+ create mode 100644 protocol/ssh/tcp_state_other.go
+
+diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
+index f91615c37..1c698cc60 100644
+--- a/protocol/ssh/outbound.go
++++ b/protocol/ssh/outbound.go
+@@ -4,6 +4,7 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/base64"
++	"errors"
+ 	"math/rand"
+ 	"net"
+ 	"os"
+@@ -18,7 +19,6 @@ import (
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
+-	"github.com/sagernet/sing/common"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -42,6 +42,7 @@ type Outbound struct {
+ 	outbound.Adapter
+ 	logger            logger.ContextLogger
+ 	dialer            N.Dialer
++	hasDetour         bool
+ 	serverAddr        M.Socksaddr
+ 	user              string
+ 	hostKey           []ssh.PublicKey
+@@ -51,11 +52,12 @@ type Outbound struct {
+ 	kexAlgorithm      []string
+ 	clientVersion     string
+ 	authMethod        []ssh.AuthMethod
+-	clientAccess      sync.Mutex
+-	clientConn        net.Conn
+-	client            *ssh.Client
+-	streams           int
+-	closeIdle         bool
++
++	access    sync.Mutex // short: never held over a dial, a handshake or a write
++	session   *session
++	dial      *sessionDial
++	closeIdle bool
++	closed    bool
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SSHOutboundOptions) (adapter.Outbound, error) {
+@@ -67,6 +69,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		Adapter:           outbound.NewAdapterWithDialerOptions(C.TypeSSH, tag, []string{N.NetworkTCP}, options.DialerOptions),
+ 		logger:            logger,
+ 		dialer:            outboundDialer,
++		hasDetour:         options.Detour != "",
+ 		serverAddr:        options.ServerOptions.Build(),
+ 		user:              options.User,
+ 		hostKeyAlgorithms: options.HostKeyAlgorithms,
+@@ -132,15 +135,114 @@ func randomVersion() string {
+ 	return version
+ }
+ 
+-func (s *Outbound) connect(ctx context.Context) (client *ssh.Client, err error) {
+-	s.clientAccess.Lock()
+-	defer s.clientAccess.Unlock()
++// sessionDial is the making of a session, for everyone who waits for it.
++type sessionDial struct {
++	cancel  context.CancelFunc
++	done    chan struct{}
++	waiting int // under Outbound.access
++	session *session
++	err     error
++}
+ 
+-	if s.client != nil {
+-		s.streams++
+-		return s.client, nil
++// acquire returns the session with a stream of it taken, and whether the session was there before.
++//
++// One dial serves all who need a session: with a server that is not there each of them used to dial
++// in its turn, one after the other, and the last waited for the sum. The dial goes on for as long as
++// one of them waits.
++func (s *Outbound) acquire(ctx context.Context) (session *session, reused bool, err error) {
++	s.access.Lock()
++	if s.closed {
++		s.access.Unlock()
++		return nil, false, net.ErrClosed
++	}
++	if s.session != nil {
++		session = s.session
++		session.addStreams(1)
++		s.access.Unlock()
++		return session, true, nil
++	}
++	dial := s.dial
++	if dial == nil {
++		dialCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
++		dial = &sessionDial{cancel: cancel, done: make(chan struct{})}
++		s.dial = dial
++		go s.runDial(dialCtx, dial)
+ 	}
++	dial.waiting++
++	s.access.Unlock()
+ 
++	select {
++	case <-dial.done:
++		return dial.session, false, dial.err
++	case <-ctx.Done():
++	}
++	s.access.Lock()
++	select {
++	case <-dial.done:
++		// both at once: a stream is taken already
++		s.access.Unlock()
++		if dial.session != nil {
++			s.releaseStream(dial.session, false)
++		}
++		return nil, false, ctx.Err()
++	default:
++	}
++	dial.waiting--
++	if dial.waiting == 0 {
++		dial.cancel()
++		if s.dial == dial {
++			s.dial = nil
++		}
++	}
++	s.access.Unlock()
++	return nil, false, ctx.Err()
++}
++
++func (s *Outbound) runDial(ctx context.Context, dial *sessionDial) {
++	defer dial.cancel()
++	session, err := s.connect(ctx)
++	s.access.Lock()
++	if s.dial == dial {
++		s.dial = nil
++	}
++	unwanted := s.closed || dial.waiting == 0
++	if err == nil && !unwanted {
++		session.addStreams(dial.waiting)
++		s.session = session
++		dial.session = session
++		go s.watchSession(session)
++	} else if err == nil {
++		dial.err = net.ErrClosed
++	} else {
++		dial.err = err
++	}
++	close(dial.done)
++	s.access.Unlock()
++	if err == nil && unwanted {
++		session.conn.Close()
++	}
++}
++
++// watchSession closes a session whose server has fallen silent.
++func (s *Outbound) watchSession(session *session) {
++	err := session.watch()
++	if err != nil {
++		s.logger.Warn(err, ", closing the SSH session with ", session.streams.Load(), " connections")
++		s.dropSession(session)
++	}
++}
++
++// dropSession closes a session; the next connection makes another.
++func (s *Outbound) dropSession(session *session) {
++	s.access.Lock()
++	if s.session == session {
++		s.session = nil
++	}
++	s.access.Unlock()
++	session.conn.Close()
++}
++
++func (s *Outbound) connect(ctx context.Context) (session *session, err error) {
+ 	conn, err := s.dialer.DialContext(adapter.ContextForMultiplexSession(ctx), N.NetworkTCP, s.serverAddr)
+ 	if err != nil {
+ 		return nil, err
+@@ -152,9 +254,7 @@ func (s *Outbound) connect(ctx context.Context) (client *ssh.Client, err error)
+ 	})
+ 	defer func() {
+ 		if !stopContext() {
+-			s.client = nil
+-			s.clientConn = nil
+-			client = nil
++			session = nil
+ 			err = E.Cause(ctx.Err(), "connect to ssh server")
+ 		}
+ 	}()
+@@ -185,34 +285,31 @@ func (s *Outbound) connect(ctx context.Context) (client *ssh.Client, err error)
+ 	if len(s.kexAlgorithm) > 0 {
+ 		config.KeyExchanges = s.kexAlgorithm
+ 	}
+-	clientConn, chans, reqs, err := ssh.NewClientConn(conn, s.serverAddr.Addr.String(), config)
++	watchedConn := newSessionConn(conn, s.hasDetour)
++	clientConn, chans, reqs, err := ssh.NewClientConn(watchedConn, s.serverAddr.Addr.String(), config)
+ 	if err != nil {
+ 		conn.Close()
+ 		return nil, E.Cause(err, "connect to ssh server")
+ 	}
+ 
+-	client = ssh.NewClient(clientConn, chans, reqs)
+-
+-	s.clientConn = conn
+-	s.client = client
+-	s.streams = 1
+-
++	// Not in the named result: the function above takes that one back when the wait ended meanwhile,
++	// and the goroutine would find nil in it.
++	established := newSession(ssh.NewClient(clientConn, chans, reqs), watchedConn)
+ 	go func() {
+-		client.Wait()
+-		conn.Close()
+-		s.clientAccess.Lock()
+-		if s.client == client {
+-			s.client = nil
+-			s.clientConn = nil
+-		}
+-		s.clientAccess.Unlock()
++		established.client.Wait()
++		s.dropSession(established)
++		close(established.closed)
+ 	}()
+-
+-	return client, nil
++	return established, nil
+ }
+ 
+ func (s *Outbound) InterfaceUpdated(ctx context.Context) {
+-	common.Close(s.clientConn)
++	s.access.Lock()
++	session := s.session
++	s.access.Unlock()
++	if session != nil {
++		s.dropSession(session)
++	}
+ }
+ 
+ func (s *Outbound) MultiplexEnabled() bool {
+@@ -220,67 +317,156 @@ func (s *Outbound) MultiplexEnabled() bool {
+ }
+ 
+ func (s *Outbound) SetKeepIdleConnections(keep bool) {
+-	s.clientAccess.Lock()
++	s.access.Lock()
+ 	s.closeIdle = !keep
+-	s.clientAccess.Unlock()
++	s.access.Unlock()
+ 	if !keep {
+ 		s.CloseIdleConnections()
+ 	}
+ }
+ 
+ func (s *Outbound) CloseIdleConnections() {
+-	s.clientAccess.Lock()
+-	if s.client == nil || s.streams > 0 {
+-		s.clientAccess.Unlock()
++	s.access.Lock()
++	session := s.session
++	if session == nil || session.streams.Load() > 0 {
++		s.access.Unlock()
+ 		return
+ 	}
+-	clientConn := s.clientConn
+-	s.client = nil
+-	s.clientConn = nil
+-	s.clientAccess.Unlock()
+-	common.Close(clientConn)
++	s.session = nil
++	s.access.Unlock()
++	session.conn.Close()
+ }
+ 
+-func (s *Outbound) releaseStream(client *ssh.Client, keepSession bool) {
+-	s.clientAccess.Lock()
+-	if s.client != client {
+-		s.clientAccess.Unlock()
+-		return
+-	}
+-	s.streams--
+-	if !s.closeIdle || keepSession || s.streams > 0 {
+-		s.clientAccess.Unlock()
++func (s *Outbound) releaseStream(session *session, keepSession bool) {
++	s.access.Lock()
++	streams := session.streams.Add(-1)
++	if s.session != session || !s.closeIdle || keepSession || streams > 0 {
++		s.access.Unlock()
+ 		return
+ 	}
+-	clientConn := s.clientConn
+-	s.client = nil
+-	s.clientConn = nil
+-	s.clientAccess.Unlock()
+-	common.Close(clientConn)
++	s.session = nil
++	s.access.Unlock()
++	session.conn.Close()
+ }
+ 
+ func (s *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	if stage != adapter.StartStateInitialize {
+ 		return nil
+ 	}
+-	scope.Add(func() error {
+-		return common.Close(s.clientConn)
+-	})
++	scope.Add(s.close)
+ 	return nil
+ }
+ 
++func (s *Outbound) close() error {
++	s.access.Lock()
++	s.closed = true
++	if s.dial != nil {
++		s.dial.cancel()
++	}
++	session := s.session
++	s.session = nil
++	s.access.Unlock()
++	if session == nil {
++		return nil
++	}
++	return session.conn.Close()
++}
++
+ func (s *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+-	client, err := s.connect(ctx)
++	// What x/crypto refuses by itself (a name with a bracket in it) is refused before: any other
++	// failure of an opening is the server's word or the end of the session.
++	if N.NetworkName(network) != N.NetworkTCP {
++		return nil, E.Extend(N.ErrUnknownNetwork, network)
++	}
++	address := destination.String()
++	_, _, err := net.SplitHostPort(address)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	conn, err := client.Dial(network, destination.String())
++	session, reused, err := s.acquire(ctx)
+ 	if err != nil {
+-		s.releaseStream(client, false)
+ 		return nil, err
+ 	}
+-	keepSession := adapter.KeepSessionFromContext(ctx)
+-	return &chanConnWrapper{Conn: conn, onClose: func() { s.releaseStream(client, keepSession) }}, nil
++	conn, err := s.openStream(ctx, session, network, address)
++	if err == errSessionClosed && reused {
++		// The session ended while this channel was being opened in it. Nothing of the caller
++		// has been sent yet, so another session can take it, once.
++		session, _, err = s.acquire(ctx)
++		if err != nil {
++			return nil, err
++		}
++		conn, err = s.openStream(ctx, session, network, address)
++	}
++	return conn, err
++}
++
++var errSessionClosed = E.New("the SSH session has ended")
++
++// openStream opens a channel in the session, whose stream it takes over. A channel that is given up,
++// by its caller or by the limit, stays a stream of the session until the server has answered it.
++//
++// The limit is for a destination the server does not reach. A server that looks up one name after the
++// other may not even have come to the channel when openTimeout is over: with a dead first nameserver a
++// name takes 5 s, and eight devices that gave up and asked again, each time behind the channels given
++// up before, were never served. So the server is asked shortly before (see passed), and the last
++// TCPConnectTimeout of the limit begins with its answer. Without one the channel waits for as long as
++// the watch lets the session live, unless TCP says that the server does not get what is sent.
++func (s *Outbound) openStream(ctx context.Context, session *session, network string, address string) (net.Conn, error) {
++	type openResult struct {
++		conn net.Conn
++		err  error
++	}
++	var (
++		keepSession = adapter.KeepSessionFromContext(ctx)
++		answered    = make(chan openResult)
++		givenUp     = make(chan struct{})
++	)
++	session.opening.Add(1)
++	opened := session.conn.now()
++	go func() {
++		conn, err := session.client.Dial(network, address)
++		session.opening.Add(-1)
++		if err != nil {
++			var refused *ssh.OpenChannelError
++			if !errors.As(err, &refused) {
++				s.dropSession(session)
++				err = errSessionClosed
++			}
++			s.releaseStream(session, false)
++		} else {
++			conn = &chanConnWrapper{Conn: conn, onClose: func() { s.releaseStream(session, keepSession) }}
++		}
++		select {
++		case answered <- openResult{conn, err}:
++		case <-givenUp:
++			if conn != nil {
++				conn.Close()
++			}
++		}
++	}()
++	timer := time.NewTimer(openTimeout - C.TCPConnectTimeout - time.Second)
++	defer timer.Stop()
++	passed := false
++	for {
++		select {
++		case result := <-answered:
++			return result.conn, result.err
++		case <-ctx.Done():
++			close(givenUp)
++			return nil, ctx.Err()
++		case <-timer.C:
++		}
++		switch {
++		case passed, session.conn.now()-opened >= openTimeout && session.conn.tcpState(opened) == tcpUnconfirmed:
++			close(givenUp)
++			return nil, E.Cause(os.ErrDeadlineExceeded, "open a connection to ", address, " on the SSH server")
++		case session.passed(opened + time.Second): // one of the same second may have gone out before the channel
++			passed = true
++			timer.Reset(C.TCPConnectTimeout)
++		default:
++			timer.Reset(time.Second)
++		}
++	}
+ }
+ 
+ func (s *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+diff --git a/protocol/ssh/outbound_test.go b/protocol/ssh/outbound_test.go
+new file mode 100644
+index 000000000..b2a53d219
+--- /dev/null
++++ b/protocol/ssh/outbound_test.go
+@@ -0,0 +1,717 @@
++package ssh
++
++import (
++	"context"
++	"crypto/ed25519"
++	"io"
++	"net"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++	E "github.com/sagernet/sing/common/exceptions"
++	F "github.com/sagernet/sing/common/format"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/crypto/ssh"
++)
++
++// The tests of this file see the outbound from outside, so that they also run on a version without the
++// watch: the way to the server and the server are of the test, the time is that of synctest.
++
++// halfPipe is one direction of a way: a buffer without a limit.
++type halfPipe struct {
++	access  sync.Mutex
++	changed *sync.Cond
++	buffer  []byte
++	closed  bool
++}
++
++func newHalfPipe() *halfPipe {
++	pipe := &halfPipe{}
++	pipe.changed = sync.NewCond(&pipe.access)
++	return pipe
++}
++
++func (p *halfPipe) Read(b []byte) (int, error) {
++	p.access.Lock()
++	defer p.access.Unlock()
++	for len(p.buffer) == 0 {
++		if p.closed {
++			return 0, io.EOF
++		}
++		p.changed.Wait()
++	}
++	n := copy(b, p.buffer)
++	p.buffer = p.buffer[n:]
++	return n, nil
++}
++
++func (p *halfPipe) write(b []byte) {
++	p.access.Lock()
++	defer p.access.Unlock()
++	p.buffer = append(p.buffer, b...)
++	p.changed.Broadcast()
++}
++
++func (p *halfPipe) close() {
++	p.access.Lock()
++	defer p.access.Unlock()
++	p.closed = true
++	p.changed.Broadcast()
++}
++
++// way is what lies between the two ends of a connection.
++type way struct {
++	toServer, toClient *halfPipe
++	// silent drops everything in both directions and tells nobody, the end of the connection neither
++	silent  atomic.Bool
++	written atomic.Int64 // by the client
++}
++
++func (w *way) end() {
++	w.toServer.close()
++	w.toClient.close()
++}
++
++type wayConn struct {
++	way      *way
++	in, out  *halfPipe
++	isClient bool
++	closed   atomic.Bool
++}
++
++func (c *wayConn) Read(p []byte) (int, error) {
++	n, err := c.in.Read(p)
++	if c.closed.Load() {
++		return 0, net.ErrClosed
++	}
++	return n, err
++}
++
++func (c *wayConn) Write(p []byte) (int, error) {
++	if c.closed.Load() {
++		return 0, net.ErrClosed
++	}
++	if c.isClient {
++		c.way.written.Add(int64(len(p)))
++	}
++	if !c.way.silent.Load() {
++		c.out.write(p)
++	}
++	return len(p), nil
++}
++
++func (c *wayConn) Close() error {
++	c.closed.Store(true)
++	c.in.close()
++	if !c.way.silent.Load() {
++		c.out.close()
++	}
++	return nil
++}
++
++func (c *wayConn) LocalAddr() net.Addr                { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
++func (c *wayConn) RemoteAddr() net.Addr               { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 22} }
++func (c *wayConn) SetDeadline(t time.Time) error      { return nil }
++func (c *wayConn) SetReadDeadline(t time.Time) error  { return nil }
++func (c *wayConn) SetWriteDeadline(t time.Time) error { return nil }
++
++// testServer is an SSH server that forwards to four destinations: echo.test answers what it is
++// sent, slow.test does so too after its name has held up the server for 40 s, refused.test is refused,
++// dead.test is never answered.
++type testServer struct {
++	t      *testing.T
++	config *ssh.ServerConfig
++	access sync.Mutex
++	ways   []*way
++	// mute: a server that breaks RFC 4254 and answers no global request
++	mute bool
++	// stuck holds the one thread of the server while it is locked, as a name does that the DNS of
++	// the server does not answer
++	stuck sync.RWMutex
++	// cipher is the one of the last connection
++	cipher atomic.Pointer[string]
++	// dialing is what a dial of the client does before it connects
++	dialing func(ctx context.Context) error
++}
++
++func newTestServer(t *testing.T, hostKeys ...ssh.Signer) *testServer {
++	server := &testServer{t: t, config: &ssh.ServerConfig{NoClientAuth: true}}
++	if len(hostKeys) == 0 {
++		hostKeys = append(hostKeys, testHostKey(t))
++	}
++	for _, hostKey := range hostKeys {
++		server.config.AddHostKey(hostKey)
++	}
++	return server
++}
++
++func testHostKey(t *testing.T) ssh.Signer {
++	_, key, err := ed25519.GenerateKey(nil)
++	require.NoError(t, err)
++	signer, err := ssh.NewSignerFromKey(key)
++	require.NoError(t, err)
++	return signer
++}
++
++func (s *testServer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	if s.dialing != nil {
++		err := s.dialing(ctx)
++		if err != nil {
++			return nil, err
++		}
++	}
++	w := &way{toServer: newHalfPipe(), toClient: newHalfPipe()}
++	s.access.Lock()
++	s.ways = append(s.ways, w)
++	s.access.Unlock()
++	go s.serve(&wayConn{way: w, in: w.toServer, out: w.toClient})
++	return &wayConn{way: w, in: w.toClient, out: w.toServer, isClient: true}, nil
++}
++
++func (s *testServer) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
++	return nil, E.New("not here")
++}
++
++// connections returns the ways of all connections made so far.
++func (s *testServer) connections() []*way {
++	s.access.Lock()
++	defer s.access.Unlock()
++	return append([]*way(nil), s.ways...)
++}
++
++// end cuts every connection, so that nothing outlives the test.
++func (s *testServer) end() {
++	for _, w := range s.connections() {
++		w.end()
++	}
++}
++
++func (s *testServer) serve(conn *wayConn) {
++	defer conn.Close()
++	serverConn, channels, requests, err := ssh.NewServerConn(&stuckConn{conn, &s.stuck}, s.config)
++	if err != nil {
++		return
++	}
++	algorithms := serverConn.Conn.(ssh.AlgorithmsConnMetadata).Algorithms()
++	s.cipher.Store(&algorithms.Read.Cipher)
++	go func() {
++		for request := range requests {
++			if request.WantReply && !s.mute {
++				request.Reply(false, nil)
++			}
++		}
++	}()
++	for channel := range channels {
++		var destination struct {
++			Host       string
++			Port       uint32
++			OriginHost string
++			OriginPort uint32
++		}
++		if ssh.Unmarshal(channel.ExtraData(), &destination) != nil {
++			channel.Reject(ssh.Prohibited, "bad request")
++			continue
++		}
++		switch destination.Host {
++		case "slow.test":
++			time.Sleep(700 * time.Millisecond) // a question of the same second is answered
++			s.stuck.Lock()
++			time.Sleep(40 * time.Second)
++			s.stuck.Unlock()
++			fallthrough
++		case "echo.test":
++			stream, streamRequests, err := channel.Accept()
++			if err != nil {
++				return
++			}
++			go ssh.DiscardRequests(streamRequests)
++			go func() {
++				defer stream.Close()
++				_, _ = io.Copy(stream, stream)
++			}()
++		case "refused.test":
++			channel.Reject(ssh.ConnectionFailed, "refused")
++		}
++	}
++}
++
++// stuckConn reads nothing while the server is stuck.
++type stuckConn struct {
++	*wayConn
++	stuck *sync.RWMutex
++}
++
++func (c *stuckConn) Read(p []byte) (int, error) {
++	n, err := c.wayConn.Read(p)
++	for !c.stuck.TryRLock() {
++		time.Sleep(100 * time.Millisecond)
++	}
++	defer c.stuck.RUnlock()
++	return n, err
++}
++
++type warnLogger struct {
++	log.ContextLogger
++	access sync.Mutex
++	lines  []string
++}
++
++func (l *warnLogger) Warn(args ...any) {
++	l.access.Lock()
++	defer l.access.Unlock()
++	l.lines = append(l.lines, F.ToString(args...))
++}
++
++func (l *warnLogger) warnings(part string) (lines []string) {
++	l.access.Lock()
++	defer l.access.Unlock()
++	for _, line := range l.lines {
++		if strings.Contains(line, part) {
++			lines = append(lines, line)
++		}
++	}
++	return
++}
++
++func newTestOutbound(server *testServer) (*Outbound, *warnLogger) {
++	logger := &warnLogger{ContextLogger: log.NewNOPFactory().Logger()}
++	return &Outbound{
++		logger:        logger,
++		dialer:        server,
++		serverAddr:    M.ParseSocksaddrHostPort("127.0.0.1", 22),
++		user:          "root",
++		clientVersion: "SSH-2.0-OpenSSH_8.4",
++	}, logger
++}
++
++func destination(host string) M.Socksaddr {
++	return M.Socksaddr{Fqdn: host, Port: 80}
++}
++
++// open opens a connection as a device does: it waits for patience and goes away.
++func open(outbound *Outbound, host string, patience time.Duration) (net.Conn, error) {
++	ctx, cancel := context.WithTimeout(context.Background(), patience)
++	defer cancel()
++	type result struct {
++		conn net.Conn
++		err  error
++	}
++	done := make(chan result, 1)
++	go func() {
++		conn, err := outbound.DialContext(ctx, N.NetworkTCP, destination(host))
++		done <- result{conn, err}
++	}()
++	select {
++	case r := <-done:
++		return r.conn, r.err
++	case <-time.After(patience + time.Second):
++		return nil, E.New("still waiting after ", patience)
++	}
++}
++
++func echoes(conn net.Conn) bool {
++	_, err := conn.Write([]byte("ping"))
++	if err != nil {
++		return false
++	}
++	answer := make(chan bool, 1)
++	go func() {
++		var reply [4]byte
++		_, err := io.ReadFull(conn, reply[:])
++		answer <- err == nil && string(reply[:]) == "ping"
++	}()
++	select {
++	case ok := <-answer:
++		return ok
++	case <-time.After(5 * time.Second):
++		return false
++	}
++}
++
++const patient = 24 * time.Hour
++
++// The way drops an open connection without a word while new ones pass: the devices behind the
++// outbound try again and again, each giving up after 8 s.
++func TestSilentDrop(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		held, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(held))
++		server.connections()[0].silent.Store(true)
++		start := time.Now()
++		for {
++			conn, err := open(outbound, "echo.test", 8*time.Second)
++			if err == nil && echoes(conn) {
++				break
++			}
++			require.Less(t, time.Since(start), 20*time.Minute, "the outbound is still dead")
++			time.Sleep(2 * time.Second)
++		}
++		t.Log("works again after ", time.Since(start))
++		require.LessOrEqual(t, time.Since(start), 32*time.Second)
++		require.False(t, echoes(held))
++	})
++}
++
++// One client, one request at a time, after a rest during which the way forgot the connection: each
++// try is given up before the server could be found dead, and between two tries nothing is open.
++func TestSilentAfterRest(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		conn.Close()
++		time.Sleep(5 * time.Minute)
++		server.connections()[0].silent.Store(true)
++		start := time.Now()
++		for {
++			conn, err := open(outbound, "echo.test", 5*time.Second)
++			if err == nil && echoes(conn) {
++				break
++			}
++			require.Less(t, time.Since(start), 20*time.Minute, "the outbound is still dead")
++			time.Sleep(time.Second)
++		}
++		t.Log("works again after ", time.Since(start))
++		require.LessOrEqual(t, time.Since(start), 17*time.Second)
++	})
++}
++
++// A destination the server gets no answer from holds up nobody but the one who asked for it.
++func TestDeadDestination(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		var living []net.Conn
++		for range 10 {
++			conn, err := open(outbound, "echo.test", patient)
++			require.NoError(t, err)
++			living = append(living, conn)
++		}
++		var given sync.WaitGroup
++		for range 5 {
++			given.Go(func() {
++				start := time.Now()
++				_, err := open(outbound, "dead.test", time.Hour)
++				require.Error(t, err)
++				require.LessOrEqual(t, time.Since(start), 20*time.Second)
++			})
++		}
++		given.Wait()
++		for range 60 {
++			time.Sleep(time.Minute)
++			for _, conn := range living {
++				require.True(t, echoes(conn))
++			}
++		}
++		_, err := open(outbound, "refused.test", patient)
++		require.ErrorContains(t, err, "refused")
++		require.Len(t, server.connections(), 1)
++		require.Empty(t, logger.warnings("SSH session"))
++	})
++}
++
++// A living server that is busy with names its DNS does not answer says nothing for a while, the
++// answer to the question neither. The connections in the session go on after it.
++func TestBusyServer(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		var living []net.Conn
++		for range 10 {
++			conn, err := open(outbound, "echo.test", patient)
++			require.NoError(t, err)
++			living = append(living, conn)
++		}
++		server.stuck.Lock()
++		for range 4 {
++			go open(outbound, "refused.test", time.Hour)
++		}
++		time.Sleep(2 * time.Minute) // four names at 28 s
++		server.stuck.Unlock()
++		time.Sleep(time.Minute)
++		for _, conn := range living {
++			require.True(t, echoes(conn))
++		}
++		require.Len(t, server.connections(), 1)
++		require.Empty(t, logger.warnings("SSH session"))
++	})
++}
++
++// A server that is held up by names serves those who wait, as late as it is: the limit is for what the
++// destination takes, not for the queue at the server.
++func TestSlowServer(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		held, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		time.Sleep(59500 * time.Millisecond) // the watch asks half a second after the next channel
++		for _, first := range []string{"slow.test", "echo.test"} {
++			start := time.Now()
++			var waiting sync.WaitGroup
++			waiting.Go(func() {
++				conn, err := open(outbound, first, patient)
++				require.NoError(t, err)
++				require.True(t, echoes(conn))
++			})
++			if first != "slow.test" {
++				server.stuck.Lock()
++				time.AfterFunc(40*time.Second, server.stuck.Unlock)
++			}
++			time.Sleep(time.Second)
++			for range 8 {
++				waiting.Go(func() {
++					conn, err := open(outbound, "echo.test", patient)
++					require.NoError(t, err)
++					require.True(t, echoes(conn))
++				})
++			}
++			waiting.Wait()
++			require.InDelta(t, 40, time.Since(start).Seconds(), 1)
++			_, err = open(outbound, "dead.test", patient)
++			require.Error(t, err)
++			require.InDelta(t, 60, time.Since(start).Seconds(), 1, "the limit of a dead destination")
++		}
++		require.True(t, echoes(held))
++		require.Len(t, server.connections(), 1)
++		require.Empty(t, logger.warnings("SSH session"))
++	})
++}
++
++// With no connection open nothing is sent, however long the rest is; with one open and quiet the
++// server is asked and its refusal is an answer.
++func TestQuiet(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		time.Sleep(time.Hour)
++		require.True(t, echoes(conn))
++		require.Empty(t, logger.warnings("SSH session"))
++		conn.Close()
++		time.Sleep(time.Minute)
++		written := server.connections()[0].written.Load()
++		time.Sleep(time.Hour)
++		require.Equal(t, written, server.connections()[0].written.Load())
++		conn, err = open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		require.Len(t, server.connections(), 1)
++	})
++}
++
++// A server that cannot be reached: everyone who waits for a session learns it at once, not one
++// after the other.
++func TestUnreachable(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		var dials atomic.Int32
++		server.dialing = func(ctx context.Context) error {
++			dials.Add(1)
++			select {
++			case <-time.After(5 * time.Second):
++				return E.New("no route")
++			case <-ctx.Done():
++				return ctx.Err()
++			}
++		}
++		outbound, _ := newTestOutbound(server)
++		start := time.Now()
++		var waiting sync.WaitGroup
++		for range 20 {
++			waiting.Go(func() {
++				_, err := open(outbound, "echo.test", patient)
++				require.ErrorContains(t, err, "no route")
++			})
++		}
++		waiting.Wait()
++		require.Equal(t, 5*time.Second, time.Since(start))
++		require.Equal(t, int32(1), dials.Load())
++	})
++}
++
++// The one who began the dial goes away, the other still gets the session; when nobody waits the dial
++// ends.
++func TestDialOutlivesItsCaller(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		var dials, ended atomic.Int32
++		server.dialing = func(ctx context.Context) error {
++			dials.Add(1)
++			select {
++			case <-time.After(3 * time.Second):
++				return nil
++			case <-ctx.Done():
++				ended.Add(1)
++				return ctx.Err()
++			}
++		}
++		outbound, _ := newTestOutbound(server)
++		go open(outbound, "echo.test", time.Second)
++		synctest.Wait()
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		require.Equal(t, int32(1), dials.Load())
++
++		outbound.InterfaceUpdated(context.Background())
++		time.Sleep(time.Second)
++		_, err = open(outbound, "echo.test", time.Second)
++		require.ErrorIs(t, err, context.DeadlineExceeded)
++		synctest.Wait()
++		require.Equal(t, int32(2), dials.Load())
++		require.Equal(t, int32(1), ended.Load())
++	})
++}
++
++// slowClose is a connection whose Close takes a second to act.
++type slowClose struct{ net.Conn }
++
++func (c *slowClose) Close() error {
++	time.Sleep(time.Second)
++	return c.Conn.Close()
++}
++
++type slowCloseDialer struct{ *testServer }
++
++func (d *slowCloseDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := d.testServer.DialContext(ctx, network, destination)
++	return &slowClose{conn}, err
++}
++
++// The last one who waits goes away while the login ends: the session that comes of it is closed, and
++// the outbound goes on. It used to end the whole process.
++func TestDialGivenUpAtItsEnd(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		outbound.dialer = &slowCloseDialer{server}
++		server.stuck.Lock()
++		time.AfterFunc(1500*time.Millisecond, server.stuck.Unlock)
++		_, err := open(outbound, "echo.test", time.Second)
++		require.ErrorIs(t, err, context.DeadlineExceeded)
++		time.Sleep(5 * time.Second)
++		require.NotNil(t, server.cipher.Load(), "the login did not end")
++		outbound.dialer = server
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		require.Len(t, server.connections(), 2)
++	})
++}
++
++// A change of the network while a dial hangs is not held up by it, and closes the session in use.
++func TestInterfaceUpdated(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		outbound.InterfaceUpdated(context.Background())
++		time.Sleep(time.Second)
++		require.False(t, echoes(conn))
++
++		release := make(chan struct{})
++		server.dialing = func(ctx context.Context) error {
++			select {
++			case <-release:
++				return nil
++			case <-ctx.Done():
++				return ctx.Err()
++			}
++		}
++		go open(outbound, "echo.test", patient)
++		synctest.Wait()
++		start := time.Now()
++		outbound.InterfaceUpdated(context.Background())
++		require.Zero(t, time.Since(start))
++		close(release)
++		conn, err = open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++	})
++}
++
++// The network changes while connections are being opened (for the race detector).
++func TestInterfaceUpdatedWhileOpening(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		var opening sync.WaitGroup
++		for range 20 {
++			opening.Go(func() {
++				conn, err := open(outbound, "echo.test", patient)
++				if err == nil {
++					conn.Close()
++				}
++			})
++			opening.Go(func() {
++				outbound.InterfaceUpdated(context.Background())
++			})
++		}
++		opening.Wait()
++	})
++}
++
++// A session that ends while a connection is opened in it: the connection goes to another.
++func TestSessionEndsWhileOpening(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		server.stuck.Lock()
++		go func() {
++			time.Sleep(3 * time.Second)
++			server.stuck.Unlock()
++			server.connections()[0].end()
++		}()
++		server.connections()[0].silent.Store(true)
++		conn, err = open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		require.Len(t, server.connections(), 2)
++	})
++}
++
++// A name x/crypto refuses by itself does not cost the session.
++func TestBadDestination(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		_, err = open(outbound, "a]b", patient)
++		require.Error(t, err)
++		require.True(t, echoes(conn))
++	})
++}
+diff --git a/protocol/ssh/session.go b/protocol/ssh/session.go
+new file mode 100644
+index 000000000..2e3dbefa9
+--- /dev/null
++++ b/protocol/ssh/session.go
+@@ -0,0 +1,265 @@
++package ssh
++
++import (
++	"net"
++	"sync/atomic"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	E "github.com/sagernet/sing/common/exceptions"
++
++	"golang.org/x/crypto/ssh"
++)
++
++// Every connection of the outbound is a channel of one SSH connection, and nothing in SSH or in
++// x/crypto/ssh asks whether the server is still there: when the way dropped that connection without
++// a word, all of them stood still until the kernel gave up its retransmissions, 952 to 963 s later.
++const (
++	// keepAliveInterval is the silence after which the server is asked for a sign of life: the
++	// value ssh_config(5) explains ServerAliveInterval with.
++	keepAliveInterval = 15 * time.Second
++	// keepAliveTimeout is how long it may stay silent after the question. Every server answers it,
++	// one that does not know it too (RFC 4254, section 4), and any other byte does as well.
++	keepAliveTimeout = C.TCPTimeout
++	// unknownTimeout takes its place where the kernel cannot tell a server that is busy from one
++	// that is gone (see ask): through another outbound, or not on Linux. With keepAliveInterval it
++	// makes the 45 s of an OpenSSH client that has ServerAliveInterval 15 and the
++	// ServerAliveCountMax of the default.
++	unknownTimeout = 2 * keepAliveInterval
++	// resolveTimeout is what one channel may add to the silence of a server that is there. OpenSSH
++	// and dropbear look up the name of a destination in the one thread that serves the session, and
++	// while the DNS of the server does not answer they answer nothing, the question neither. The
++	// resolver of glibc gives up a name after 28 s at most: 5 s, 3 s and 6 s for the three servers it
++	// can have, twice (resolv.conf(5); res_send.c).
++	resolveTimeout = 30 * time.Second
++	// maxResolving is the most channels this is granted for.
++	maxResolving = 10
++	// openTimeout limits the opening of one channel. The server confirms a channel when it has
++	// reached the destination, so a channel that takes longer says something about the destination
++	// and nothing about the session. It is longer than keepAliveTimeout, by the time a TCP connect
++	// gets: a session found dead when a channel is opened in it after a rest is replaced while the
++	// caller still waits. It does not end while the server has not come to the channel yet (see
++	// openStream).
++	openTimeout = keepAliveTimeout + C.TCPConnectTimeout
++)
++
++// keepAliveRequest is the question of the OpenSSH client.
++const keepAliveRequest = "keepalive@openssh.com"
++
++// session is one SSH connection to the server, with the channels in it.
++type session struct {
++	client *ssh.Client
++	conn   *sessionConn
++	// closed is closed when the connection has ended
++	closed chan struct{}
++	// streams counts the channels that are open or being opened, those given up included until the
++	// server answers them. It changes under Outbound.access.
++	streams atomic.Int32
++	// inUse tells the watch that streams is no longer zero
++	inUse chan struct{}
++	// opening counts the channels the server has not answered yet
++	opening atomic.Int32
++	// asking is set while the server owes the answer to a question: x/crypto lets one wait at a
++	// time and has no way to give it up. probing is set while a request without an answer is
++	// being written.
++	asking  atomic.Bool
++	probing atomic.Bool
++	// answered is when the last question was sent that the server has answered
++	answered atomic.Int64
++}
++
++func newSession(client *ssh.Client, conn *sessionConn) *session {
++	return &session{
++		client: client,
++		conn:   conn,
++		closed: make(chan struct{}),
++		inUse:  make(chan struct{}, 1),
++	}
++}
++
++// addStreams is called under Outbound.access.
++func (s *session) addStreams(count int) {
++	if count > 0 && s.streams.Add(int32(count)) == int32(count) {
++		select {
++		case s.inUse <- struct{}{}:
++		default:
++		}
++	}
++}
++
++// watch returns when the session has ended (nil) or when the server is found dead (why).
++// While no channel is open nothing is sent, but a question once sent is followed to its end: a
++// caller that opens one channel at a time and gives each up would otherwise never let the watch
++// finish.
++func (s *session) watch() error {
++	for {
++		select {
++		case <-s.closed:
++			return nil
++		default:
++		}
++		if s.streams.Load() == 0 {
++			select {
++			case <-s.inUse:
++			case <-s.closed:
++			}
++			continue
++		}
++		if silence := s.conn.now() - s.conn.lastRead(); silence < keepAliveInterval {
++			s.wait(keepAliveInterval - silence)
++			continue
++		}
++		err := s.ask()
++		if err != nil {
++			return err
++		}
++	}
++}
++
++// ask asks the server for a sign of life and waits for one, or for the end of the session. The error
++// says that there was none.
++//
++// The silence of a way that no longer carries the connection and the silence of a server that is
++// busy with a name look alike here, but not to the kernel: the TCP of the busy server confirms the
++// question at once. So a question TCP does not confirm ends the session after keepAliveTimeout, and
++// one it confirms waits for the names the server may have to look up.
++func (s *session) ask() error {
++	asked := s.conn.now()
++	probed := asked
++	var resolving time.Duration
++	s.probe()
++	for {
++		if !s.wait(keepAliveTimeout) || s.conn.lastRead() > asked {
++			return nil
++		}
++		if resolving == 0 {
++			// The channels opened behind the question cannot hold up its answer: they are
++			// counted once, and not again while their callers go on trying.
++			resolving = resolveTimeout * time.Duration(min(max(s.opening.Load(), 1), maxResolving))
++		}
++		timeout := unknownTimeout
++		switch s.conn.tcpState(probed) {
++		case tcpReceived:
++			return nil
++		case tcpUnconfirmed:
++			return E.New("no answer from the server for ", s.silence(), ", nor from its TCP")
++		case tcpConfirmed:
++			timeout = keepAliveTimeout + resolving
++		}
++		now := s.conn.now()
++		if now-asked >= timeout {
++			return E.New("no answer from the server for ", s.silence())
++		}
++		probed = now
++		s.probe()
++	}
++}
++
++func (s *session) silence() time.Duration {
++	return (s.conn.now() - s.conn.lastRead()).Round(time.Second)
++}
++
++// probe sends the question or, while the server still owes the answer to the last one, the same
++// request without the wish for an answer: what counts then is that TCP has something to confirm.
++// It does not wait: a write stands still behind a full send buffer.
++func (s *session) probe() {
++	pending, wantReply := &s.asking, true
++	if pending.Load() {
++		pending, wantReply = &s.probing, false
++	}
++	if !pending.CompareAndSwap(false, true) {
++		return
++	}
++	asked := s.conn.now()
++	go func() {
++		defer pending.Store(false)
++		_, _, err := s.client.SendRequest(keepAliveRequest, wantReply, nil)
++		if err == nil && wantReply {
++			s.answered.Store(int64(asked))
++		}
++	}()
++}
++
++// passed tells whether the server has come past what was sent to it at the time since. It works off
++// in turn what it gets, so the answer to a later question says so. When there is no such answer yet
++// the server is asked, unless it still owes one.
++func (s *session) passed(since time.Duration) bool {
++	if time.Duration(s.answered.Load()) > since {
++		return true
++	}
++	if !s.asking.Load() {
++		s.probe()
++	}
++	return false
++}
++
++// wait returns false when the session has ended meanwhile.
++func (s *session) wait(duration time.Duration) bool {
++	timer := time.NewTimer(duration)
++	defer timer.Stop()
++	select {
++	case <-timer.C:
++		return true
++	case <-s.closed:
++		return false
++	}
++}
++
++// sessionConn remembers when the last byte came from the server. Its clock is the monotonic one:
++// the wall clock of a router jumps by years when it is set after the start.
++type sessionConn struct {
++	net.Conn
++	// throughOutbound: another outbound made the connection, so a socket below it ends at a proxy
++	throughOutbound bool
++	start           time.Time
++	read            atomic.Int64
++}
++
++func newSessionConn(conn net.Conn, throughOutbound bool) *sessionConn {
++	return &sessionConn{Conn: conn, throughOutbound: throughOutbound, start: time.Now()}
++}
++
++func (c *sessionConn) Read(p []byte) (n int, err error) {
++	n, err = c.Conn.Read(p)
++	if n > 0 {
++		c.read.Store(int64(c.now()))
++	}
++	return
++}
++
++func (c *sessionConn) now() time.Duration {
++	return time.Since(c.start)
++}
++
++func (c *sessionConn) lastRead() time.Duration {
++	return time.Duration(c.read.Load())
++}
++
++// tcpState tells what the kernel knows of the connection since the time since of its clock. The
++// socket to a proxy is good for bad news only: what is not confirmed there does not get to the SSH
++// server either, but a proxy confirms, and may send, whether the server behind it lives or not.
++func (c *sessionConn) tcpState(since time.Duration) tcpStatus {
++	state := tcpState(c.Conn, c.start.Add(since))
++	if c.throughOutbound && state != tcpUnconfirmed {
++		return tcpUnknown
++	}
++	return state
++}
++
++type tcpStatus int
++
++const (
++	// tcpUnknown: the connection is no socket of this host or goes through another outbound, or this
++	// is not Linux
++	tcpUnknown tcpStatus = iota
++	// tcpReceived: data of the server has come, whether it has been read yet or not
++	tcpReceived
++	// tcpConfirmed: the TCP of the server has confirmed what was sent
++	tcpConfirmed
++	// tcpUnconfirmed: data is in flight and the TCP of the server has confirmed nothing
++	tcpUnconfirmed
++)
++
++// tcpState tells what the kernel knows of a connection since a time. A variable for the tests,
++// whose connections are not sockets.
++var tcpState = kernelTCPState
+diff --git a/protocol/ssh/session_test.go b/protocol/ssh/session_test.go
+new file mode 100644
+index 000000000..d2e1e5402
+--- /dev/null
++++ b/protocol/ssh/session_test.go
+@@ -0,0 +1,210 @@
++package ssh
++
++import (
++	"net"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The ways of the tests are no sockets, so this stands in for the kernel, in outbound_test.go too.
++func init() {
++	tcpState = func(conn net.Conn, since time.Time) tcpStatus {
++		if conn.(*wayConn).way.silent.Load() {
++			return tcpUnconfirmed
++		}
++		return tcpConfirmed
++	}
++}
++
++func setTCPState(t *testing.T, state func(conn net.Conn, since time.Time) tcpStatus) {
++	original := tcpState
++	tcpState = state
++	t.Cleanup(func() { tcpState = original })
++}
++
++// The kernel confirms nothing: 15 s of silence and 15 s for the answer, however many channels wait.
++func TestWatchUnconfirmed(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		held, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(held))
++		server.connections()[0].silent.Store(true)
++		for range 20 {
++			go open(outbound, "dead.test", 10*time.Second)
++		}
++		start := time.Now()
++		var end [1]byte
++		_, err = held.Read(end[:])
++		require.Error(t, err)
++		require.InDelta(t, 30, time.Since(start).Seconds(), 0.5)
++		require.Equal(t, []string{"no answer from the server for 30s, nor from its TCP, closing the SSH session with 21 connections"},
++			logger.warnings("SSH session"))
++	})
++}
++
++// The first connection after a rest finds the session dead while it is being opened, and gets another
++// one before its own limit.
++func TestWatchReplacesWhileOpening(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		conn.Close()
++		time.Sleep(5 * time.Minute)
++		server.connections()[0].silent.Store(true)
++		start := time.Now()
++		conn, err = open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		require.InDelta(t, 15, time.Since(start).Seconds(), 0.5)
++	})
++}
++
++// Where the kernel cannot tell, the session ends after 45 s of silence, as with OpenSSH.
++func TestWatchUnknown(t *testing.T) {
++	setTCPState(t, func(conn net.Conn, since time.Time) tcpStatus { return tcpUnknown })
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		held, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(held))
++		server.connections()[0].silent.Store(true)
++		for range 20 {
++			go open(outbound, "dead.test", 10*time.Second)
++		}
++		start := time.Now()
++		var end [1]byte
++		_, err = held.Read(end[:])
++		require.Error(t, err)
++		require.InDelta(t, 45, time.Since(start).Seconds(), 0.5)
++	})
++}
++
++// Behind a proxy the kernel sees the proxy, which confirms, and may send, although the server is dead:
++// 45 s however many channels wait. What the proxy itself does not confirm ends the session after 30 s.
++func TestWatchThroughOutbound(t *testing.T) {
++	for _, test := range []struct {
++		name  string
++		state tcpStatus
++		after float64
++	}{
++		{"confirmed", tcpConfirmed, 45},
++		{"received", tcpReceived, 45},
++		{"unconfirmed", tcpUnconfirmed, 30},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			setTCPState(t, func(conn net.Conn, since time.Time) tcpStatus { return test.state })
++			synctest.Test(t, func(t *testing.T) {
++				server := newTestServer(t)
++				defer server.end()
++				outbound, _ := newTestOutbound(server)
++				outbound.hasDetour = true
++				held, err := open(outbound, "echo.test", patient)
++				require.NoError(t, err)
++				require.True(t, echoes(held))
++				server.connections()[0].silent.Store(true)
++				for range 20 {
++					go open(outbound, "dead.test", 10*time.Second)
++				}
++				start := time.Now()
++				time.AfterFunc(time.Hour, server.end)
++				var end [1]byte
++				_, err = held.Read(end[:])
++				require.Error(t, err)
++				require.InDelta(t, test.after, time.Since(start).Seconds(), 0.5)
++			})
++		})
++	}
++}
++
++// The session ends while the server is being asked, and nobody closes the connections in it: the
++// watch ends too.
++func TestWatchEndsWithTheSession(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		outbound, logger := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		server.connections()[0].silent.Store(true)
++		time.Sleep(20 * time.Second)
++		server.end()
++		time.Sleep(time.Minute)
++		require.Empty(t, logger.warnings("SSH session"))
++		// a goroutine that is still there keeps synctest.Test from returning
++	})
++}
++
++// A question once sent is followed to its end although nothing is open any more, and the time a busy
++// server gets does not grow with the channels opened behind the question.
++func TestWatchFollowsTheQuestion(t *testing.T) {
++	setTCPState(t, func(conn net.Conn, since time.Time) tcpStatus { return tcpConfirmed })
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++		server.connections()[0].silent.Store(true)
++		time.Sleep(16 * time.Second)
++		conn.Close()
++		require.Zero(t, outbound.session.streams.Load())
++		time.Sleep(15 * time.Second)
++		for range 30 {
++			go open(outbound, "dead.test", time.Second)
++		}
++		time.Sleep(28 * time.Second)
++		require.Empty(t, logger.warnings("SSH session"))
++		time.Sleep(2 * time.Second)
++		require.Len(t, logger.warnings("SSH session"), 1)
++	})
++}
++
++// A server that answers no question at all is closed only when it is silent: other bytes count.
++func TestWatchMuteServer(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		server.mute = true
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		for range 60 {
++			time.Sleep(25 * time.Second)
++			require.True(t, echoes(conn))
++		}
++		require.Empty(t, logger.warnings("SSH session"))
++		time.Sleep(59 * time.Second)
++		require.Empty(t, logger.warnings("SSH session"))
++		time.Sleep(2 * time.Second)
++		require.Len(t, logger.warnings("SSH session"), 1)
++	})
++}
++
++// Data the kernel has and nobody has read yet is a sign of life.
++func TestWatchReceived(t *testing.T) {
++	setTCPState(t, func(conn net.Conn, since time.Time) tcpStatus { return tcpReceived })
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		server.stuck.Lock()
++		time.Sleep(time.Hour)
++		require.Empty(t, logger.warnings("SSH session"))
++		server.stuck.Unlock()
++		require.True(t, echoes(conn))
++	})
++}
+diff --git a/protocol/ssh/tcp_state_linux.go b/protocol/ssh/tcp_state_linux.go
+new file mode 100644
+index 000000000..92cdd9e57
+--- /dev/null
++++ b/protocol/ssh/tcp_state_linux.go
+@@ -0,0 +1,53 @@
++package ssh
++
++import (
++	"net"
++	"time"
++
++	"github.com/sagernet/sing/common"
++	"github.com/sagernet/sing/common/control"
++
++	"golang.org/x/sys/unix"
++)
++
++// kernelTCPState reads TCP_INFO of the socket below conn, which is the one to a proxy when conn goes
++// through one (see sessionConn.tcpState).
++//
++// With a closed receive window nothing is in flight, and the window probes of the kernel come at
++// pauses that grow to two minutes: a server that is busy closes its window when something is uploaded
++// to it, and it answers every probe, so this passes for confirmed. Nothing is in flight either when
++// this host cannot send at all, because the address of the connection went with a line that was
++// dialled again: the kernel then probes in the same way. deadProbes without an answer are a way that
++// is gone in both cases.
++//
++// A confirmation of the second before since does not make the connection silent: the kernel counts in
++// ticks of up to 10 ms, and what since stands for was written a moment after it.
++func kernelTCPState(conn net.Conn, since time.Time) tcpStatus {
++	tcpConn, isTCP := common.Cast[*net.TCPConn](conn)
++	if !isTCP || tcpConn == nil {
++		return tcpUnknown
++	}
++	var info *unix.TCPInfo
++	err := control.Conn(tcpConn, func(fd uintptr) error {
++		var err error
++		info, err = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
++		return err
++	})
++	if err != nil {
++		return tcpUnknown
++	}
++	last := time.Since(since)
++	switch {
++	case time.Duration(info.Last_data_recv)*time.Millisecond < last:
++		return tcpReceived
++	case (info.Unacked > 0 || info.Probes >= deadProbes) && time.Duration(info.Last_ack_recv)*time.Millisecond >= last+time.Second:
++		return tcpUnconfirmed
++	default:
++		return tcpConfirmed
++	}
++}
++
++// deadProbes: any confirmation takes the count of the kernel back to zero, so three are three losses in
++// a row. The pauses begin with the retransmission timeout and double, so that on a way of up to 2 s
++// they are sent within the 15 s the answer to a question gets.
++const deadProbes = 3
+diff --git a/protocol/ssh/tcp_state_linux_test.go b/protocol/ssh/tcp_state_linux_test.go
+new file mode 100644
+index 000000000..ecec93db2
+--- /dev/null
++++ b/protocol/ssh/tcp_state_linux_test.go
+@@ -0,0 +1,104 @@
++package ssh
++
++import (
++	"errors"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/control"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
++)
++
++// deafen makes the kernel drop what arrives for a socket before TCP sees it, the confirmations too.
++// Without CAP_NET_ADMIN, which the container of the CI has, it was refused.
++func deafen(t *testing.T, conn net.Conn) {
++	filter := unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K, K: 0}
++	err := control.Conn(conn.(*net.TCPConn), func(fd uintptr) error {
++		return unix.SetsockoptSockFprog(int(fd), unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &unix.SockFprog{Len: 1, Filter: &filter})
++	})
++	if errors.Is(err, unix.EPERM) {
++		t.Skip("no right to attach a socket filter: ", err)
++	}
++	require.NoError(t, err)
++}
++
++func tcpPair(t *testing.T) (client net.Conn, server net.Conn) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	client, err = net.Dial("tcp", listener.Addr().String())
++	require.NoError(t, err)
++	t.Cleanup(func() { client.Close() })
++	server, err = listener.Accept()
++	require.NoError(t, err)
++	t.Cleanup(func() { server.Close() })
++	return
++}
++
++// A server that reads nothing closes its window: nothing is in flight then, whether it is busy or gone.
++func TestKernelTCPStateClosedWindow(t *testing.T) {
++	client, server := tcpPair(t)
++	require.NoError(t, client.SetWriteDeadline(time.Now().Add(200*time.Millisecond)))
++	for {
++		_, err := client.Write(make([]byte, 1<<20))
++		if err != nil {
++			break
++		}
++	}
++	time.Sleep(200 * time.Millisecond)
++	var info *unix.TCPInfo
++	read := func() {
++		require.NoError(t, control.Conn(client.(*net.TCPConn), func(fd uintptr) (err error) {
++			info, err = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
++			return
++		}))
++	}
++	read()
++	require.Zero(t, info.Unacked, "the window is not closed")
++	// a time to come: no confirmation is younger, so the count of the probes alone decides
++	require.Equal(t, tcpConfirmed, kernelTCPState(client, time.Now().Add(time.Minute)), "a server that answers the probes")
++
++	deafen(t, client)
++	deafen(t, server)
++	time.Sleep(1200 * time.Millisecond)
++	since := time.Now()
++	require.Eventually(t, func() bool { return kernelTCPState(client, since) == tcpUnconfirmed }, 30*time.Second, 50*time.Millisecond)
++	read()
++	require.Zero(t, info.Unacked)
++	require.EqualValues(t, deadProbes, info.Probes)
++}
++
++func TestKernelTCPState(t *testing.T) {
++	client, server := tcpPair(t)
++	var err error
++
++	// confirmed by the TCP of the server, which reads nothing: a busy server
++	time.Sleep(50 * time.Millisecond)
++	since := time.Now()
++	_, err = client.Write([]byte("question"))
++	require.NoError(t, err)
++	time.Sleep(50 * time.Millisecond)
++	require.Equal(t, tcpConfirmed, kernelTCPState(client, since))
++
++	// data that came and was not read
++	_, err = server.Write([]byte("answer"))
++	require.NoError(t, err)
++	time.Sleep(50 * time.Millisecond)
++	require.Equal(t, tcpReceived, kernelTCPState(client, since))
++
++	// the way is gone
++	time.Sleep(1200 * time.Millisecond)
++	deafen(t, client)
++	deafen(t, server)
++	since = time.Now()
++	require.Equal(t, tcpConfirmed, kernelTCPState(client, since))
++	_, err = client.Write([]byte("question"))
++	require.NoError(t, err)
++	time.Sleep(100 * time.Millisecond)
++	require.Equal(t, tcpUnconfirmed, kernelTCPState(client, since))
++
++	require.Equal(t, tcpUnknown, kernelTCPState(&wayConn{}, since))
++}
+diff --git a/protocol/ssh/tcp_state_other.go b/protocol/ssh/tcp_state_other.go
+new file mode 100644
+index 000000000..c108eb525
+--- /dev/null
++++ b/protocol/ssh/tcp_state_other.go
+@@ -0,0 +1,12 @@
++//go:build !linux
++
++package ssh
++
++import (
++	"net"
++	"time"
++)
++
++func kernelTCPState(conn net.Conn, since time.Time) tcpStatus {
++	return tcpUnknown
++}
+-- 
+2.53.0
+

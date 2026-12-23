@@ -1,0 +1,424 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 22:19:50 +0300
+Subject: [PATCH] tor: an outbound starts no other program than tor unless the
+ configuration permits it
+
+A tor outbound names the program it starts, gives it any arguments, and gives tor the options that
+start more programs: the pluggable transports of bridges. All of them run as the user of the
+engine, on a router root. An outbound often comes from elsewhere than the rest of the
+configuration, as a server given to its user as JSON, and whoever wrote it could run anything
+there. Now that tor is started again when it ends, such a program would be started again too.
+
+An outbound is now refused, where the configuration is read, when
+- executable_path names a program that is not called tor;
+- it has extra_args;
+- its torrc has a ClientTransportPlugin or ServerTransportPlugin with exec (socks4 and socks5, a
+  transport that runs already, stay), or a key or a value that would be more than one option in the
+  command that sets it;
+- its torrc lets others control tor (ControlPort, ControlSocket, HashedControlPassword,
+  CookieAuthentication): who controls tor can set the options above;
+- its torrc has a Log to a file. Tor writes values of the torrc into its log, and the system may run
+  the file (OpenWrt sources every file of /etc/hotplug.d/iface as a shell script). syslog, stdout and
+  stderr stay, and the engine tells the log of tor in its own anyway.
+
+experimental.tor_unrestricted permits all of it. It is no option of the outbound, and holds for the
+outbounds a running box is given too.
+
+Checked: TestTorRestricted and TestTorRestrictedHotSwap, which fail with the check taken out. With
+the engine's binary and real tor 0.4.9.18 (lab/r35/vmt/st of the workspace): r34 ran the
+program of executable_path and of extra_args, and the one a client of the control port set; this
+engine refuses all of them, and runs them with tor_unrestricted.
+
+Pdk-Patch: 1012
+Pdk-Feature: tor-restrict
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ box.go                                      |  2 +
+ docs/configuration/experimental/index.md    | 13 ++-
+ docs/configuration/experimental/index.zh.md | 13 ++-
+ docs/configuration/outbound/tor.md          |  6 ++
+ docs/configuration/outbound/tor.zh.md       |  6 ++
+ option/experimental.go                      |  8 +-
+ protocol/tor/outbound.go                    |  4 +
+ protocol/tor/outbound_test.go               | 87 ++++++++++++++++++++-
+ protocol/tor/restrict.go                    | 78 ++++++++++++++++++
+ 9 files changed, 208 insertions(+), 9 deletions(-)
+ create mode 100644 protocol/tor/restrict.go
+
+diff --git a/box.go b/box.go
+index c4bb6987f..8bfb6c611 100644
+--- a/box.go
++++ b/box.go
+@@ -148,6 +148,8 @@ func New(options Options) (*Box, error) {
+ 	// configuration has none: where the instances of a process share the registry, a
+ 	// configuration loaded again without the option would keep that of the one before.
+ 	service.MustRegister[*option.UTLSFallbackOptions](ctx, experimentalOptions.UTLSFallback)
++	// Read by the tor outbounds, those of a hot swap too; registered always for the same reason.
++	service.MustRegister[option.TorUnrestricted](ctx, experimentalOptions.TorUnrestricted)
+ 	debugOptions := common.PtrValueOrDefault(experimentalOptions.Debug)
+ 	err := checkDebugOptions(debugOptions)
+ 	if err != nil {
+diff --git a/docs/configuration/experimental/index.md b/docs/configuration/experimental/index.md
+index 84c6a75af..73a2f8a47 100644
+--- a/docs/configuration/experimental/index.md
++++ b/docs/configuration/experimental/index.md
+@@ -12,7 +12,8 @@
+   "experimental": {
+     "cache_file": {},
+     "clash_api": {},
+-    "v2ray_api": {}
++    "v2ray_api": {},
++    "tor_unrestricted": false
+   }
+ }
+ ```
+@@ -23,4 +24,12 @@
+ |--------------|----------------------------|
+ | `cache_file` | [Cache File](./cache-file/) |
+ | `clash_api`  | [Clash API](./clash-api/)   |
+-| `v2ray_api`  | [V2Ray API](./v2ray-api/)   |
+\ No newline at end of file
++| `v2ray_api`  | [V2Ray API](./v2ray-api/)   |
++
++#### tor_unrestricted
++
++!!! info "podkop-engine r35"
++
++Let a [Tor](/configuration/outbound/tor/) outbound start a program of any name, give it extra arguments, start the pluggable transports of its `torrc`, open the control of Tor to others, and write the log of Tor to a file.
++
++These run as the user of sing-box, often root. Without this option such an outbound is refused when the configuration is read: an outbound may come from elsewhere than the rest of the configuration.
+diff --git a/docs/configuration/experimental/index.zh.md b/docs/configuration/experimental/index.zh.md
+index 0f5abebdc..c0c168b5d 100644
+--- a/docs/configuration/experimental/index.zh.md
++++ b/docs/configuration/experimental/index.zh.md
+@@ -12,7 +12,8 @@
+   "experimental": {
+     "cache_file": {},
+     "clash_api": {},
+-    "v2ray_api": {}
++    "v2ray_api": {},
++    "tor_unrestricted": false
+   }
+ }
+ ```
+@@ -23,4 +24,12 @@
+ |--------------|--------------------------|
+ | `cache_file` | [缓存文件](./cache-file/)     |
+ | `clash_api`  | [Clash API](./clash-api/) |
+-| `v2ray_api`  | [V2Ray API](./v2ray-api/) |
+\ No newline at end of file
++| `v2ray_api`  | [V2Ray API](./v2ray-api/) |
++
++#### tor_unrestricted
++
++!!! info "podkop-engine r35"
++
++允许 [Tor](/zh/configuration/outbound/tor/) 出站启动任意名称的程序、传递附加参数、启动其 `torrc` 中的可插拔传输，向他人开放 Tor 的控制端口，并将 Tor 的日志写入文件。
++
++这些程序以 sing-box 的用户身份运行，通常是 root。未设置此选项时，这样的出站会在读取配置时被拒绝：出站可能来自配置其余部分以外的地方。
+diff --git a/docs/configuration/outbound/tor.md b/docs/configuration/outbound/tor.md
+index ee558f10f..46d061a9a 100644
+--- a/docs/configuration/outbound/tor.md
++++ b/docs/configuration/outbound/tor.md
+@@ -36,10 +36,14 @@ The path to the Tor executable.
+ 
+ Embedded Tor will be ignored if set.
+ 
++Only a program named `tor` is started, unless [tor_unrestricted](/configuration/experimental/#tor_unrestricted) is set.
++
+ #### extra_args
+ 
+ List of extra arguments passed to the Tor instance when started.
+ 
++Only with [tor_unrestricted](/configuration/experimental/#tor_unrestricted).
++
+ #### data_directory
+ 
+ ==Recommended==
+@@ -58,6 +62,8 @@ See [tor(1)](https://linux.die.net/man/1/tor) for details.
+ 
+ An option that Tor does not accept keeps this outbound from working; the log tells it.
+ 
++A `ClientTransportPlugin` or `ServerTransportPlugin` that starts a program (`exec`), the options that let others control Tor (`ControlPort`, `ControlSocket`, `HashedControlPassword`, `CookieAuthentication`), and a `Log` to a file, need [tor_unrestricted](/configuration/experimental/#tor_unrestricted).
++
+ `Socks5Proxy`, `Socks5ProxyUsername`, `Socks5ProxyPassword` and `DisableNetwork` are set by sing-box and are ignored here.
+ 
+ ### Dial Fields
+diff --git a/docs/configuration/outbound/tor.zh.md b/docs/configuration/outbound/tor.zh.md
+index 857db645b..02d11463e 100644
+--- a/docs/configuration/outbound/tor.zh.md
++++ b/docs/configuration/outbound/tor.zh.md
+@@ -36,10 +36,14 @@ Tor 可执行文件路径
+ 
+ 如果设置，将覆盖嵌入式 Tor。
+ 
++仅启动名为 `tor` 的程序，除非设置了 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)。
++
+ #### extra_args
+ 
+ 启动 Tor 时传递的附加参数列表。
+ 
++仅在设置了 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted) 时可用。
++
+ #### data_directory
+ 
+ ==推荐==
+@@ -58,6 +62,8 @@ torrc 参数表。
+ 
+ Tor 不接受的选项会使此出站无法工作，日志会给出原因。
+ 
++会启动程序（`exec`）的 `ClientTransportPlugin` 或 `ServerTransportPlugin`，允许他人控制 Tor 的选项（`ControlPort`、`ControlSocket`、`HashedControlPassword`、`CookieAuthentication`），以及写入文件的 `Log`，需要 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)。
++
+ `Socks5Proxy`、`Socks5ProxyUsername`、`Socks5ProxyPassword` 和 `DisableNetwork` 由 sing-box 设置，在此处会被忽略。
+ 
+ ### 拨号字段
+diff --git a/option/experimental.go b/option/experimental.go
+index 477d7366e..1b8ed9c87 100644
+--- a/option/experimental.go
++++ b/option/experimental.go
+@@ -8,9 +8,15 @@ type ExperimentalOptions struct {
+ 	V2RayAPI  *V2RayAPIOptions  `json:"v2ray_api,omitempty"`
+ 	Debug     *DebugOptions     `json:"debug,omitempty"`
+ 	// podkop-engine
+-	UTLSFallback *UTLSFallbackOptions `json:"utls_fallback,omitempty"`
++	UTLSFallback    *UTLSFallbackOptions `json:"utls_fallback,omitempty"`
++	TorUnrestricted TorUnrestricted      `json:"tor_unrestricted,omitempty"`
+ }
+ 
++// TorUnrestricted lets a tor outbound start a program of any name and give it arguments
++// (podkop-engine). It is no option of the outbound, which may come from elsewhere than the rest
++// of the configuration (see protocol/tor/restrict.go).
++type TorUnrestricted bool
++
+ // UTLSFallbackOptions turn the uTLS fingerprint fallback of TLS clients on or off for the
+ // whole configuration (podkop-engine): a client with a uTLS fingerprint tries the
+ // fingerprint without its X25519MLKEM768 key share, then firefox, then the fingerprint as it
+diff --git a/protocol/tor/outbound.go b/protocol/tor/outbound.go
+index 35dc0b4ce..9533f6903 100644
+--- a/protocol/tor/outbound.go
++++ b/protocol/tor/outbound.go
+@@ -69,6 +69,10 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	err = checkOptions(ctx, options)
++	if err != nil {
++		return nil, err
++	}
+ 	dataDirectory := os.ExpandEnv(options.DataDirectory)
+ 	if dataDirectory != "" {
+ 		dataDirectory = filemanager.BasePath(ctx, dataDirectory)
+diff --git a/protocol/tor/outbound_test.go b/protocol/tor/outbound_test.go
+index b4824d1dc..d5402123f 100644
+--- a/protocol/tor/outbound_test.go
++++ b/protocol/tor/outbound_test.go
+@@ -164,6 +164,8 @@ type torStand struct {
+ 	directory string
+ 	program   string
+ 	temporary string
++	// experimental is what the configuration has beside the cache file
++	experimental string
+ 	// target answers "direct" to the outbound direct
+ 	target string
+ 	logged *logged
+@@ -263,12 +265,12 @@ func torOutbound(program string, more string) string {
+ 	return `{"type": "tor", "tag": "tor", "executable_path": "` + program + `"` + more + `}`
+ }
+ 
+-func torBox(directory string, outbounds string, writer log.PlatformWriter) (*box.Box, context.Context, error) {
++func torBox(directory string, experimental string, outbounds string, writer log.PlatformWriter) (*box.Box, context.Context, error) {
+ 	registry := include.OutboundRegistry()
+ 	tor.RegisterOutbound(registry)
+ 	ctx := service.ContextWith(context.Background(), deprecated.NewStderrManager(log.StdLogger()))
+ 	ctx = box.Context(ctx, include.InboundRegistry(), registry, include.EndpointRegistry(), include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
+-	options, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{"log": {"level": "debug"}, "experimental": {"cache_file": {"enabled": true, "path": "`+directory+`/cache.db"}}, "outbounds": [{"type": "direct", "tag": "direct"}, `+outbounds+`]}`))
++	options, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{"log": {"level": "debug"}, "experimental": {"cache_file": {"enabled": true, "path": "`+directory+`/cache.db"}`+experimental+`}, "outbounds": [{"type": "direct", "tag": "direct"}, `+outbounds+`]}`))
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+@@ -278,7 +280,7 @@ func torBox(directory string, outbounds string, writer log.PlatformWriter) (*box
+ 
+ // start starts the box and returns how long that took.
+ func (s *torStand) start(more string) time.Duration {
+-	instance, ctx, err := torBox(s.t.TempDir(), torOutbound(s.program, more), s.logged)
++	instance, ctx, err := torBox(s.t.TempDir(), s.experimental, torOutbound(s.program, more), s.logged)
+ 	require.NoError(s.t, err)
+ 	s.t.Cleanup(func() { instance.Close() })
+ 	started := time.Now()
+@@ -579,9 +581,86 @@ func TestReplacedOutboundEndsTor(t *testing.T) {
+ 	require.ErrorContains(t, err, "the outbound was closed")
+ }
+ 
++// An outbound starts no other program than tor and gives it no arguments, unless the
++// configuration permits it outside the outbound: where it is read, so that a check of the
++// configuration tells it.
++func TestTorRestricted(t *testing.T) {
++	const permitted = "experimental.tor_unrestricted permits it"
++	for _, test := range []struct{ options, refused string }{
++		{`"executable_path": "/usr/sbin/tor"`, ""},
++		{`"executable_path": "tor"`, ""},
++		{`"extra_args": []`, ""},
++		{`"torrc": {"ClientOnly": "1", "__MaxCircuitDirtiness": "60", "Bridge": "obfs4 192.0.2.1:443 cert=a+/b iat-mode=0", "SafeLogging": ""}`, ""},
++		{`"torrc": {"ClientTransportPlugin": "obfs4,meek_lite  socks5 127.0.0.1:9999"}`, ""},
++		{`"torrc": {"ServerTransportPlugin": "obfs4 socks4 127.0.0.1:9999"}`, ""},
++		{`"executable_path": "/bin/sh"`, "executable_path: a program that is not named tor: /bin/sh; " + permitted},
++		{`"executable_path": "/tmp/tor/x"`, "executable_path: "},
++		{`"executable_path": "/tmp/tor/"`, ""}, // no program: it does not start
++		{`"executable_path": "/usr/bin/tor-0.4"`, "executable_path: "},
++		{`"executable_path": "/tmp/Tor"`, "executable_path: "},
++		{`"extra_args": ["--ClientTransportPlugin", "x exec /bin/sh"]`, "extra_args: arguments for tor; " + permitted},
++		{`"torrc": {"ClientTransportPlugin": "obfs4 exec /bin/sh -c true"}`, "torrc: ClientTransportPlugin starts a program; " + permitted},
++		{`"torrc": {"clienttransportpl": "obfs4 exec /bin/sh"}`, "torrc: clienttransportpl starts a program"},
++		{`"torrc": {"ServerTransportPlugin": "obfs4 exec /bin/sh"}`, "torrc: ServerTransportPlugin starts a program"},
++		{`"torrc": {"ClientTransportPlugin": "x\u00a0socks5 exec /bin/sh"}`, "torrc: ClientTransportPlugin starts a program"},
++		{`"torrc": {"ClientTransportPlugin": "x\texec\t/bin/sh"}`, "torrc: ClientTransportPlugin: a control character"},
++		{`"torrc": {"ClientOnly=1 ClientTransportPlugin": "x exec /bin/sh"}`, "torrc: not the name of an option: "},
++		{`"torrc": {"ClientOnly\r\nSETCONF ClientTransportPlugin": "x exec /bin/sh"}`, "torrc: not the name of an option: "},
++		{`"torrc": {"": "x"}`, "torrc: not the name of an option: "},
++		{`"torrc": {"HashedControlPassword": "16:00"}`, "torrc: HashedControlPassword lets others control tor; " + permitted},
++		{`"torrc": {"controlp": "192.168.1.1:9051"}`, "torrc: controlp lets others control tor"},
++		{`"torrc": {"__ControlPort": "9051"}`, "torrc: __ControlPort lets others control tor"},
++		{`"torrc": {"CookieAuthentication": "0"}`, "torrc: CookieAuthentication lets others control tor"},
++		{`"torrc": {"Log": "notice syslog", "LogMessageDomains": "1"}`, ""},
++		{`"torrc": {"Log": "notice file /etc/hotplug.d/iface/99-x"}`, "torrc: Log writes to a file; " + permitted},
++		{`"torrc": {"l": "[general, net]info  FILE /tmp/x"}`, "torrc: l writes to a file"},
++		{`"torrc": {"ClientOnly": "1\r\nQUIT"}`, "torrc: ClientOnly: a control character"},
++	} {
++		outbound := `{"type": "tor", "tag": "tor", ` + test.options + `}`
++		instance, _, err := torBox(t.TempDir(), "", outbound, new(logged))
++		if test.refused == "" {
++			require.NoError(t, err, outbound)
++		} else {
++			require.ErrorContains(t, err, test.refused, outbound)
++		}
++		if instance != nil {
++			instance.Close()
++		}
++		instance, _, err = torBox(t.TempDir(), `, "tor_unrestricted": true`, outbound, new(logged))
++		require.NoError(t, err, outbound)
++		instance.Close()
++	}
++}
++
++// What the configuration permits holds for the outbounds a running box is given.
++func TestTorRestrictedHotSwap(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	stand.start("")
++	stand.torWorks()
++	swap := func() error {
++		options, err := json.UnmarshalExtendedContext[option.Options](stand.ctx, []byte(`{"outbounds": [`+torOutbound(stand.program, `, "extra_args": ["--ClientOnly", "1"]`)+`]}`))
++		require.NoError(t, err)
++		_, err = stand.box.UpdateOutbounds(options.Outbounds, nil, 0)
++		return err
++	}
++	require.ErrorContains(t, swap(), "extra_args: arguments for tor")
++	stand.torWorks()
++	require.Len(t, stand.starts(), 1, "the one before stays")
++	require.NoError(t, stand.box.Close())
++
++	stand.experimental = `, "tor_unrestricted": true`
++	stand.start("")
++	stand.torWorks()
++	require.NoError(t, swap())
++	stand.torWorks()
++	starts := stand.starts()
++	require.Len(t, starts, 3)
++	require.Contains(t, starts[2].arguments, "--ClientOnly 1")
++}
++
+ // engine is an engine with a tor, for the test that kills it.
+ func engine(outbounds string) {
+-	instance, _, err := torBox(os.Getenv("FAKE_ENGINE_CACHE"), outbounds, new(logged))
++	instance, _, err := torBox(os.Getenv("FAKE_ENGINE_CACHE"), "", outbounds, new(logged))
+ 	if err == nil {
+ 		err = instance.Start()
+ 	}
+diff --git a/protocol/tor/restrict.go b/protocol/tor/restrict.go
+new file mode 100644
+index 000000000..b808d4aa4
+--- /dev/null
++++ b/protocol/tor/restrict.go
+@@ -0,0 +1,78 @@
++package tor
++
++import (
++	"context"
++	"path/filepath"
++	"slices"
++	"strings"
++	"unicode"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/option"
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/service"
++)
++
++// checkOptions refuses the options by which an outbound starts another program than tor, as the
++// user of this process, often root (podkop-engine). An outbound may come from elsewhere than
++// the rest of the configuration: a subscription, a server given to its user as JSON. So what
++// permits it is no option of the outbound: experimental.tor_unrestricted.
++//
++//   - executable_path names a program that is not called tor.
++//   - extra_args: tor takes any option there, and a file that holds more of them.
++//   - torrc is sent to tor as a command of its control connection. A key is written into it as
++//     it is, and so is a value without a space or a quote in it: what could make two options of
++//     one is refused.
++//   - Two options of tor name a program that tor starts, a pluggable transport of a bridge.
++//   - Whoever is let in to the control port of tor can set these two: with a port of its own and
++//     the hash of a password the outbound would let in a neighbour, or all of them.
++//   - Log writes to a file of any name what tor says, and tor repeats values of the torrc there.
++//     Such a file among those a system reads as scripts (/etc/hotplug.d of OpenWrt) starts a
++//     program.
++func checkOptions(ctx context.Context, options option.TorOutboundOptions) error {
++	if service.FromContext[option.TorUnrestricted](ctx) {
++		return nil
++	}
++	const permitted = "; experimental.tor_unrestricted permits it"
++	if options.ExecutablePath != "" {
++		name := filepath.Base(options.ExecutablePath)
++		if name != "tor" && !(C.IsWindows && strings.EqualFold(name, "tor.exe")) {
++			return E.New("executable_path: a program that is not named tor: ", options.ExecutablePath, permitted)
++		}
++	}
++	if len(options.ExtraArgs) > 0 {
++		return E.New("extra_args: arguments for tor", permitted)
++	}
++	for key, value := range options.Options {
++		if key == "" || strings.ContainsFunc(key, func(r rune) bool {
++			return r != '_' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
++		}) {
++			return E.New("torrc: not the name of an option: ", key, permitted)
++		}
++		if strings.ContainsFunc(value, unicode.IsControl) {
++			return E.New("torrc: ", key, ": a control character", permitted)
++		}
++		if slices.ContainsFunc(controlOptions, func(option string) bool { return abbreviates(key, option) }) {
++			return E.New("torrc: ", key, " lets others control tor", permitted)
++		}
++		// "severity[-severity] file name", with the names of domains in brackets before a severity
++		if abbreviates(key, "Log") && slices.ContainsFunc(strings.Split(value, " "), func(field string) bool { return strings.EqualFold(field, "file") }) {
++			return E.New("torrc: ", key, " writes to a file", permitted)
++		}
++		if !slices.ContainsFunc(transportOptions, func(option string) bool { return abbreviates(key, option) }) {
++			continue
++		}
++		// "name[,name] socks4|socks5 address", or "name[,name] exec program [arguments]"
++		fields := strings.Split(value, " ")
++		fields = slices.DeleteFunc(fields, func(field string) bool { return field == "" })
++		if len(fields) < 2 || fields[1] != "socks4" && fields[1] != "socks5" {
++			return E.New("torrc: ", key, " starts a program", permitted)
++		}
++	}
++	return nil
++}
++
++var (
++	transportOptions = []string{"ClientTransportPlugin", "ServerTransportPlugin"}
++	controlOptions   = []string{"ControlPort", "__ControlPort", "ControlSocket", "HashedControlPassword", "__HashedControlSessionPassword", "CookieAuthentication"}
++)
+-- 
+2.53.0
+

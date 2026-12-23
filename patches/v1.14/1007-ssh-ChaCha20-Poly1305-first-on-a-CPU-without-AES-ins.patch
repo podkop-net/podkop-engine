@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 22:02:06 +0300
+Subject: [PATCH] ssh: ChaCha20-Poly1305 first on a CPU without AES
+ instructions
+
+The outbound named no ciphers unless the options did, and x/crypto/ssh then asks for AES-GCM first on
+every CPU. The server takes the first of the client's list that it knows (RFC 4253, section 7.1). On
+an MT7621 AES-128-GCM ran at 3.2 MB/s and ChaCha20-Poly1305 at 35 (T14, 2026-12-20). On a CPU without
+AES, told by the test of common/tls and crypto/tls, the list now begins with ChaCha20-Poly1305; the
+other ciphers follow in their order, so a server without it still takes AES. Ciphers named in the
+options stay as they are, and so does the list on a CPU with AES.
+
+Tests: TestCipherOrder; with OpenSSH 10.0 as the server the engine with AES hidden (GODEBUG=cpu.aes=off,
+arm64) and the mipsle build under qemu get chacha20-poly1305@openssh.com, r34 aes128-gcm@openssh.com
+in both.
+
+Pdk-Patch: 1007
+Pdk-Feature: ssh-cipher-order
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ docs/configuration/outbound/ssh.md    |  2 +-
+ docs/configuration/outbound/ssh.zh.md |  2 +-
+ protocol/ssh/cipher_order.go          | 29 ++++++++++++++++++
+ protocol/ssh/cipher_order_test.go     | 44 +++++++++++++++++++++++++++
+ protocol/ssh/outbound.go              |  2 ++
+ 5 files changed, 77 insertions(+), 2 deletions(-)
+ create mode 100644 protocol/ssh/cipher_order.go
+ create mode 100644 protocol/ssh/cipher_order_test.go
+
+diff --git a/docs/configuration/outbound/ssh.md b/docs/configuration/outbound/ssh.md
+index a84ffafc1..32a91c7d6 100644
+--- a/docs/configuration/outbound/ssh.md
++++ b/docs/configuration/outbound/ssh.md
+@@ -79,7 +79,7 @@ Client version. Random version will be used if empty.
+ 
+ !!! question "Since sing-box 1.14.0"
+ 
+-Allowed ciphers. Default values are used if empty.
++Allowed ciphers. Default values are used if empty, with ChaCha20-Poly1305 first on a CPU without AES instructions.
+ 
+ #### mac
+ 
+diff --git a/docs/configuration/outbound/ssh.zh.md b/docs/configuration/outbound/ssh.zh.md
+index 2667a9a94..be6735478 100644
+--- a/docs/configuration/outbound/ssh.zh.md
++++ b/docs/configuration/outbound/ssh.zh.md
+@@ -79,7 +79,7 @@ SSH 用户, 默认使用 root。
+ 
+ !!! question "自 sing-box 1.14.0 起"
+ 
+-允许的加密算法。留空使用默认值。
++允许的加密算法。留空使用默认值，在没有 AES 指令的 CPU 上优先使用 ChaCha20-Poly1305。
+ 
+ #### mac
+ 
+diff --git a/protocol/ssh/cipher_order.go b/protocol/ssh/cipher_order.go
+new file mode 100644
+index 000000000..fefb36f6e
+--- /dev/null
++++ b/protocol/ssh/cipher_order.go
+@@ -0,0 +1,29 @@
++package ssh
++
++import (
++	"runtime"
++	"slices"
++
++	"golang.org/x/crypto/ssh"
++	"golang.org/x/sys/cpu"
++)
++
++// hasAESGCMHardware is the test of common/tls (utls_cipher_order.go) and crypto/tls: a CPU on which
++// AES-GCM is fast.
++var hasAESGCMHardware = cpu.X86.HasAES && cpu.X86.HasPCLMULQDQ && cpu.X86.HasSSE41 && cpu.X86.HasSSSE3 ||
++	cpu.ARM64.HasAES && cpu.ARM64.HasPMULL ||
++	runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" ||
++	cpu.S390X.HasAES && cpu.S390X.HasAESCBC && cpu.S390X.HasAESCTR && (cpu.S390X.HasGHASH || cpu.S390X.HasAESGCM) ||
++	runtime.GOARCH == "ppc64" || runtime.GOARCH == "ppc64le"
++
++// defaultCiphers are the ciphers to offer when the options name none; nil leaves the choice to
++// x/crypto/ssh, which asks for AES-GCM first on every CPU. The server takes the first of the client's
++// list that it knows (RFC 4253, section 7.1), so the order is ours to choose. On an MT7621 (MIPS, no
++// AES instructions) AES-128-GCM ran at 3.2 MB/s and ChaCha20-Poly1305 at 35 (T14, 2026-12-20).
++func defaultCiphers() []string {
++	if hasAESGCMHardware {
++		return nil
++	}
++	isChaCha := func(cipher string) bool { return cipher == ssh.CipherChaCha20Poly1305 }
++	return append([]string{ssh.CipherChaCha20Poly1305}, slices.DeleteFunc(ssh.SupportedAlgorithms().Ciphers, isChaCha)...)
++}
+diff --git a/protocol/ssh/cipher_order_test.go b/protocol/ssh/cipher_order_test.go
+new file mode 100644
+index 000000000..c52af58c3
+--- /dev/null
++++ b/protocol/ssh/cipher_order_test.go
+@@ -0,0 +1,44 @@
++package ssh
++
++import (
++	"testing"
++	"testing/synctest"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/crypto/ssh"
++)
++
++func TestCipherOrder(t *testing.T) {
++	require.Equal(t, ssh.CipherAES128GCM, ssh.SupportedAlgorithms().Ciphers[0], "the order of x/crypto has changed")
++	hardware := hasAESGCMHardware
++	t.Cleanup(func() { hasAESGCMHardware = hardware })
++	for _, test := range []struct {
++		name     string
++		hardware bool
++		client   []string
++		server   []string
++		cipher   string
++	}{
++		{"with AES", true, nil, nil, ssh.CipherAES128GCM},
++		{"without AES", false, nil, nil, ssh.CipherChaCha20Poly1305},
++		{"without AES, named by the options", false, []string{ssh.CipherAES256GCM, ssh.CipherChaCha20Poly1305}, nil, ssh.CipherAES256GCM},
++		{"without AES, a server without ChaCha20", false, nil, []string{ssh.CipherAES256CTR, ssh.CipherAES128CTR}, ssh.CipherAES128CTR},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			hasAESGCMHardware = test.hardware
++			synctest.Test(t, func(t *testing.T) {
++				server := newTestServer(t)
++				defer server.end()
++				server.config.Ciphers = test.server
++				outbound, _ := newTestOutbound(server)
++				outbound.cipher = test.client
++				conn, err := open(outbound, "echo.test", patient)
++				require.NoError(t, err)
++				require.True(t, echoes(conn))
++				require.Equal(t, test.cipher, *server.cipher.Load())
++			})
++		})
++	}
++	hasAESGCMHardware = false
++	require.ElementsMatch(t, ssh.SupportedAlgorithms().Ciphers, defaultCiphers())
++}
+diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
+index 76e9a3bf7..4fe5f202c 100644
+--- a/protocol/ssh/outbound.go
++++ b/protocol/ssh/outbound.go
+@@ -284,6 +284,8 @@ func (s *Outbound) connect(ctx context.Context) (session *session, err error) {
+ 	}
+ 	if len(s.cipher) > 0 {
+ 		config.Ciphers = s.cipher
++	} else {
++		config.Ciphers = defaultCiphers()
+ 	}
+ 	if len(s.mac) > 0 {
+ 		config.MACs = s.mac
+-- 
+2.53.0
+

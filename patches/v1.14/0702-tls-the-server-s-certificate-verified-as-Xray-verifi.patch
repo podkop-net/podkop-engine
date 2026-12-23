@@ -958,7 +958,7 @@ index 414253361..7ad978502 100644
  	ClientCertificatePath      string                              `json:"client_certificate_path,omitempty"`
  	ClientKey                  badoption.Listable[string]          `json:"client_key,omitempty"`
 diff --git a/protocol/naive/outbound.go b/protocol/naive/outbound.go
-index d2ac0a626..6aeeb35a9 100644
+index 2ecbfbe1a..6905746c3 100644
 --- a/protocol/naive/outbound.go
 +++ b/protocol/naive/outbound.go
 @@ -94,6 +94,14 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL

@@ -1,0 +1,595 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 03:48:28 +0300
+Subject: [PATCH] clash-api: after a failed delay test of a server its group
+ tests it
+
+The delay test of a client (GET /proxies/<server>/delay) that failed was dropped when the delay of the
+server was the median of rounds, as the URL of the client may be blocked where those of the group are
+not. While the group rests no round corrects it: a server that died went on showing its delay, whatever
+a client asked. And where the delay was not a median, as after the client's own test of a server that
+had come back, the failure was believed, and took the result from a server that worked.
+
+Now the failure of a test through a server that has a result and is held by a URL test group takes
+nothing away. While the group rests it tests the server with its own URLs (TestMember), and what it finds is
+written. While its rounds run they have the word: the server keeps its delay until the next one. In a group
+with one check URL, whose delays are no medians, that is a change: the failure took the delay away at once
+and the group left the server. Without a result, or outside such groups, a failure is kept as before.
+
+A name that got no reply. The DNS client takes a DNS server that did not reply to two lookups in a row for
+silent, and then fails the queries of every outbound at once, until it replies. So
+- the group does not test after a lookup of the server's name that got no reply. The dialer tells such a
+  failure with UnansweredError; its text and its causes stay;
+- the test of one member tries no second URL after such a lookup, as the name of the server is the same for
+  both; a direct outbound does, the name it looks up is that of the URL. The rounds stay as they are.
+
+What is left of it. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and a
+client's test then ends with the time, not with the lookup: the group tests, with one lookup. It counts as
+the second in a row when it had to wait until the first was given up. sing-mux dials twice within one test, so
+a server with multiplex makes two lookups, as it does in every round.
+
+Checked: TestProxyDelayFailureHasTheGroupTest, TestProxyDelayFailureLeavesAWorkingServerItsDelay and
+TestProxyDelayFailureAfterALookup, which fail with the old proxies.go, the last also without the
+condition of the lookup; TestResolveDialerNameNotResolved for the error; TestMemberOutOfTurnAfterALookup, the
+lookups counted for VLESS, SOCKS and direct, which fails with a second URL and without the part for direct. A
+real box with a DNS server that never answers one name: SOCKS, HTTP, SSH and gRPC make one lookup in
+TestMember and leave no DNS server taken for silent.
+
+Pdk-Patch: 1019
+Pdk-Feature: clash-api-group-test
+Pdk-Zone: groups
+Pdk-Layer: 10
+---
+ common/dialer/resolve.go                     |  25 +-
+ common/dialer/resolve_podkop_test.go         |   8 +-
+ experimental/clashapi/proxies.go             |  41 ++-
+ experimental/clashapi/proxies_member_test.go | 290 +++++++++++++++++++
+ protocol/group/urltestgroup/urltest.go       |   3 +-
+ protocol/group/urltestgroup/urltest_dead.go  |  10 +
+ protocol/group/urltestgroup/urltest_one.go   |  10 +-
+ protocol/group/urltestgroup/urltest_probe.go |   3 +
+ 8 files changed, 373 insertions(+), 17 deletions(-)
+ create mode 100644 experimental/clashapi/proxies_member_test.go
+
+diff --git a/common/dialer/resolve.go b/common/dialer/resolve.go
+index 951aa03fd..85b4de989 100644
+--- a/common/dialer/resolve.go
++++ b/common/dialer/resolve.go
+@@ -88,8 +88,8 @@ type resolveParallelNetworkDialer struct {
+ //
+ // For the caller of a dialer a name that is not resolved is a failure to connect, whatever
+ // the reply to the lookup was: the error keeps its text and no longer carries the code. Any
+-// other error of a lookup is returned as it is (a deadline, a cancel, a failure that was
+-// logged, a server that is not waited for), with what its callers read in it.
++// other error of a lookup is returned with what its callers read in it (a deadline, a failure
++// that was logged, a server that is not waited for), as an UnansweredError; a cancel as it is.
+ func notResolved(err error) error {
+ 	var code interface {
+ 		error
+@@ -98,7 +98,26 @@ func notResolved(err error) error {
+ 	if errors.As(err, &code) {
+ 		return E.New(err.Error())
+ 	}
+-	return err
++	if errors.Is(err, context.Canceled) {
++		return err
++	}
++	return &UnansweredError{err}
++}
++
++// UnansweredError is the failure of a dial for whose destination's name no DNS server gave a reply
++// (podkop-engine). It says nothing of the destination, and the DNS client counts such lookups: two
++// in a row, and it takes the server for silent (dns/client_silent.go). A reply without a code that
++// gave no address (none in it, a reply that was rejected) is not told from it.
++type UnansweredError struct {
++	Err error
++}
++
++func (e *UnansweredError) Error() string {
++	return e.Err.Error()
++}
++
++func (e *UnansweredError) Unwrap() error {
++	return e.Err
+ }
+ 
+ func (d *resolveDialer) initialize() error {
+diff --git a/common/dialer/resolve_podkop_test.go b/common/dialer/resolve_podkop_test.go
+index 68ec6f97e..d529d0693 100644
+--- a/common/dialer/resolve_podkop_test.go
++++ b/common/dialer/resolve_podkop_test.go
+@@ -81,7 +81,8 @@ func resolveTestErrors(t *testing.T, inner N.Dialer, cause error) []error {
+ 
+ // A name that is not resolved is a failure to connect: the error of the dialer says what the
+ // lookup said and carries no response code, which a DNS client would take for the reply of
+-// the DNS server whose dialer this is. What is no reply to the lookup stays as it is.
++// the DNS server whose dialer this is. What is no reply to the lookup keeps its cause and is told
++// from a reply (UnansweredError); a lookup that was cut says neither.
+ func TestResolveDialerNameNotResolved(t *testing.T) {
+ 	t.Parallel()
+ 	for _, inner := range []N.Dialer{resolveTestDialer{}, resolveTestParallelDialer{}} {
+@@ -90,11 +91,16 @@ func TestResolveDialerNameNotResolved(t *testing.T) {
+ 				require.EqualError(t, err, "lookup dns.example: "+code.Error(), "%T, call %d", inner, index)
+ 				var rcodeError dns.RcodeError
+ 				require.False(t, errors.As(err, &rcodeError), "%T, call %d: the error carries the response code %v", inner, index, rcodeError)
++				var unanswered *dialer.UnansweredError
++				require.False(t, errors.As(err, &unanswered), "%T, call %d: there was a reply", inner, index)
+ 			}
+ 		}
+ 		for _, cause := range []error{context.DeadlineExceeded, context.Canceled, dns.ErrServerSilent, os.ErrDeadlineExceeded} {
+ 			for index, err := range resolveTestErrors(t, inner, cause) {
+ 				require.ErrorIs(t, err, cause, "%T, call %d", inner, index)
++				require.EqualError(t, err, "lookup dns.example: "+cause.Error(), "%T, call %d", inner, index)
++				var unanswered *dialer.UnansweredError
++				require.Equal(t, cause != context.Canceled, errors.As(err, &unanswered), "%T, call %d: %v", inner, index, cause)
+ 			}
+ 		}
+ 	}
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index 2354341a1..a0c592e2f 100644
+--- a/experimental/clashapi/proxies.go
++++ b/experimental/clashapi/proxies.go
+@@ -2,6 +2,7 @@ package clashapi
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"net/http"
+ 	"slices"
+ 	"sort"
+@@ -10,6 +11,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
+ 	"github.com/sagernet/sing-box/common/urltest"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/protocol/group"
+@@ -286,6 +288,24 @@ func groupContains(outboundManager adapter.OutboundManager, outboundGroup adapte
+ 	return false
+ }
+ 
++// testByGroup has the URL test group that holds an outbound with a result test it, after a test of
++// a client, begun at began, failed with err (podkop-engine). The URL of the client may be blocked
++// where those of the group are not, so its failure takes no result away; but no round comes for a
++// group at rest, and the outbound may be dead. Not after a lookup no DNS server replied to: the
++// test would be the second in a row, and the queries of every other outbound to that DNS server
++// would fail at once until it replies. A dial that is made apart from its caller (gRPC, XHTTP,
++// multiplex, SSH, the QUIC protocols) reports the end of the time only, not the lookup: the group
++// tests then, with one lookup for both its URLs (nameUnanswered in urltestgroup).
++func testByGroup(outboundManager adapter.OutboundManager, tag string, began time.Time, err error) {
++	if unanswered := (*dialer.UnansweredError)(nil); errors.As(err, &unanswered) {
++		return
++	}
++	if outbound, loaded := outboundManager.Outbound(tag); loaded {
++		urltestgroup.NoteTest(outboundManager, outbound, began)
++	}
++	go urltestgroup.TestMember(context.Background(), outboundManager, tag, false)
++}
++
+ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request) {
+ 	return func(w http.ResponseWriter, r *http.Request) {
+ 		query := r.URL.Query()
+@@ -304,9 +324,21 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*time.Duration(timeout))
+ 		defer cancel()
+ 
++		began := time.Now()
+ 		delay, err := urltest.URLTest(ctx, url, proxy)
+ 		defer func() {
+ 			realTag := group.RealTag(proxy, N.NetworkTCP)
++			var urlTestGroups []adapter.URLTestGroup
++			for _, detour := range server.outbound.Outbounds() {
++				urlTestGroup, isURLTestGroup := detour.(adapter.URLTestGroup)
++				if isURLTestGroup && groupContains(server.outbound, urlTestGroup, realTag, map[string]bool{detour.Tag(): true}) {
++					urlTestGroups = append(urlTestGroups, urlTestGroup)
++				}
++			}
++			if err != nil && len(urlTestGroups) > 0 && server.urlTestHistory.LoadURLTestHistory(realTag) != nil {
++				testByGroup(server.outbound, realTag, began, err)
++				return
++			}
+ 			switch {
+ 			case server.urlTestHistory.URLTestSmoothed(realTag):
+ 				// a member whose delay is the median of the rounds of its groups keeps it: one
+@@ -319,14 +351,7 @@ func getProxyDelay(server *Server) func(w http.ResponseWriter, r *http.Request)
+ 					Delay: delay,
+ 				})
+ 			}
+-			for _, detour := range server.outbound.Outbounds() {
+-				urlTestGroup, isURLTestGroup := detour.(adapter.URLTestGroup)
+-				if !isURLTestGroup {
+-					continue
+-				}
+-				if !groupContains(server.outbound, urlTestGroup, realTag, map[string]bool{detour.Tag(): true}) {
+-					continue
+-				}
++			for _, urlTestGroup := range urlTestGroups {
+ 				urlTestGroup.PerformUpdateCheck()
+ 			}
+ 		}()
+diff --git a/experimental/clashapi/proxies_member_test.go b/experimental/clashapi/proxies_member_test.go
+new file mode 100644
+index 000000000..466988cfe
+--- /dev/null
++++ b/experimental/clashapi/proxies_member_test.go
+@@ -0,0 +1,290 @@
++package clashapi
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/netip"
++	"net/url"
++	"os"
++	"strconv"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/dialer"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/dns"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing-box/protocol/group/urltestgroup"
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/json/badoption"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++// heldServer is a server in a URL test group at rest, whose last round was 8 minutes ago.
++type heldServer struct {
++	outbound.Adapter
++	dials atomic.Int32
++	dial  func(ctx context.Context, destination M.Socksaddr) (net.Conn, error)
++
++	api     *Server
++	manager *delayLinkManager
++	history *urltest.HistoryStorage
++}
++
++func (o *heldServer) DialContext(ctx context.Context, _ string, destination M.Socksaddr) (net.Conn, error) {
++	o.dials.Add(1)
++	return o.dial(ctx, destination)
++}
++
++func (o *heldServer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
++	return nil, os.ErrInvalid
++}
++
++const heldAge = 8 * time.Minute
++
++func newHeldServer(t *testing.T) *heldServer {
++	t.Helper()
++	server := &heldServer{
++		Adapter: outbound.NewAdapter(C.TypeVLESS, "s", []string{N.NetworkTCP}, nil),
++		dial:    dialDestination, manager: &delayLinkManager{}, history: urltest.NewHistoryStorage(),
++	}
++	old := time.Now().Add(-heldAge)
++	server.history.StoreURLTestSample("s", 1, 2, 100, old)
++	server.history.StoreURLTestSample("s", 2, 2, 100, old)
++	server.history.StoreURLTestHistory("s", &adapter.URLTestHistory{Time: old, Delay: 100})
++	ctx := service.ContextWithDefaultRegistry(service.ContextWithPtr(context.Background(), server.history))
++	service.MustRegister[adapter.OutboundManager](ctx, server.manager)
++	link := testSite(t, false)
++	rule, err := urltestgroup.NewURLTest(ctx, nil, log.NewNOPFactory().NewLogger("urltest"), "rule", option.URLTestOutboundOptions{
++		Outbounds: []string{"s"}, URLs: []string{link + "/1", link + "/2"}, Interval: badoption.Duration(time.Minute),
++	})
++	require.NoError(t, err)
++	server.manager.outbounds = []adapter.Outbound{server, rule}
++	require.NoError(t, rule.(*urltestgroup.URLTest).Start(adapter.StartStateStart, nil))
++	t.Cleanup(rule.(*urltestgroup.URLTest).Retire)
++	server.api = &Server{urlTestHistory: server.history, outbound: server.manager}
++	return server
++}
++
++func dialDestination(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
++	return (&net.Dialer{}).DialContext(ctx, N.NetworkTCP, destination.String())
++}
++
++// testSite answers a URL test, or, blocked, ends every connection.
++func testSite(t *testing.T, blocked bool) string {
++	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		if blocked {
++			panic(http.ErrAbortHandler)
++		}
++		time.Sleep(5 * time.Millisecond) // the API takes a delay of 0 ms for a failure
++		w.WriteHeader(http.StatusNoContent)
++	}))
++	t.Cleanup(site.Close)
++	return site.URL
++}
++
++// clientTest is the delay test of the server that a client asks for with the URL link.
++func (o *heldServer) clientTest(link string, timeout time.Duration) int {
++	request := httptest.NewRequest(http.MethodGet, "/delay?url="+url.QueryEscape(link)+"&timeout="+strconv.Itoa(int(timeout.Milliseconds())), nil)
++	request = request.WithContext(context.WithValue(request.Context(), CtxKeyProxy, adapter.Outbound(o)))
++	recorder := httptest.NewRecorder()
++	getProxyDelay(o.api)(recorder, request)
++	return recorder.Code
++}
++
++// age is how old the result of the server is, -1 when it has none.
++func (o *heldServer) age() time.Duration {
++	result := o.history.LoadURLTestHistory("s")
++	if result == nil {
++		return -1
++	}
++	return time.Since(result.Time)
++}
++
++// clientURL gives the group the URL of the client as well: the API keeps an http:// one then.
++func (o *heldServer) clientURL(link string) string {
++	o.manager.outbounds = append(o.manager.outbounds, &delayLinkGroup{tag: "of the client", members: []string{"s"}, links: []string{link}})
++	return link
++}
++
++// A client's test of a server fails, whose delay is a median of rounds that ended minutes ago. The
++// failure was dropped, and a dead server went on showing its delay; now the group tests it.
++func TestProxyDelayFailureHasTheGroupTest(t *testing.T) {
++	server := newHeldServer(t)
++	server.dial = func(context.Context, M.Socksaddr) (net.Conn, error) { return nil, syscall.ECONNREFUSED }
++	require.Equal(t, http.StatusServiceUnavailable, server.clientTest("https://site.test/", time.Second))
++	require.Eventually(t, func() bool { return server.age() == -1 }, 5*time.Second, 5*time.Millisecond, "the dead server keeps its delay")
++
++	// the server works and the URL of the client is blocked behind it: the delay is one of now
++	server = newHeldServer(t)
++	blocked := server.clientURL(testSite(t, true))
++	require.Equal(t, http.StatusServiceUnavailable, server.clientTest(blocked, time.Second))
++	require.Eventually(t, func() bool { return server.age() >= 0 && server.age() < time.Minute }, 5*time.Second, 5*time.Millisecond)
++}
++
++// A server without a result that works again gets one from the test of a client. That one is no median
++// of rounds, and the next failed test of a client took it away: with a URL that is blocked behind
++// the server, from a server that works.
++func TestProxyDelayFailureLeavesAWorkingServerItsDelay(t *testing.T) {
++	server := newHeldServer(t)
++	works, blocked := server.clientURL(testSite(t, false)), server.clientURL(testSite(t, true))
++	server.history.StoreURLTestFailure("s", time.Now().Add(-heldAge))
++	require.Equal(t, http.StatusOK, server.clientTest(works, time.Second))
++	require.GreaterOrEqual(t, server.age(), time.Duration(0))
++	server.dials.Store(0)
++	require.Equal(t, http.StatusServiceUnavailable, server.clientTest(blocked, time.Second))
++	require.GreaterOrEqual(t, server.age(), time.Duration(0), "taken away by the URL of the client")
++	require.Eventually(t, func() bool { return server.history.URLTestSmoothed("s") }, 5*time.Second, 5*time.Millisecond, "the group tests it")
++	require.Equal(t, int32(2), server.dials.Load())
++	require.GreaterOrEqual(t, server.age(), time.Duration(0))
++
++	// without a result there is nothing to take away and nothing to test
++	server.history.StoreURLTestFailure("s", time.Now().Add(-heldAge))
++	server.dials.Store(0)
++	before := time.Now()
++	require.Equal(t, http.StatusServiceUnavailable, server.clientTest(blocked, time.Second))
++	failed, _ := server.history.LoadURLTestFailure("s")
++	require.False(t, failed.Before(before))
++	time.Sleep(100 * time.Millisecond)
++	require.Equal(t, int32(1), server.dials.Load())
++}
++
++// lookupRouter is a DNS router whose lookups end as lookup does, and counts them.
++type lookupRouter struct {
++	adapter.DNSRouter
++	lookups atomic.Int32
++	lookup  func(ctx context.Context) error
++}
++
++func (r *lookupRouter) Lookup(ctx context.Context, domain string, _ adapter.DNSQueryOptions) ([]netip.Addr, error) {
++	r.lookups.Add(1)
++	err := r.lookup(ctx)
++	if err != nil {
++		return nil, E.Cause(err, "lookup ", domain)
++	}
++	return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
++}
++
++type toDestination struct {
++	N.Dialer
++	destination M.Socksaddr
++}
++
++func (d toDestination) DialContext(ctx context.Context, _ string, _ M.Socksaddr) (net.Conn, error) {
++	return dialDestination(ctx, d.destination)
++}
++
++// byName has the dials of the server look its name up first.
++func (o *heldServer) byName(router *lookupRouter) {
++	registry := service.ContextWithDefaultRegistry(context.Background())
++	service.MustRegister[adapter.DNSRouter](registry, router)
++	o.dial = func(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
++		resolving := dialer.NewResolveDialer(registry, toDestination{destination: destination}, false, "", adapter.DNSQueryOptions{}, 0)
++		return resolving.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddrHostPort("server.example", 443))
++	}
++}
++
++// The DNS client takes a server for silent after two lookups in a row it did not reply to, and fails
++// the queries of every outbound then. So a client's test whose lookup got no reply within the time
++// of the client is not followed by one of the group; a reply that the name does not exist is.
++func TestProxyDelayFailureAfterALookup(t *testing.T) {
++	const wait = 100 * time.Millisecond
++	// a test of the group begins 2 s after that of the client at the latest (hopSpacing)
++	const tested = 2500 * time.Millisecond
++	for _, testCase := range []struct {
++		name    string
++		lookup  func(ctx context.Context) error
++		lookups int32
++		alive   bool
++	}{
++		{"never answered", func(ctx context.Context) error {
++			<-ctx.Done()
++			return ctx.Err()
++		}, 1, true},
++		{"answered after the time of the client", func(ctx context.Context) error {
++			select {
++			case <-time.After(3 * wait):
++				return nil
++			case <-ctx.Done():
++				return ctx.Err()
++			}
++		}, 1, true},
++		{"a DNS server taken for silent", func(context.Context) error { return dns.ErrServerSilent }, 1, true},
++		{"the name does not exist", func(context.Context) error { return dns.RcodeNameError }, 2, false},
++	} {
++		t.Run(testCase.name, func(t *testing.T) {
++			t.Parallel()
++			server := newHeldServer(t)
++			router := &lookupRouter{lookup: testCase.lookup}
++			server.byName(router)
++			require.NotEqual(t, http.StatusOK, server.clientTest("https://site.test/", wait))
++			if testCase.alive {
++				time.Sleep(tested)
++			} else {
++				require.Eventually(t, func() bool { return server.age() == -1 }, 5*time.Second, 5*time.Millisecond)
++			}
++			require.Equal(t, testCase.lookups, router.lookups.Load())
++			require.Equal(t, testCase.alive, server.age() >= heldAge)
++		})
++	}
++	// the DNS server answers late, not never: a test somebody asks the group for waits for it
++	server := newHeldServer(t)
++	router := &lookupRouter{lookup: func(context.Context) error {
++		time.Sleep(3 * wait)
++		return nil
++	}}
++	server.byName(router)
++	require.Equal(t, urltestgroup.MemberPassed, urltestgroup.TestMember(context.Background(), server.manager, "s", true).Result)
++}
++
++// A test out of turn makes one lookup of the name of the server that no DNS server replies to, not one for
++// each URL. The dial of a VLESS server tells that by itself; that of a SOCKS server may have failed
++// behind it. A direct outbound looks up the names of the URLs, and tries the second.
++func TestMemberOutOfTurnAfterALookup(t *testing.T) {
++	for outboundType, lookups := range map[string]int32{C.TypeVLESS: 1, C.TypeSOCKS: 1, C.TypeDirect: 2} {
++		for _, wrap := range []bool{false, true} {
++			server := newHeldServer(t)
++			server.Adapter = outbound.NewAdapter(outboundType, "s", []string{N.NetworkTCP}, nil)
++			router := &lookupRouter{lookup: func(context.Context) error { return context.DeadlineExceeded }}
++			server.byName(router)
++			if wrap {
++				// a transport that dials when the first bytes are read
++				dial := server.dial
++				server.dial = func(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
++					_, err := dial(ctx, destination)
++					return failedConn{err: E.Cause(err, "read")}, nil
++				}
++			}
++			require.Equal(t, urltestgroup.MemberFailed, urltestgroup.TestMember(context.Background(), server.manager, "s", true).Result)
++			require.Equal(t, lookups, router.lookups.Load(), "%s %v", outboundType, wrap)
++			require.Equal(t, time.Duration(-1), server.age())
++		}
++	}
++}
++
++// failedConn is a connection whose dial has failed since.
++type failedConn struct {
++	net.Conn
++	err error
++}
++
++func (c failedConn) Read([]byte) (int, error)         { return 0, c.err }
++func (c failedConn) Write(b []byte) (int, error)      { return len(b), nil }
++func (c failedConn) Close() error                     { return nil }
++func (c failedConn) SetDeadline(time.Time) error      { return nil }
++func (c failedConn) SetReadDeadline(time.Time) error  { return nil }
++func (c failedConn) SetWriteDeadline(time.Time) error { return nil }
++func (c failedConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
++func (c failedConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index 4b57bf0ae..681f30741 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -977,7 +977,8 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 				var testResult urlTestResult
+ 				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour, b.slots)
+ 				b.storeLinkResult(plan, tag, plan.links[0], testResult.err)
+-				if testResult.err != nil && !roundEnded(b.ctx) && !serverNotReached(detour, testResult.err) {
++				if testResult.err != nil && !roundEnded(b.ctx) && !serverNotReached(detour, testResult.err) &&
++					!(plan.alone && nameUnanswered(detour, testResult.err)) {
+ 					// one URL that does not answer through a member is not the member down; a
+ 					// member whose own server was not reached is (urltest_dead.go)
+ 					if retry := plan.retryLink(b.history, tag); retry != "" {
+diff --git a/protocol/group/urltestgroup/urltest_dead.go b/protocol/group/urltestgroup/urltest_dead.go
+index c4a580b3f..8cb755555 100644
+--- a/protocol/group/urltestgroup/urltest_dead.go
++++ b/protocol/group/urltestgroup/urltest_dead.go
+@@ -5,6 +5,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
+ 	"github.com/sagernet/sing-box/common/urltest"
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/protocol/group"
+@@ -45,6 +46,15 @@ func serverNotReached(member adapter.Outbound, err error) bool {
+ 	return errors.As(err, &dialErr) && serverOnlyDial(member)
+ }
+ 
++// nameUnanswered tells a failed URL test through the member for whose server's name no DNS server gave a
++// reply (dialer.UnansweredError). A second URL needs the same name: two such lookups in a row, and the
++// DNS client takes the server that was asked for silent, for every other outbound too. A direct
++// outbound looks up the name in the URL, and the next URL has another.
++func nameUnanswered(member adapter.Outbound, err error) bool {
++	var unanswered *dialer.UnansweredError
++	return member.Type() != C.TypeDirect && errors.As(err, &unanswered)
++}
++
+ // anyOutboundAnswers tells whether an outbound of the group, not a fallback, has a test
+ // result.
+ func (g *URLTestGroup) anyOutboundAnswers() bool {
+diff --git a/protocol/group/urltestgroup/urltest_one.go b/protocol/group/urltestgroup/urltest_one.go
+index 21a98318d..023cbf75a 100644
+--- a/protocol/group/urltestgroup/urltest_one.go
++++ b/protocol/group/urltestgroup/urltest_one.go
+@@ -21,9 +21,9 @@ import (
+ // the delay is the median of rounds, as one test is no round, and believed where it is not.
+ //
+ // TestMember has the group test the member as a round does: with its URLs, a second one when the
+-// first does not answer, its limits and its median, and what it finds is written as that of a
+-// round. The groups that hold the member select by it. It starts no rounds: a group at rest stays
+-// at rest, and RoundsRun tells that it is.
++// first does not answer (not when the name of the server got no reply: nameUnanswered), its limits and
++// its median, and what it finds is written as that of a round. The groups that hold the member select
++// by it. It starts no rounds: a group at rest stays at rest, and RoundsRun tells that it is.
+ 
+ // MemberResult is what TestMember came to.
+ type MemberResult int
+@@ -103,9 +103,11 @@ func TestMember(ctx context.Context, manager adapter.OutboundManager, tag string
+ 				return MemberTest{Result: MemberNotTested}
+ 			}
+ 		}
++		plan := roundPlan(g.links, g.interval, time.Now())
++		plan.alone = true
+ 		answered = g.alive(tag)
+ 		// on the context of the group: a caller that stops waiting does not cut the test
+-		delays := urlTestOutboundsOf(g.ctx, g, manager, g.history, g.logger, []adapter.Outbound{member}, roundPlan(g.links, g.interval, time.Now()), g.interval, true, false, 1, slots)
++		delays := urlTestOutboundsOf(g.ctx, g, manager, g.history, g.logger, []adapter.Outbound{member}, plan, g.interval, true, false, 1, slots)
+ 		if delay, passed := delays[tag]; passed {
+ 			return MemberTest{Result: MemberPassed, Delay: delay}
+ 		}
+diff --git a/protocol/group/urltestgroup/urltest_probe.go b/protocol/group/urltestgroup/urltest_probe.go
+index 35397cb99..74dc38754 100644
+--- a/protocol/group/urltestgroup/urltest_probe.go
++++ b/protocol/group/urltestgroup/urltest_probe.go
+@@ -209,6 +209,9 @@ type probePlan struct {
+ 	// (urltest.HistoryStorage.StoreURLTestSample); 0: the delay stored is the one measured
+ 	// (a test the Clash API asked for with its own URL)
+ 	keep int
++	// alone: a test of one member out of turn (TestMember), not of a round. It tries no second
++	// URL when the name of the member's server got no reply (nameUnanswered)
++	alone bool
+ }
+ 
+ // roundPlan is the plan of the round that begins at now: the rounds are numbered by the clock
+-- 
+2.53.0
+

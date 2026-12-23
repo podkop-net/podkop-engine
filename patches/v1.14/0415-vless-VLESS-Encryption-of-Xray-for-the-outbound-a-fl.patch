@@ -45,7 +45,7 @@ Pdk-Patch: 0415
  create mode 100644 protocol/vless/encryption_test.go
 
 diff --git a/go.mod b/go.mod
-index 79cacdf82..2c6abeb1e 100644
+index e5923cd54..981b4181f 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -78,6 +78,7 @@ require (

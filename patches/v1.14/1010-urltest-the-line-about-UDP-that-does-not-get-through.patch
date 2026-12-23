@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 21:00:12 +0300
+Subject: [PATCH] urltest: the line about UDP that does not get through tells
+ where the UDP of the group goes
+
+When the UDP test of a member failed the group logged "the UDP of the group goes by the other
+outbounds", whether another outbound carries UDP or not. With one outbound, or with none left
+whose UDP gets through, the UDP stays where it was: the choice for UDP is the one for TCP then,
+and a fallback does not take it, a fallback is for a group none of whose outbounds answers
+(selectUDP). The line told of a way out that was not there.
+
+The selection now runs before the line is written, not requested for later, and the line names what
+it came to: the outbounds the UDP goes through, or that no outbound is left whose UDP gets
+through and which one it goes on through. What is selected does not change.
+
+Checked: TestUDPDownLineTellsWhereUDPGoes (another outbound, none left, one outbound with a
+fallback, a balance); it fails without the change.
+
+Pdk-Patch: 1010
+Pdk-Feature: urltest-udp
+Pdk-Zone: groups
+Pdk-Layer: 10
+---
+ protocol/group/urltestgroup/urltest_udp.go    | 39 ++++++++++++++-
+ .../group/urltestgroup/urltest_udp_test.go    | 48 +++++++++++++++++++
+ 2 files changed, 85 insertions(+), 2 deletions(-)
+
+diff --git a/protocol/group/urltestgroup/urltest_udp.go b/protocol/group/urltestgroup/urltest_udp.go
+index efab8f0bc..bf4f9187c 100644
+--- a/protocol/group/urltestgroup/urltest_udp.go
++++ b/protocol/group/urltestgroup/urltest_udp.go
+@@ -2,6 +2,8 @@ package urltestgroup
+ 
+ import (
+ 	"context"
++	"slices"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -321,11 +323,44 @@ func (g *URLTestGroup) udpTest(tag string, member adapter.Outbound) int {
+ 		g.logger.Debug("outbound ", tag, ": UDP still does not get through: ", err)
+ 		return udpTestFailed
+ 	}
+-	g.logger.Warn("outbound ", tag, ": UDP does not get through (", err, "): the UDP of the group goes by the other outbounds")
+-	g.requestUpdateCheck()
++	// selected here and not in the background: the line tells what the selection came to
++	g.performUpdateCheck()
++	g.logger.Warn("outbound ", tag, ": UDP does not get through (", err, "): ", g.udpGoes())
+ 	return udpTestFailed
+ }
+ 
++// udpGoes tells where the UDP of the group goes after the selection, for the log line of a member
++// whose UDP was found down: through the outbounds whose UDP is not known to be down, or, when none
++// is left, on through the choice as it is. A fallback does not take it then: a fallback is for a
++// group none of whose outbounds answers (selectUDP).
++func (g *URLTestGroup) udpGoes() string {
++	var members []adapter.Outbound
++	if b := g.balance.Load(); b != nil {
++		b.access.Lock()
++		members = slices.Clone(b.udp)
++		b.access.Unlock()
++	}
++	if selected := g.selectedOutboundUDP.Load(); len(members) == 0 && selected != nil {
++		members = []adapter.Outbound{selected}
++	}
++	var through, down []string
++	for _, member := range members {
++		if g.udpDown(group.RealTag(member, N.NetworkUDP)) {
++			down = append(down, member.Tag())
++		} else {
++			through = append(through, member.Tag())
++		}
++	}
++	switch {
++	case len(through) > 0:
++		return "the UDP of the group goes through " + strings.Join(through, ", ")
++	case len(down) > 0:
++		return "the group has no outbound left whose UDP gets through, its UDP goes on through " + strings.Join(down, ", ")
++	default:
++		return "the group has no outbound for UDP"
++	}
++}
++
+ // roundUDP follows a round: the flows of the member UDP goes through are looked at (they
+ // may have waited their time with no new flow to look at them), and the members whose UDP is
+ // down and due are tested again, while the group carries UDP.
+diff --git a/protocol/group/urltestgroup/urltest_udp_test.go b/protocol/group/urltestgroup/urltest_udp_test.go
+index 46326c301..57349b3c5 100644
+--- a/protocol/group/urltestgroup/urltest_udp_test.go
++++ b/protocol/group/urltestgroup/urltest_udp_test.go
+@@ -323,3 +323,51 @@ func TestUDPTestOption(t *testing.T) {
+ 	require.NoError(t, err)
+ 	require.Empty(t, servers)
+ }
++
++// The line of a member whose UDP was found down tells where the UDP of the group goes after it:
++// through another outbound, or on through the same one when no other carries UDP. A fallback does
++// not take it.
++func TestUDPDownLineTellsWhereUDPGoes(t *testing.T) {
++	stand := newUDPStand(t)
++	logged := func(group *URLTestGroup) *restLog {
++		output := new(restLog)
++		factory := log.NewDefaultFactory(context.Background(), log.Formatter{BaseTime: time.Now(), DisableColors: true}, output, "", nil, false)
++		factory.SetLevel(log.LevelInfo)
++		require.NoError(t, factory.Start())
++		t.Cleanup(func() { factory.Close() })
++		group.logger = factory.NewLogger("urltest")
++		return output
++	}
++	stand.a.up.Store(false)
++	output := logged(stand.group)
++	require.Equal(t, udpTestFailed, stand.group.udpTest("a", stand.a))
++	_, udp := selectedTags(stand.group)
++	require.Equal(t, "b", udp, "selected before the line is written")
++	require.Equal(t, 1, output.count("outbound a: UDP does not get through ("))
++	require.Equal(t, 1, output.count("): the UDP of the group goes through b\n"))
++	// a balance: its members for UDP but the one that is down
++	stand.group.balance.Store(&balancer{udp: []adapter.Outbound{stand.a, stand.b}})
++	require.Equal(t, "the UDP of the group goes through b", stand.group.udpGoes())
++	stand.group.balance.Store(nil)
++
++	// b too: it goes on by the choice for TCP
++	stand.b.up.Store(false)
++	require.Equal(t, udpTestFailed, stand.group.udpTest("b", stand.b))
++	_, udp = selectedTags(stand.group)
++	require.Equal(t, "a", udp)
++	require.Equal(t, 1, output.count("outbound b: UDP does not get through ("))
++	require.Equal(t, 1, output.count("): the group has no outbound left whose UDP gets through, its UDP goes on through a\n"))
++
++	// one outbound and a fallback that carries UDP
++	alone := &udpMember{testMember: newTestMember(C.TypeSOCKS, "alone", dialRefused), target: stand.a.target}
++	fallback := newTestMember(C.TypeDirect, "direct", dialWorking)
++	_, group := newTestFallbackGroup(t, "http://www.example.com/generate_204", "", []adapter.Outbound{alone}, members(fallback), map[string]uint16{"alone": 20, "direct": 10})
++	t.Cleanup(func() { _ = group.Close() })
++	group.udpServers = stand.group.udpServers
++	group.udpTimeout = 300 * time.Millisecond
++	output = logged(group)
++	require.Equal(t, udpTestFailed, group.udpTest("alone", alone))
++	_, udp = selectedTags(group)
++	require.Equal(t, "alone", udp)
++	require.Equal(t, 1, output.count("): the group has no outbound left whose UDP gets through, its UDP goes on through alone\n"))
++}
+-- 
+2.53.0
+

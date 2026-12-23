@@ -1,0 +1,1946 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 21:11:20 +0300
+Subject: [PATCH] tor: tor runs beside the engine and is started again when it
+ ends
+
+The start of the outbound started tor and waited for its control port (bine, tor/tor.go: ten looks
+200 ms apart, a time that cannot be set). A tor that needed longer than 2 s, that was not
+there or did not take one of its options failed the start of the whole engine, and all other
+outbounds with it. A tor that died later was never started again. Nothing tied it to the engine: the tor
+of an engine that was killed stayed, with its memory and the lock on its data directory, which the
+next tor then waited for and ended on.
+
+The start of the outbound now only starts a loop beside the engine, which keeps a tor running:
+- It waits for the control port for as long as the process lives, and tells after 10 s (the time
+  the engine gives a start of its own) that tor is slow.
+- When tor ends or does not start, the log tells why, with the last words of tor, and it is started
+  again after 5 s (the pause of procd), then after twice as long, up to a minute. A tor that was
+  ready for a minute starts the pauses over. The same reason is told no more once the pause has
+  grown to a minute. An outbound that is closed or replaced in the pause starts no tor.
+- While tor is not ready a connection waits for it for as long as a connect may take (5 s) and fails
+  with the reason; at once when the next start is further away. It never goes another way.
+- The options of torrc go to tor in one command: some need each other (UseBridges without a Bridge
+  is refused), and they went one by one in the order of a map. bine sends a command as a format
+  string, so each percent sign in it is written twice: "%20" in the URL of a bridge came to tor as
+  "%!x(MISSING)", and two values could swallow the text between them.
+- RunAsDaemon is 0 on the command line, which wins over a torrc in the data directory: tor is the
+  process that is started.
+
+Tor ends with the engine. At a stop it gets SIGTERM, which it takes as the HALT of its control
+port (measured with tor 0.4.9.18: 0.1 s), and SIGKILL after 5 s; the library gave it 300 ms and
+left it running after that. An engine that is killed takes it along: the kernel ends it with the thread
+that started it (Linux), and tor ends with the control connection that owns it
+(TAKEOWNERSHIP) or, before there is one, with the process that owns it
+(__OwningControllerProcess). An outbound that is replaced while the box runs ends its tor at once
+(Retire): the box may keep the outbound for a day, and the new tor may need the directory.
+
+The data directory of the option is made with an empty torrc, as before, and is never removed. Without
+the option a temporary directory is kept between the starts of tor and removed at the close;
+one that a killed engine left (its owner file is not locked) is removed by the next engine that
+needs such a directory. A data directory that cannot be used closes this outbound; it failed the
+whole configuration.
+
+The package tor of bine is not used any more, its control connection is.
+
+Checked: outbound_test.go with a program in the place of tor (slow, silent, missing, dying ten times,
+stubborn, a wrong option, an option with a percent sign, RunAsDaemon, a close in the pause, an engine
+killed with SIGKILL, a replaced outbound), also with the race detector; all but one of the tests of the
+loop fail with the outbound before this change. On a stand with real tor and with the engine's
+binary: lab/r35/vmt of the workspace.
+
+Pdk-Patch: 1011
+Pdk-Feature: tor-restart
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ docs/configuration/outbound/tor.md     |  14 +
+ docs/configuration/outbound/tor.zh.md  |  14 +
+ protocol/tor/directory.go              | 157 ++++++
+ protocol/tor/directory_lock_unix.go    |  13 +
+ protocol/tor/directory_lock_windows.go |   8 +
+ protocol/tor/export_test.go            |  17 +
+ protocol/tor/outbound.go               | 354 +++++++-------
+ protocol/tor/outbound_test.go          | 642 +++++++++++++++++++++++++
+ protocol/tor/process.go                | 175 +++++++
+ protocol/tor/process_linux.go          |  14 +
+ protocol/tor/process_other.go          |  10 +
+ protocol/tor/run.go                    | 273 +++++++++++
+ 12 files changed, 1515 insertions(+), 176 deletions(-)
+ create mode 100644 protocol/tor/directory.go
+ create mode 100644 protocol/tor/directory_lock_unix.go
+ create mode 100644 protocol/tor/directory_lock_windows.go
+ create mode 100644 protocol/tor/export_test.go
+ create mode 100644 protocol/tor/outbound_test.go
+ create mode 100644 protocol/tor/process.go
+ create mode 100644 protocol/tor/process_linux.go
+ create mode 100644 protocol/tor/process_other.go
+ create mode 100644 protocol/tor/run.go
+
+diff --git a/docs/configuration/outbound/tor.md b/docs/configuration/outbound/tor.md
+index ac7783350..ee558f10f 100644
+--- a/docs/configuration/outbound/tor.md
++++ b/docs/configuration/outbound/tor.md
+@@ -20,6 +20,14 @@
+ 
+     Embedded Tor is not included by default, see [Installation](/installation/build-from-source/#build-tags).
+ 
++!!! info "podkop-engine r35"
++
++    Tor is started beside sing-box and does not hold its start: only what goes through this outbound waits for it, for as long as a connect may take, and fails while Tor is not ready. It never goes another way.
++
++    A Tor that ends, or that does not start, is started again after 5 seconds, then after twice as long each time, up to a minute.
++
++    Tor ends with sing-box, also when sing-box is killed.
++
+ ### Fields
+ 
+ #### executable_path
+@@ -40,12 +48,18 @@ The data directory of Tor.
+ 
+ Each start will be very slow if not specified.
+ 
++The directory is created if it does not exist, with an empty `torrc`, and is never removed. If not specified, a temporary directory is used until sing-box ends.
++
+ #### torrc
+ 
+ Map of torrc options.
+ 
+ See [tor(1)](https://linux.die.net/man/1/tor) for details.
+ 
++An option that Tor does not accept keeps this outbound from working; the log tells it.
++
++`Socks5Proxy`, `Socks5ProxyUsername`, `Socks5ProxyPassword` and `DisableNetwork` are set by sing-box and are ignored here.
++
+ ### Dial Fields
+ 
+ See [Dial Fields](/configuration/shared/dial/) for details.
+diff --git a/docs/configuration/outbound/tor.zh.md b/docs/configuration/outbound/tor.zh.md
+index a49eb3230..857db645b 100644
+--- a/docs/configuration/outbound/tor.zh.md
++++ b/docs/configuration/outbound/tor.zh.md
+@@ -20,6 +20,14 @@
+ 
+     默认安装不包含嵌入式 Tor, 参阅 [安装](/zh/installation/build-from-source/#构建标记)。
+ 
++!!! info "podkop-engine r35"
++
++    Tor 与 sing-box 并行启动，不会阻塞 sing-box 的启动：只有经过此出站的连接会等待它，最长为一次连接允许的时间；Tor 未就绪时连接失败，绝不会改走其他路径。
++
++    Tor 退出或无法启动时，会在 5 秒后重新启动，之后每次的等待时间加倍，最长一分钟。
++
++    Tor 随 sing-box 一起结束，sing-box 被强制终止时也是如此。
++
+ ### 字段
+ 
+ #### executable_path
+@@ -40,12 +48,18 @@ Tor 的数据目录。
+ 
+ 如未设置，每次启动都需要长时间。
+ 
++目录不存在时会被创建，并带有一个空的 `torrc`，且永远不会被删除。如未设置，则使用临时目录，直到 sing-box 结束。
++
+ #### torrc
+ 
+ torrc 参数表。
+ 
+ 参阅 [tor(1)](https://linux.die.net/man/1/tor)。
+ 
++Tor 不接受的选项会使此出站无法工作，日志会给出原因。
++
++`Socks5Proxy`、`Socks5ProxyUsername`、`Socks5ProxyPassword` 和 `DisableNetwork` 由 sing-box 设置，在此处会被忽略。
++
+ ### 拨号字段
+ 
+ 参阅 [拨号字段](/zh/configuration/shared/dial/)。
+diff --git a/protocol/tor/directory.go b/protocol/tor/directory.go
+new file mode 100644
+index 000000000..76a94c951
+--- /dev/null
++++ b/protocol/tor/directory.go
+@@ -0,0 +1,157 @@
++package tor
++
++import (
++	"context"
++	"os"
++	"path/filepath"
++	"strings"
++
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/service/filemanager"
++)
++
++// dataDirectory is where tor keeps its state.
++//
++// The one of the option data_directory is made when it is not there, with an empty torrc, and
++// is never removed. Without the option it is a directory of the temporary directory. That one
++// is kept between the starts of tor, which would fetch the whole view of its network again, and
++// removed at the close of the outbound. An engine that was killed leaves it behind, megabytes
++// that a router has in memory: the next one that needs such a directory removes those that
++// no process owns.
++type dataDirectory struct {
++	ctx context.Context
++	// path of the directory, and of the torrc in it; path is empty until a temporary one is
++	// made
++	path  string
++	torrc string
++	// geoIP are the files of the directory that tor is told of, by the option that does
++	geoIP map[string]string
++	// owner is locked for as long as a temporary directory is ours
++	temporary bool
++	owner     *os.File
++}
++
++const (
++	temporaryPrefix = "sing-box-tor-"
++	// ownerFile is locked by the engine a temporary directory belongs to: a lock ends with
++	// the process that holds it
++	ownerFile = "sing-box-owner"
++)
++
++func (d *dataDirectory) prepare() error {
++	if d.path == "" || d.temporary {
++		err := d.prepareTemporary()
++		if err != nil {
++			return err
++		}
++	} else {
++		path, err := filepath.Abs(d.path)
++		if err != nil {
++			return err
++		}
++		d.path = path
++		err = filemanager.MkdirAll(d.ctx, d.path, 0o755)
++		if err != nil {
++			return err
++		}
++	}
++	d.torrc = filepath.Join(d.path, "torrc")
++	info, err := filemanager.Stat(d.ctx, d.torrc)
++	if os.IsNotExist(err) {
++		err = filemanager.WriteFile(d.ctx, d.torrc, []byte(""), 0o600)
++	} else if err == nil && info.IsDir() {
++		err = E.New("Tor configuration path is a directory: ", d.torrc)
++	}
++	if err != nil {
++		return err
++	}
++	d.geoIP = make(map[string]string)
++	for option, name := range map[string]string{"--GeoIPFile": "geoip", "--GeoIPv6File": "geoip6"} {
++		path := filepath.Join(d.path, name)
++		info, err = filemanager.Stat(d.ctx, path)
++		if err == nil && !info.IsDir() {
++			d.geoIP[option] = path
++		}
++	}
++	return nil
++}
++
++func (d *dataDirectory) prepareTemporary() error {
++	if d.path != "" {
++		_, err := os.Stat(d.path)
++		if err == nil {
++			return nil
++		}
++		// something cleaned the temporary directory
++		d.close()
++	}
++	base, err := filepath.Abs(filemanager.TempPath(d.ctx))
++	if err != nil {
++		return err
++	}
++	removeAbandoned(base)
++	d.path, err = os.MkdirTemp(base, temporaryPrefix)
++	if err != nil {
++		return err
++	}
++	d.temporary = true
++	// without an owner it is not removed by others: tor works as well
++	d.owner, _ = own(d.path)
++	return nil
++}
++
++// own makes the owner file of a directory. It has its name only once it is locked: one that
++// can be locked belongs to nobody.
++func own(directory string) (*os.File, error) {
++	path := filepath.Join(directory, ownerFile)
++	owner, err := os.OpenFile(path+".new", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
++	if err != nil {
++		return nil, err
++	}
++	err = lockFile(owner)
++	if err == nil {
++		err = os.Rename(path+".new", path)
++	}
++	if err != nil {
++		owner.Close()
++		os.Remove(path + ".new")
++		return nil, err
++	}
++	return owner, nil
++}
++
++// removeAbandoned removes the temporary directories whose engine is gone.
++func removeAbandoned(base string) {
++	entries, err := os.ReadDir(base)
++	if err != nil {
++		return
++	}
++	for _, entry := range entries {
++		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), temporaryPrefix) {
++			continue
++		}
++		path := filepath.Join(base, entry.Name())
++		owner, err := os.OpenFile(filepath.Join(path, ownerFile), os.O_RDWR, 0)
++		if err != nil {
++			continue
++		}
++		if lockFile(owner) == nil {
++			os.RemoveAll(path)
++		}
++		owner.Close()
++	}
++}
++
++// close removes a temporary directory.
++func (d *dataDirectory) close() {
++	if !d.temporary {
++		return
++	}
++	os.RemoveAll(d.path)
++	if d.owner != nil {
++		d.owner.Close()
++		d.owner = nil
++	}
++	d.path = ""
++	d.temporary = false
++}
+diff --git a/protocol/tor/directory_lock_unix.go b/protocol/tor/directory_lock_unix.go
+new file mode 100644
+index 000000000..c6999caa2
+--- /dev/null
++++ b/protocol/tor/directory_lock_unix.go
+@@ -0,0 +1,13 @@
++//go:build !windows
++
++package tor
++
++import (
++	"os"
++	"syscall"
++)
++
++// lockFile locks the file for this process, and fails when another one holds it.
++func lockFile(file *os.File) error {
++	return syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
++}
+diff --git a/protocol/tor/directory_lock_windows.go b/protocol/tor/directory_lock_windows.go
+new file mode 100644
+index 000000000..40edabc28
+--- /dev/null
++++ b/protocol/tor/directory_lock_windows.go
+@@ -0,0 +1,8 @@
++package tor
++
++import "os"
++
++// lockFile: a temporary directory of a killed engine is left behind on Windows.
++func lockFile(file *os.File) error {
++	return os.ErrInvalid
++}
+diff --git a/protocol/tor/export_test.go b/protocol/tor/export_test.go
+new file mode 100644
+index 000000000..111c8b4f2
+--- /dev/null
++++ b/protocol/tor/export_test.go
+@@ -0,0 +1,17 @@
++package tor
++
++import "time"
++
++// Pauses sets the pauses before a restart, and SlowStart when a slow start is told, until
++// restore is called.
++func Pauses(first time.Duration, most time.Duration) (restore func()) {
++	firstBefore, mostBefore := restartPauseFirst, restartPauseMost
++	restartPauseFirst, restartPauseMost = first, most
++	return func() { restartPauseFirst, restartPauseMost = firstBefore, mostBefore }
++}
++
++func SlowStart(after time.Duration) (restore func()) {
++	before := slowStart
++	slowStart = after
++	return func() { slowStart = before }
++}
+diff --git a/protocol/tor/outbound.go b/protocol/tor/outbound.go
+index 798fd19d5..35dc0b4ce 100644
+--- a/protocol/tor/outbound.go
++++ b/protocol/tor/outbound.go
+@@ -4,8 +4,9 @@ import (
+ 	"context"
+ 	"net"
+ 	"os"
+-	"path/filepath"
+ 	"strings"
++	"sync"
++	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/adapter/outbound"
+@@ -14,32 +15,53 @@ import (
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing-box/option"
+-	"github.com/sagernet/sing/common"
+ 	E "github.com/sagernet/sing/common/exceptions"
+-	F "github.com/sagernet/sing/common/format"
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/protocol/socks"
+ 	"github.com/sagernet/sing/service/filemanager"
+-
+-	"github.com/cretz/bine/control"
+-	"github.com/cretz/bine/tor"
+ )
+ 
+ func RegisterOutbound(registry *outbound.Registry) {
+ 	outbound.Register[option.TorOutboundOptions](registry, C.TypeTor, NewOutbound)
+ }
+ 
++// Outbound runs a tor and goes through it (podkop-engine: beside the engine, not within its
++// start).
++//
++// The start of the engine used to start tor and to wait for its control port, 2 s at most
++// (bine, tor/tor.go): a tor that needed longer, or was not there, failed the start of the whole
++// engine, and one that died later was never started again. Now the start of the outbound only
++// starts the loop run, which keeps a tor running: whatever happens to tor closes this outbound
++// and nothing else. While tor is not ready a connection waits for it, for as long as a connect
++// may take, and fails; it never goes another way.
+ type Outbound struct {
+ 	outbound.Adapter
+-	ctx         context.Context
+-	logger      logger.ContextLogger
+-	dialer      N.Dialer
+-	proxy       *proxybridge.Bridge
+-	startConf   *tor.StartConf
+-	options     map[string]string
+-	socksClient *socks.Client
++	ctx     context.Context
++	logger  logger.ContextLogger
++	dialer  N.Dialer
++	proxy   *proxybridge.Bridge
++	options runOptions
++	// cancel ends run, and done is closed when it has ended
++	cancel context.CancelFunc
++	done   chan struct{}
++	access sync.Mutex
++	state  torState
++	// changed is closed, and made anew, when state changes
++	changed chan struct{}
++}
++
++// torState is what a connection needs to know of tor.
++type torState struct {
++	// client goes to the SOCKS server of tor; nil while tor is not ready
++	client *socks.Client
++	// ended tells why the last tor ended; empty when this is the first one
++	ended string
++	// again is when tor is started again after it ended, zero while one starts
++	again time.Time
++	// closed: tor is started no more
++	closed bool
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.TorOutboundOptions) (adapter.Outbound, error) {
+@@ -47,200 +69,180 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	var startConf tor.StartConf
+-	startConf.DataDir = os.ExpandEnv(options.DataDirectory)
+-	if startConf.DataDir != "" {
+-		startConf.DataDir = filemanager.BasePath(ctx, startConf.DataDir)
+-	}
+-	startConf.TempDataDirBase = filemanager.TempPath(ctx)
+-	if startConf.DataDir != "" {
+-		dataDirAbs, _ := filepath.Abs(startConf.DataDir)
+-		geoIPPath := filepath.Join(dataDirAbs, "geoip")
+-		geoIPInfo, err := filemanager.Stat(ctx, geoIPPath)
+-		if err == nil && !geoIPInfo.IsDir() && !common.Contains(options.ExtraArgs, "--GeoIPFile") {
+-			options.ExtraArgs = append(options.ExtraArgs, "--GeoIPFile", geoIPPath)
+-		}
+-		geoIP6Path := filepath.Join(dataDirAbs, "geoip6")
+-		geoIP6Info, err := filemanager.Stat(ctx, geoIP6Path)
+-		if err == nil && !geoIP6Info.IsDir() && !common.Contains(options.ExtraArgs, "--GeoIPv6File") {
+-			options.ExtraArgs = append(options.ExtraArgs, "--GeoIPv6File", geoIP6Path)
+-		}
+-		torrcFile := filepath.Join(startConf.DataDir, "torrc")
+-		torrcInfo, err := filemanager.Stat(ctx, torrcFile)
+-		if err != nil && !os.IsNotExist(err) {
+-			return nil, err
+-		} else if err == nil && torrcInfo.IsDir() {
+-			return nil, E.New("Tor configuration path is a directory: ", torrcFile)
+-		}
+-		startConf.TorrcFile = torrcFile
+-	}
+-	startConf.ExtraArgs = options.ExtraArgs
+-	if options.ExecutablePath != "" {
+-		startConf.ExePath = options.ExecutablePath
+-		startConf.ProcessCreator = nil
+-		startConf.UseEmbeddedControlConn = false
++	dataDirectory := os.ExpandEnv(options.DataDirectory)
++	if dataDirectory != "" {
++		dataDirectory = filemanager.BasePath(ctx, dataDirectory)
+ 	}
+ 	outboundDialer, err := dialer.New(ctx, options.DialerOptions, false)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	return &Outbound{
+-		Adapter:   outbound.NewAdapterWithDialerOptions(C.TypeTor, tag, []string{N.NetworkTCP}, options.DialerOptions),
+-		ctx:       ctx,
+-		logger:    logger,
+-		dialer:    outboundDialer,
+-		startConf: &startConf,
+-		options:   options.Options,
++		Adapter: outbound.NewAdapterWithDialerOptions(C.TypeTor, tag, []string{N.NetworkTCP}, options.DialerOptions),
++		ctx:     ctx,
++		logger:  logger,
++		dialer:  outboundDialer,
++		options: runOptions{
++			executablePath: options.ExecutablePath,
++			extraArgs:      options.ExtraArgs,
++			dataDirectory:  dataDirectory,
++			torrc:          options.Options,
++		},
++		changed: make(chan struct{}),
+ 	}, nil
+ }
+ 
+ func (t *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+-	switch stage {
+-	case adapter.StartStateInitialize:
+-		if t.startConf.DataDir == "" {
+-			return nil
+-		}
+-		err := filemanager.MkdirAll(t.ctx, t.startConf.DataDir, 0o755)
+-		if err != nil {
+-			return err
+-		}
+-		torrcInfo, err := filemanager.Stat(t.ctx, t.startConf.TorrcFile)
+-		if os.IsNotExist(err) {
+-			err = filemanager.WriteFile(t.ctx, t.startConf.TorrcFile, []byte(""), 0o600)
+-			if err != nil {
+-				return err
+-			}
+-		} else if err != nil {
+-			return err
+-		} else if torrcInfo.IsDir() {
+-			return E.New("Tor configuration path is a directory: ", t.startConf.TorrcFile)
+-		}
+-	case adapter.StartStateStart:
+-		proxy, err := proxybridge.New(t.ctx, t.logger, "proxy", t.dialer)
+-		if err != nil {
+-			return err
+-		}
+-		t.proxy = proxy
+-		err = proxy.Start()
+-		if err != nil {
+-			return err
+-		}
+-		scope.Add(proxy.Close)
+-		return t.start(scope)
++	if stage != adapter.StartStateStart {
++		return nil
+ 	}
+-	return nil
+-}
+-
+-var torLogEvents = []control.EventCode{
+-	control.EventCodeLogErr,
+-	control.EventCodeLogInfo,
+-	control.EventCodeLogNotice,
+-	control.EventCodeLogWarn,
+-}
+-
+-func (t *Outbound) start(scope *adapter.Scope) error {
+-	torInstance, err := tor.Start(context.WithoutCancel(t.ctx), t.startConf)
++	proxy, err := proxybridge.New(t.ctx, t.logger, "proxy", t.dialer)
+ 	if err != nil {
+-		return E.New(strings.ToLower(err.Error()))
++		return err
++	}
++	err = proxy.Start()
++	if err != nil {
++		return err
+ 	}
+-	controlConn := torInstance.Control
+-	events := make(chan control.Event, 8)
+-	eventLoopDone := make(chan struct{})
+-	go t.recvLoop(events)
++	t.proxy = proxy
++	scope.Add(proxy.Close)
++	ctx, cancel := context.WithCancel(context.WithoutCancel(t.ctx))
++	t.cancel = cancel
++	t.done = make(chan struct{})
+ 	scope.Add(func() error {
+-		<-eventLoopDone
+-		close(events)
++		cancel()
++		<-t.done
+ 		return nil
+ 	})
+-	scope.Add(torInstance.Close)
+-	err = t.configure(controlConn, events)
+-	go func() {
+-		for controlConn.HandleNextEvent() == nil {
+-		}
+-		close(eventLoopDone)
+-	}()
+-	return err
++	go t.run(ctx)
++	return nil
+ }
+ 
+-func (t *Outbound) configure(controlConn *control.Conn, events chan<- control.Event) error {
+-	err := controlConn.AddEventListener(events, torLogEvents...)
+-	if err != nil {
+-		return err
++// Retire ends tor once another outbound has taken the place of this one in a running box: tor
++// holds its data directory, which the other one needs, and a box may keep an outbound that was
++// replaced for a day.
++func (t *Outbound) Retire() {
++	if t.cancel != nil {
++		t.cancel()
+ 	}
+-	proxyPort := "127.0.0.1:" + F.ToString(t.proxy.Port())
+-	proxyUsername := t.proxy.Username()
+-	proxyPassword := t.proxy.Password()
+-	t.logger.Trace("created upstream proxy at ", proxyPort)
+-	t.logger.Trace("upstream proxy username ", proxyUsername)
+-	t.logger.Trace("upstream proxy password ", proxyPassword)
+-	confOptions := []*control.KeyVal{
+-		control.NewKeyVal("Socks5Proxy", proxyPort),
+-		control.NewKeyVal("Socks5ProxyUsername", proxyUsername),
+-		control.NewKeyVal("Socks5ProxyPassword", proxyPassword),
+-	}
+-	err = controlConn.ResetConf(confOptions...)
+-	if err != nil {
+-		return err
+-	}
+-	if len(t.options) > 0 {
+-		for key, value := range t.options {
+-			switch key {
+-			case "Socks5Proxy",
+-				"Socks5ProxyUsername",
+-				"Socks5ProxyPassword":
+-				continue
+-			}
+-			err = controlConn.SetConf(control.NewKeyVal(key, value))
+-			if err != nil {
+-				return E.Cause(err, "set ", key, "=", value)
+-			}
++}
++
++// restartPauseFirst is the pause after which a tor that ended is started again, the one of
++// procd (respawn_timeout, 5 s): it doubles with each tor that ends, up to restartPauseMost. A
++// URL test group tests a member that is down once an interval, a minute as podkop sets it: a
++// tor started more seldom than that would be missed by it. A tor that was ready for as long as
++// the longest pause starts the pauses over; one that is ready and ends at once does not.
++var (
++	restartPauseFirst = 5 * time.Second
++	restartPauseMost  = time.Minute
++)
++
++// run keeps a tor running until ctx is done.
++func (t *Outbound) run(ctx context.Context) {
++	defer close(t.done)
++	directory := &dataDirectory{ctx: t.ctx, path: t.options.dataDirectory}
++	defer directory.close()
++	defer t.setState(torState{closed: true})
++	var (
++		pause  time.Duration
++		reason string
++	)
++	for ctx.Err() == nil {
++		// a tor that ends the same way at every start is told until the pauses grow no more
++		told := pause >= restartPauseMost
++		ready, err := t.runOnce(ctx, directory, told)
++		if ctx.Err() != nil {
++			return
++		}
++		if ready >= restartPauseMost {
++			pause = 0
++		}
++		told = told && pause != 0 && err.Error() == reason
++		pause = min(max(2*pause, restartPauseFirst), restartPauseMost)
++		reason = err.Error()
++		t.setState(torState{ended: reason, again: time.Now().Add(pause)})
++		switch {
++		case told:
++			t.logger.Debug("tor does not run: ", reason, "; started again in ", pause)
++		case pause >= restartPauseMost:
++			t.logger.Error("tor does not run: ", reason, "; started again every ", pause, " from now on, told again when the reason changes")
++		default:
++			t.logger.Error("tor does not run: ", reason, "; started again in ", pause)
++		}
++		select {
++		case <-ctx.Done():
++		case <-time.After(pause):
++			t.setState(torState{ended: reason})
+ 		}
+ 	}
+-	err = controlConn.SetConf(control.NewKeyVal("DisableNetwork", "0"))
+-	if err != nil {
+-		return err
+-	}
+-	info, err := controlConn.GetInfo("net/listeners/socks")
+-	if err != nil {
+-		return err
+-	}
+-	if len(info) != 1 || info[0].Key != "net/listeners/socks" {
+-		return E.New("get socks proxy address")
+-	}
+-	t.logger.Trace("obtained tor socks5 address ", info[0].Val)
+-	// TODO: set password for tor socks5 server if supported
+-	t.socksClient = socks.NewClient(N.SystemDialer, M.ParseSocksaddr(info[0].Val), socks.Version5, "", "")
+-	return nil
+ }
+ 
+-func (t *Outbound) recvLoop(events <-chan control.Event) {
+-	for rawEvent := range events {
+-		switch event := rawEvent.(type) {
+-		case *control.LogEvent:
+-			event.Raw = strings.ToLower(event.Raw)
+-			switch event.Severity {
+-			case control.EventCodeLogInfo:
+-				t.logger.Trace(event.Raw)
+-			case control.EventCodeLogNotice:
+-				if strings.Contains(event.Raw, "disablenetwork") || strings.Contains(event.Raw, "socks listener") {
+-					t.logger.Trace(event.Raw)
+-					continue
+-				}
+-				t.logger.Info(event.Raw)
+-			case control.EventCodeLogWarn:
+-				t.logger.Warn(event.Raw)
+-			case control.EventCodeLogErr:
+-				t.logger.Error(event.Raw)
+-			}
++func (t *Outbound) setState(state torState) {
++	t.access.Lock()
++	defer t.access.Unlock()
++	t.state = state
++	close(t.changed)
++	t.changed = make(chan struct{})
++}
++
++// torClient waits until tor is ready, for the time a connect may take.
++func (t *Outbound) torClient(ctx context.Context) (*socks.Client, error) {
++	deadline := time.Now().Add(C.TCPConnectTimeout)
++	timer := time.NewTimer(C.TCPConnectTimeout)
++	defer timer.Stop()
++	for {
++		t.access.Lock()
++		state, changed := t.state, t.changed
++		t.access.Unlock()
++		if state.client != nil {
++			return state.client, nil
++		}
++		if state.closed {
++			return nil, E.New("the outbound was closed")
+ 		}
++		// no tor is ready sooner after its start than its control port is looked for
++		if !state.again.IsZero() && state.again.Add(controlPortPoll).After(deadline) {
++			return nil, state.notReady()
++		}
++		select {
++		case <-changed:
++		case <-timer.C:
++			return nil, state.notReady()
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		}
++	}
++}
++
++// notReady is the error of a connection while tor is not ready. It holds the reason as text:
++// the caller takes an error that is one of a closed connection for the end of its own, and not
++// for a failure of this outbound.
++func (s torState) notReady() error {
++	switch {
++	case !s.again.IsZero():
++		return E.New("tor is not running: ", s.ended)
++	case s.ended != "":
++		return E.New("tor is starting again: ", s.ended)
++	default:
++		return E.New("tor is starting")
+ 	}
+ }
+ 
+ func (t *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	t.logger.InfoContext(ctx, "outbound connection to ", destination)
+-	return t.socksClient.DialContext(ctx, network, destination)
++	client, err := t.torClient(ctx)
++	if err != nil {
++		return nil, err
++	}
++	return client.DialContext(ctx, network, destination)
+ }
+ 
+ func (t *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+ 	return nil, os.ErrInvalid
+ }
++
++// abbreviates tells whether tor may read key as the option: it takes the names of its options
++// in any case, and shortened.
++func abbreviates(key string, option string) bool {
++	return strings.HasPrefix(strings.ToLower(option), strings.ToLower(key))
++}
+diff --git a/protocol/tor/outbound_test.go b/protocol/tor/outbound_test.go
+new file mode 100644
+index 000000000..b4824d1dc
+--- /dev/null
++++ b/protocol/tor/outbound_test.go
+@@ -0,0 +1,642 @@
++//go:build !windows
++
++package tor_test
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"os/exec"
++	"os/signal"
++	"path/filepath"
++	"runtime"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box"
++	"github.com/sagernet/sing-box/experimental/deprecated"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing-box/protocol/tor"
++	"github.com/sagernet/sing/common/json"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// The test program is run again as a tor (fakeTor) and as an engine to be killed (engine).
++func TestMain(m *testing.M) {
++	switch {
++	case os.Getenv("FAKE_TOR") != "":
++		fakeTor(os.Getenv("FAKE_TOR"), os.Args[1:])
++	case os.Getenv("FAKE_ENGINE") != "":
++		engine(os.Getenv("FAKE_ENGINE"))
++	default:
++		os.Exit(m.Run())
++	}
++}
++
++const torAnswer = "through tor\n"
++
++// fakeTor does what tor does as far as the outbound sees it. The file "mode" of its directory
++// tells how it behaves, "starts" and "commands" what happened to it.
++func fakeTor(directory string, arguments []string) {
++	note := func(name string, line string) {
++		file, err := os.OpenFile(filepath.Join(directory, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
++		if err == nil {
++			fmt.Fprintln(file, line)
++			file.Close()
++		}
++	}
++	argument := func(name string) string {
++		if index := slices.Index(arguments, name); index >= 0 && index+1 < len(arguments) {
++			return arguments[index+1]
++		}
++		return ""
++	}
++	note("starts", fmt.Sprint(time.Now().UnixMilli(), " ", os.Getpid(), " ", strings.Join(arguments, " ")))
++	content, _ := os.ReadFile(filepath.Join(directory, "mode"))
++	mode, value, _ := strings.Cut(strings.TrimSpace(string(content)), " ")
++	delay, _ := time.ParseDuration(value)
++	switch mode {
++	case "exit":
++		fmt.Println("Dec 22 10:00:00.000 [warn] Failed to parse/validate config: Unknown option 'Foo'.  Failing.")
++		fmt.Println("Dec 22 10:00:00.000 [err] Reading config failed--see warnings above.")
++		os.Exit(1)
++	case "never":
++		time.Sleep(time.Hour)
++	case "slow":
++		time.Sleep(delay)
++	case "dies":
++		time.AfterFunc(delay, func() { os.Exit(3) })
++	case "stubborn":
++		signal.Ignore(syscall.SIGTERM)
++	}
++	socksListener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		os.Exit(2)
++	}
++	go func() {
++		for {
++			conn, err := socksListener.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				defer conn.Close()
++				reader := bufio.NewReader(conn)
++				// one method, then CONNECT to a name or an IPv4 address
++				io.ReadFull(reader, make([]byte, 3))
++				conn.Write([]byte{5, 0})
++				request := make([]byte, 5)
++				io.ReadFull(reader, request)
++				rest := 5
++				if request[3] == 3 {
++					rest = int(request[4]) + 2
++				}
++				io.ReadFull(reader, make([]byte, rest))
++				conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
++				io.WriteString(conn, torAnswer)
++				io.Copy(io.Discard, reader)
++			}()
++		}
++	}()
++	controlListener, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		os.Exit(2)
++	}
++	portFile := argument("--ControlPortWriteToFile")
++	os.WriteFile(portFile+".tmp", []byte("PORT="+controlListener.Addr().String()+"\n"), 0o600)
++	os.Rename(portFile+".tmp", portFile)
++	owned := false
++	for {
++		conn, err := controlListener.Accept()
++		if err != nil {
++			os.Exit(2)
++		}
++		reader := bufio.NewReader(conn)
++		for {
++			line, err := reader.ReadString('\n')
++			if err != nil {
++				break
++			}
++			line = strings.TrimSpace(line)
++			note("commands", line)
++			command, _, _ := strings.Cut(line, " ")
++			switch command {
++			case "PROTOCOLINFO":
++				io.WriteString(conn, "250-PROTOCOLINFO 1\r\n250-AUTH METHODS=NULL\r\n250-VERSION Tor=\"0.4.8.0\"\r\n250 OK\r\n")
++				continue
++			case "TAKEOWNERSHIP":
++				owned = true
++			case "SETCONF":
++				if strings.Contains(line, "Wrong=") {
++					io.WriteString(conn, "552 Unrecognized option: Unknown option 'Wrong'.  Failing.\r\n")
++					continue
++				}
++			case "GETINFO":
++				io.WriteString(conn, "250-net/listeners/socks=\""+socksListener.Addr().String()+"\"\r\n250 OK\r\n")
++				continue
++			}
++			io.WriteString(conn, "250 OK\r\n")
++		}
++		if owned && mode != "stubborn" {
++			os.Exit(0)
++		}
++	}
++}
++
++// torStand is a directory with a program named tor that is the fake one.
++type torStand struct {
++	t         *testing.T
++	directory string
++	program   string
++	temporary string
++	// target answers "direct" to the outbound direct
++	target string
++	logged *logged
++	box    *box.Box
++	ctx    context.Context
++}
++
++func newTorStand(t *testing.T, mode string) *torStand {
++	directory := t.TempDir()
++	self, err := os.Executable()
++	require.NoError(t, err)
++	stand := &torStand{t: t, directory: directory, program: filepath.Join(directory, "tor"), temporary: filepath.Join(directory, "temporary"), logged: new(logged)}
++	require.NoError(t, os.WriteFile(stand.program, []byte("#!/bin/sh\nFAKE_TOR='"+directory+"' exec '"+self+"' \"$@\"\n"), 0o700))
++	require.NoError(t, os.Mkdir(stand.temporary, 0o700))
++	t.Setenv("TMPDIR", stand.temporary)
++	stand.mode(mode)
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { listener.Close() })
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			io.WriteString(conn, "direct\n")
++			conn.Close()
++		}
++	}()
++	stand.target = listener.Addr().String()
++	t.Cleanup(func() {
++		// whatever a test left
++		for _, start := range stand.starts() {
++			syscall.Kill(start.pid, syscall.SIGKILL)
++		}
++	})
++	return stand
++}
++
++func (s *torStand) mode(mode string) {
++	require.NoError(s.t, os.WriteFile(filepath.Join(s.directory, "mode"), []byte(mode), 0o600))
++}
++
++func (s *torStand) lines(name string) []string {
++	content, _ := os.ReadFile(filepath.Join(s.directory, name))
++	return strings.FieldsFunc(string(content), func(r rune) bool { return r == '\n' })
++}
++
++type torStart struct {
++	at        time.Time
++	pid       int
++	arguments string
++}
++
++func (s *torStand) starts() []torStart {
++	var starts []torStart
++	for _, line := range s.lines("starts") {
++		fields := strings.SplitN(line, " ", 3)
++		at, _ := strconv.ParseInt(fields[0], 10, 64)
++		pid, _ := strconv.Atoi(fields[1])
++		starts = append(starts, torStart{time.UnixMilli(at), pid, fields[2]})
++	}
++	return starts
++}
++
++// runs tells whether the process is there and no zombie.
++func runs(pid int) bool {
++	content, err := os.ReadFile(fmt.Sprint("/proc/", pid, "/stat"))
++	if os.IsNotExist(err) {
++		if _, noProc := os.Stat("/proc/self/stat"); noProc != nil {
++			return syscall.Kill(pid, 0) == nil
++		}
++		return false
++	}
++	_, state, _ := strings.Cut(string(content), ") ")
++	return err == nil && !strings.HasPrefix(state, "Z")
++}
++
++type logged struct {
++	access sync.Mutex
++	lines  []string
++}
++
++func (l *logged) WriteMessage(level log.Level, message string) {
++	l.access.Lock()
++	defer l.access.Unlock()
++	l.lines = append(l.lines, log.FormatLevel(level)+" "+message)
++}
++
++func (l *logged) with(text string) []string {
++	l.access.Lock()
++	defer l.access.Unlock()
++	return slices.DeleteFunc(slices.Clone(l.lines), func(line string) bool { return !strings.Contains(line, text) })
++}
++
++func torOutbound(program string, more string) string {
++	return `{"type": "tor", "tag": "tor", "executable_path": "` + program + `"` + more + `}`
++}
++
++func torBox(directory string, outbounds string, writer log.PlatformWriter) (*box.Box, context.Context, error) {
++	registry := include.OutboundRegistry()
++	tor.RegisterOutbound(registry)
++	ctx := service.ContextWith(context.Background(), deprecated.NewStderrManager(log.StdLogger()))
++	ctx = box.Context(ctx, include.InboundRegistry(), registry, include.EndpointRegistry(), include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
++	options, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(`{"log": {"level": "debug"}, "experimental": {"cache_file": {"enabled": true, "path": "`+directory+`/cache.db"}}, "outbounds": [{"type": "direct", "tag": "direct"}, `+outbounds+`]}`))
++	if err != nil {
++		return nil, nil, err
++	}
++	instance, err := box.New(box.Options{Context: ctx, Options: options, PlatformLogWriter: writer})
++	return instance, ctx, err
++}
++
++// start starts the box and returns how long that took.
++func (s *torStand) start(more string) time.Duration {
++	instance, ctx, err := torBox(s.t.TempDir(), torOutbound(s.program, more), s.logged)
++	require.NoError(s.t, err)
++	s.t.Cleanup(func() { instance.Close() })
++	started := time.Now()
++	require.NoError(s.t, instance.Start())
++	s.box, s.ctx = instance, ctx
++	return time.Since(started)
++}
++
++// ask connects through the outbound and returns the line that comes back.
++func (s *torStand) ask(through string) (string, error) {
++	outbound, loaded := s.box.Outbound().Outbound(through)
++	require.True(s.t, loaded)
++	destination := M.ParseSocksaddr(s.target)
++	if through == "tor" {
++		destination = M.ParseSocksaddr("example.org:80")
++	}
++	conn, err := outbound.DialContext(context.Background(), N.NetworkTCP, destination)
++	if err != nil {
++		return "", err
++	}
++	defer conn.Close()
++	conn.SetDeadline(time.Now().Add(5 * time.Second))
++	return bufio.NewReader(conn).ReadString('\n')
++}
++
++func (s *torStand) directWorks() {
++	s.t.Helper()
++	answer, err := s.ask("direct")
++	require.NoError(s.t, err)
++	require.Equal(s.t, "direct\n", answer)
++}
++
++func (s *torStand) torWorks() {
++	s.t.Helper()
++	require.EventuallyWithT(s.t, func(c *assert.CollectT) {
++		answer, err := s.ask("tor")
++		require.NoError(c, err)
++		require.Equal(c, torAnswer, answer)
++	}, 20*time.Second, 20*time.Millisecond)
++}
++
++func (s *torStand) temporaryDirectories() []string {
++	entries, err := os.ReadDir(s.temporary)
++	require.NoError(s.t, err)
++	var names []string
++	for _, entry := range entries {
++		names = append(names, entry.Name())
++	}
++	return names
++}
++
++// A tor that needs 3 s to open its control port: the engine starts without it, a connection
++// waits for it.
++func TestSlowTorDoesNotHoldTheStart(t *testing.T) {
++	stand := newTorStand(t, "slow 3s")
++	require.Less(t, stand.start(""), 2*time.Second)
++	stand.directWorks()
++	asked := time.Now()
++	answer, err := stand.ask("tor")
++	require.NoError(t, err)
++	require.Equal(t, torAnswer, answer)
++	require.Greater(t, time.Since(asked), 2*time.Second)
++	stand.directWorks()
++	require.Len(t, stand.starts(), 1)
++	require.Len(t, stand.logged.with("tor is ready after "), 1)
++	require.NoError(t, stand.box.Close())
++	require.False(t, runs(stand.starts()[0].pid))
++	require.Empty(t, stand.temporaryDirectories())
++}
++
++// A tor that never opens its control port, and one that is not there: only what goes through it
++// fails, with the reason.
++func TestTorNeverReady(t *testing.T) {
++	t.Cleanup(tor.SlowStart(300 * time.Millisecond))
++	stand := newTorStand(t, "never")
++	stand.start("")
++	stand.directWorks()
++	asked := time.Now()
++	_, err := stand.ask("tor")
++	require.ErrorContains(t, err, "tor is starting")
++	require.InDelta(t, 5, time.Since(asked).Seconds(), 1, "for as long as a connect may take")
++	require.Len(t, stand.logged.with("tor is slow"), 1)
++	require.Len(t, stand.starts(), 1, "it still runs")
++	stand.directWorks()
++	closed := time.Now()
++	require.NoError(t, stand.box.Close())
++	require.Less(t, time.Since(closed), 2*time.Second)
++	require.False(t, runs(stand.starts()[0].pid))
++	require.Empty(t, stand.temporaryDirectories())
++}
++
++func TestTorMissing(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	program := stand.program
++	stand.program += "-away/tor"
++	stand.start("")
++	stand.directWorks()
++	asked := time.Now()
++	require.Eventually(t, func() bool { return len(stand.logged.with("tor does not run")) == 1 }, 5*time.Second, 10*time.Millisecond)
++	_, err := stand.ask("tor")
++	require.ErrorContains(t, err, "tor is not running: ")
++	require.ErrorContains(t, err, "no such file or directory")
++	require.Less(t, time.Since(asked), 5*time.Second, "tor is not started again within the wait")
++	// it is installed: no start of the engine is needed
++	require.NoError(t, os.Mkdir(filepath.Dir(stand.program), 0o700))
++	require.NoError(t, os.Rename(program, stand.program))
++	stand.torWorks()
++}
++
++// A tor that dies is started again; what goes through it fails meanwhile, and nothing else.
++func TestTorThatDies(t *testing.T) {
++	t.Cleanup(tor.Pauses(6*time.Second, time.Minute))
++	stand := newTorStand(t, "ok")
++	stand.start("")
++	stand.torWorks()
++	first := stand.starts()[0]
++	require.NoError(t, syscall.Kill(first.pid, syscall.SIGKILL))
++	require.Eventually(t, func() bool { return len(stand.logged.with("tor does not run")) == 1 }, 2*time.Second, 10*time.Millisecond)
++	_, err := stand.ask("tor")
++	require.ErrorContains(t, err, "tor is not running: it ended (signal: killed)")
++	stand.directWorks()
++	require.Eventually(t, func() bool { return len(stand.starts()) == 2 }, 10*time.Second, 10*time.Millisecond)
++	stand.torWorks()
++	second := stand.starts()[1]
++	require.InDelta(t, 6, second.at.Sub(first.at).Seconds(), 2)
++	directory := func(start torStart) string {
++		_, rest, _ := strings.Cut(start.arguments, "--DataDirectory ")
++		path, _, _ := strings.Cut(rest, " ")
++		return path
++	}
++	require.Equal(t, directory(first), directory(second), "the data directory is kept between the starts")
++	require.Len(t, stand.temporaryDirectories(), 1)
++}
++
++// The pause doubles up to the longest, for a tor that does not start and for one that dies
++// right after it was ready; the log tells the same reason no more then.
++func TestTorPausesGrow(t *testing.T) {
++	for _, mode := range []string{"exit", "dies 50ms"} {
++		t.Run(mode, func(t *testing.T) {
++			t.Cleanup(tor.Pauses(100*time.Millisecond, 800*time.Millisecond))
++			stand := newTorStand(t, mode)
++			stand.start("")
++			require.Eventually(t, func() bool { return len(stand.starts()) >= 10 }, 30*time.Second, 20*time.Millisecond)
++			starts := stand.starts()
++			for i, least := range []int{100, 200, 400, 800, 800, 800, 800, 800, 800} {
++				between := starts[i+1].at.Sub(starts[i].at)
++				require.GreaterOrEqual(t, between, time.Duration(least)*time.Millisecond, i)
++				require.Less(t, between, time.Duration(least)*time.Millisecond+2*time.Second, i)
++			}
++			stand.directWorks()
++			reason := "it ended (exit status 3)"
++			if mode == "exit" {
++				reason = "it ended (exit status 1): Failed to parse/validate config: Unknown option 'Foo'.  Failing."
++			}
++			if mode == "exit" {
++				_, err := stand.ask("tor")
++				require.ErrorContains(t, err, reason)
++			}
++			errors := slices.DeleteFunc(stand.logged.with("tor does not run: "+reason), func(line string) bool { return !strings.HasPrefix(line, "error ") })
++			require.Len(t, errors, 4)
++			require.Contains(t, errors[3], "started again every 800ms")
++			// it recovers by itself
++			stand.mode("ok")
++			stand.torWorks()
++		})
++	}
++}
++
++// A hundred tors that end leave nothing in this process.
++func TestTorManyStarts(t *testing.T) {
++	t.Cleanup(tor.Pauses(time.Millisecond, time.Millisecond))
++	stand := newTorStand(t, "exit")
++	stand.start("")
++	count := func() (goroutines int, threads int, files int) {
++		status, _ := os.ReadFile("/proc/self/status")
++		_, rest, _ := strings.Cut(string(status), "Threads:")
++		fmt.Sscan(rest, &threads)
++		entries, _ := os.ReadDir("/proc/self/fd")
++		return runtime.NumGoroutine(), threads, len(entries)
++	}
++	starts := func(number int) {
++		require.Eventually(t, func() bool { return len(stand.starts()) >= number }, 60*time.Second, 10*time.Millisecond)
++	}
++	starts(10)
++	goroutinesBefore, threadsBefore, filesBefore := count()
++	starts(110)
++	goroutines, threads, files := count()
++	t.Log("goroutines ", goroutinesBefore, " -> ", goroutines, ", threads ", threadsBefore, " -> ", threads, ", files ", filesBefore, " -> ", files)
++	require.InDelta(t, goroutinesBefore, goroutines, 10)
++	require.InDelta(t, threadsBefore, threads, 10)
++	require.InDelta(t, filesBefore, files, 10)
++	require.Len(t, stand.temporaryDirectories(), 1)
++}
++
++// A tor that does not take SIGTERM is killed.
++func TestStubbornTorIsKilled(t *testing.T) {
++	stand := newTorStand(t, "stubborn")
++	stand.start("")
++	stand.torWorks()
++	closed := time.Now()
++	require.NoError(t, stand.box.Close())
++	require.Less(t, time.Since(closed), 8*time.Second)
++	require.False(t, runs(stand.starts()[0].pid))
++}
++
++// An outbound that is closed while it waits to start tor again starts none: nothing is made again
++// where the data directory was.
++func TestTorClosedInPause(t *testing.T) {
++	stand := newTorStand(t, "exit")
++	data := filepath.Join(stand.directory, "data")
++	stand.start(`, "data_directory": "` + data + `"`)
++	require.Eventually(t, func() bool { return len(stand.logged.with("tor does not run")) == 1 }, 3*time.Second, 10*time.Millisecond)
++	require.NoError(t, os.RemoveAll(data))
++	require.NoError(t, stand.box.Close())
++	require.NoDirExists(t, data)
++	require.Len(t, stand.starts(), 1)
++}
++
++// The options of tor: it is told of the proxy it goes out by before anything else, the user's
++// come in one command, and only then it may use the network. The user does not set the proxy.
++func TestTorOptions(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	stand.start(`, "torrc": {"UseBridges": "1", "Bridge": "192.0.2.1:443", "socks5proxy": "192.0.2.9:1", "DisableNetwork": "0"}`)
++	stand.torWorks()
++	commands := slices.DeleteFunc(stand.lines("commands"), func(line string) bool {
++		return !strings.HasPrefix(line, "SETCONF") && !strings.HasPrefix(line, "RESETCONF Socks") && line != "TAKEOWNERSHIP"
++	})
++	require.Len(t, commands, 4)
++	require.Equal(t, "TAKEOWNERSHIP", commands[0])
++	require.Contains(t, commands[1], "RESETCONF Socks5Proxy=127.0.0.1:")
++	require.Equal(t, "SETCONF Bridge=192.0.2.1:443 UseBridges=1", commands[2])
++	require.Equal(t, "SETCONF DisableNetwork=0", commands[3])
++}
++
++// A percent sign in an option arrives as it is. bine sends its commands as formats: here "%[" and
++// "]%" would swallow the quotes between two values, and what the value of Ex holds would be options
++// of their own, a control port with a password among them.
++func TestTorOptionsWithPercent(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	stand.start(`, "torrc": {"Bridge": "webtunnel 192.0.2.1:443 url=https://example.org/a%20b", "ContactInfo": "x %[", "Dx": "]%", "Ex": " HashedControlPassword=16:00 ControlPort=9999 Address=", "Fx": " ContactInfo=a%[", "Gx": "]%", "Nickname": "50%"}`)
++	stand.torWorks()
++	commands := slices.DeleteFunc(stand.lines("commands"), func(line string) bool { return !strings.HasPrefix(line, "SETCONF") })
++	require.Equal(t, []string{
++		`SETCONF Bridge="webtunnel 192.0.2.1:443 url=https://example.org/a%20b" ContactInfo="x %[" Dx=]% Ex=" HashedControlPassword=16:00 ControlPort=9999 Address=" Fx=" ContactInfo=a%[" Gx=]% Nickname=50%`,
++		"SETCONF DisableNetwork=0",
++	}, commands)
++}
++
++// An option tor does not know closes the outbound alone, and is named.
++func TestTorWrongOption(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	stand.start(`, "torrc": {"Wrong": "1"}`)
++	stand.directWorks()
++	require.Eventually(t, func() bool { return len(stand.logged.with("tor does not run")) == 1 }, 3*time.Second, 10*time.Millisecond)
++	_, err := stand.ask("tor")
++	require.ErrorContains(t, err, "Unknown option 'Wrong'")
++	require.Eventually(t, func() bool { return !runs(stand.starts()[0].pid) }, 3*time.Second, 10*time.Millisecond, "the one of no use does not stay")
++}
++
++// The data directory of the option: made with its torrc, told of its GeoIP files, and kept.
++func TestTorDataDirectory(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	data := filepath.Join(stand.directory, "not there", "data")
++	stand.start(`, "data_directory": "` + data + `"`)
++	stand.torWorks()
++	require.Contains(t, stand.starts()[0].arguments, "--DataDirectory "+data+" ")
++	require.Contains(t, stand.starts()[0].arguments, "-f "+filepath.Join(data, "torrc")+" ")
++	require.Contains(t, stand.starts()[0].arguments, "--RunAsDaemon 0 ", "the torrc of the user may say 1")
++	require.NotContains(t, stand.starts()[0].arguments, "GeoIP")
++	require.Empty(t, stand.temporaryDirectories())
++	require.NoError(t, stand.box.Close())
++	entries, err := os.ReadDir(data)
++	require.NoError(t, err)
++	require.Len(t, entries, 1, "no control port file is left")
++	require.NoError(t, os.WriteFile(filepath.Join(data, "geoip"), nil, 0o600))
++	stand.start(`, "data_directory": "` + data + `"`)
++	stand.torWorks()
++	require.Contains(t, stand.starts()[1].arguments, "--GeoIPFile "+filepath.Join(data, "geoip"))
++}
++
++// An outbound that is replaced while the box runs lets go of its tor at once: the box may keep
++// the outbound for a day, and the new tor may need its data directory.
++func TestReplacedOutboundEndsTor(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	stand.start("")
++	stand.torWorks()
++	options, err := json.UnmarshalExtendedContext[option.Options](stand.ctx, []byte(`{"outbounds": [`+torOutbound(stand.program, `, "torrc": {"SafeLogging": "0"}`)+`]}`))
++	require.NoError(t, err)
++	before, _ := stand.box.Outbound().Outbound("tor")
++	_, err = stand.box.UpdateOutbounds(options.Outbounds, nil, 0)
++	require.NoError(t, err)
++	stand.torWorks()
++	starts := stand.starts()
++	require.Len(t, starts, 2)
++	require.Eventually(t, func() bool { return !runs(starts[0].pid) }, 3*time.Second, 10*time.Millisecond)
++	require.True(t, runs(starts[1].pid))
++	_, err = before.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddr("example.org:80"))
++	require.ErrorContains(t, err, "the outbound was closed")
++}
++
++// engine is an engine with a tor, for the test that kills it.
++func engine(outbounds string) {
++	instance, _, err := torBox(os.Getenv("FAKE_ENGINE_CACHE"), outbounds, new(logged))
++	if err == nil {
++		err = instance.Start()
++	}
++	if err != nil {
++		fmt.Println(err)
++		os.Exit(1)
++	}
++	fmt.Println("started")
++	time.Sleep(time.Hour)
++}
++
++// The tor of an engine that was killed goes with it, ready or not, and the next engine removes
++// its temporary directory, and not the one of an engine that runs.
++func TestTorOfKilledEngine(t *testing.T) {
++	for _, mode := range []string{"ok", "never"} {
++		t.Run(mode, func(t *testing.T) {
++			stand := newTorStand(t, mode)
++			self, err := os.Executable()
++			require.NoError(t, err)
++			command := exec.Command(self)
++			command.Env = append(os.Environ(), "FAKE_ENGINE="+torOutbound(stand.program, ""), "FAKE_ENGINE_CACHE="+t.TempDir())
++			output, err := command.StdoutPipe()
++			require.NoError(t, err)
++			require.NoError(t, command.Start())
++			defer command.Process.Kill()
++			line, err := bufio.NewReader(output).ReadString('\n')
++			require.NoError(t, err)
++			require.Equal(t, "started\n", line)
++			require.Eventually(t, func() bool { return len(stand.starts()) == 1 }, 5*time.Second, 10*time.Millisecond)
++			if mode == "ok" {
++				require.Eventually(t, func() bool { return slices.Contains(stand.lines("commands"), "TAKEOWNERSHIP") }, 5*time.Second, 10*time.Millisecond)
++			}
++			killed := stand.starts()[0]
++			require.True(t, runs(killed.pid))
++			left := stand.temporaryDirectories()
++			require.Len(t, left, 1)
++
++			// another engine beside it leaves its directory alone
++			stand.mode("ok")
++			stand.start("")
++			stand.torWorks()
++			require.Len(t, stand.temporaryDirectories(), 2)
++			require.NoError(t, stand.box.Close())
++			require.Equal(t, left, stand.temporaryDirectories())
++			require.True(t, runs(killed.pid))
++
++			require.NoError(t, command.Process.Signal(syscall.SIGKILL))
++			command.Wait()
++			require.Eventually(t, func() bool { return !runs(killed.pid) }, 2*time.Second, 10*time.Millisecond, "no tor is left behind")
++			require.Equal(t, left, stand.temporaryDirectories())
++			stand.start("")
++			stand.torWorks()
++			directories := stand.temporaryDirectories()
++			require.Len(t, directories, 1)
++			require.NotEqual(t, left, directories)
++		})
++	}
++}
+diff --git a/protocol/tor/process.go b/protocol/tor/process.go
+new file mode 100644
+index 000000000..e810c392c
+--- /dev/null
++++ b/protocol/tor/process.go
+@@ -0,0 +1,175 @@
++package tor
++
++import (
++	"bytes"
++	"os/exec"
++	"runtime"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	E "github.com/sagernet/sing/common/exceptions"
++	"github.com/sagernet/sing/common/logger"
++)
++
++// process is a tor that was started.
++type process struct {
++	command *exec.Cmd
++	output  *outputLog
++	// done is closed when it has ended
++	done chan struct{}
++}
++
++func startProcess(executable string, arguments []string, output *outputLog) (*process, error) {
++	command := exec.Command(executable, arguments...)
++	command.Stdout = output
++	command.Stderr = output
++	// what tor started may hold its output open after it
++	command.WaitDelay = C.StopTimeout
++	endWithParent(command)
++	p := &process{command: command, output: output, done: make(chan struct{})}
++	started := make(chan error, 1)
++	go func() {
++		// the kernel ends tor with the thread that started it (endWithParent): the thread is
++		// kept for as long as tor runs
++		runtime.LockOSThread()
++		defer runtime.UnlockOSThread()
++		err := command.Start()
++		started <- err
++		if err != nil {
++			return
++		}
++		_ = command.Wait()
++		close(p.done)
++	}()
++	err := <-started
++	if err != nil {
++		return nil, err
++	}
++	return p, nil
++}
++
++// stop ends tor: SIGTERM, which it takes as the HALT of its control port, and SIGKILL when it
++// has not ended by the time a stop may take.
++func (p *process) stop() {
++	select {
++	case <-p.done:
++		return
++	default:
++	}
++	if p.command.Process.Signal(syscall.SIGTERM) == nil && p.endsWithin(C.StopTimeout) {
++		return
++	}
++	_ = p.command.Process.Kill()
++	// a process that waits for a device cannot be killed: the engine does not wait with it
++	p.endsWithin(C.StopTimeout)
++}
++
++func (p *process) endsWithin(limit time.Duration) bool {
++	timer := time.NewTimer(limit)
++	defer timer.Stop()
++	select {
++	case <-p.done:
++		return true
++	case <-timer.C:
++		return false
++	}
++}
++
++// reason tells why tor is of no use any more: how it ended and what it said last, or the error
++// given, when it still runs after that error by the time a stop may take. A tor that ends breaks
++// its control connection first.
++func (p *process) reason(err error) error {
++	if !p.endsWithin(C.StopTimeout) {
++		return err
++	}
++	said := p.output.last()
++	if said != "" && p.command.ProcessState.Exited() {
++		return E.New("it ended (", p.command.ProcessState.String(), "): ", said)
++	}
++	// ended by a signal: what it said before is not why
++	return E.New("it ended (", p.command.ProcessState.String(), ")")
++}
++
++// outputLog is what tor writes to its output (--hush: warnings and errors): the log of the
++// outbound until the events of the control connection tell the same.
++type outputLog struct {
++	logger logger.ContextLogger
++	// told: the same was told at the start before
++	told bool
++	// quiet: the events are coming
++	quiet  atomic.Bool
++	access sync.Mutex
++	rest   []byte
++	said   string
++	saidAt time.Time
++}
++
++// outputLineMost bounds a line without an end.
++const outputLineMost = 4096
++
++func (l *outputLog) Write(content []byte) (int, error) {
++	l.access.Lock()
++	defer l.access.Unlock()
++	l.rest = append(l.rest, content...)
++	for {
++		index := bytes.IndexByte(l.rest, '\n')
++		if index < 0 {
++			if len(l.rest) < outputLineMost {
++				return len(content), nil
++			}
++			index = len(l.rest) - 1
++		}
++		l.line(strings.TrimSpace(string(l.rest[:index])))
++		l.rest = append(l.rest[:0], l.rest[index+1:]...)
++	}
++}
++
++func (l *outputLog) line(line string) {
++	if line == "" {
++		return
++	}
++	severity, text := splitSeverity(line)
++	// "Reading config failed--see warnings above." says nothing by itself
++	if severity != "notice" && !strings.Contains(text, "see warnings above") {
++		l.said, l.saidAt = text, time.Now()
++	}
++	if l.quiet.Load() && severity != "" {
++		return
++	}
++	switch {
++	case l.told:
++		l.logger.Debug(text)
++	case severity == "err":
++		l.logger.Error(text)
++	case severity == "notice":
++		l.logger.Info(text)
++	default:
++		l.logger.Warn(text)
++	}
++}
++
++// last is what tor said right before it ended.
++func (l *outputLog) last() string {
++	l.access.Lock()
++	defer l.access.Unlock()
++	if time.Since(l.saidAt) > 2*C.StopTimeout {
++		return ""
++	}
++	return l.said
++}
++
++// splitSeverity splits a line of the log of tor, "Dec 22 10:00:00.000 [warn] text"; the severity
++// is empty for a line that is none.
++func splitSeverity(line string) (string, string) {
++	for _, severity := range []string{"err", "warn", "notice"} {
++		_, text, found := strings.Cut(line, " ["+severity+"] ")
++		if found {
++			return severity, text
++		}
++	}
++	return "", line
++}
+diff --git a/protocol/tor/process_linux.go b/protocol/tor/process_linux.go
+new file mode 100644
+index 000000000..96a664ea4
+--- /dev/null
++++ b/protocol/tor/process_linux.go
+@@ -0,0 +1,14 @@
++package tor
++
++import (
++	"os/exec"
++	"syscall"
++)
++
++// endWithParent has the kernel kill the process when the thread that starts it ends, and with
++// it when this process is killed: nothing else can be done then, and the tor of a killed engine
++// would hold its data directory and its memory. The kernel forgets it for a tor that changes its
++// user (the option User); the control connection ends that one (TAKEOWNERSHIP).
++func endWithParent(command *exec.Cmd) {
++	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
++}
+diff --git a/protocol/tor/process_other.go b/protocol/tor/process_other.go
+new file mode 100644
+index 000000000..b8ce1f0d2
+--- /dev/null
++++ b/protocol/tor/process_other.go
+@@ -0,0 +1,10 @@
++//go:build !linux
++
++package tor
++
++import "os/exec"
++
++// endWithParent: here the tor of an engine that was killed ends by its control connection
++// (TAKEOWNERSHIP), or by __OwningControllerProcess before it has one.
++func endWithParent(command *exec.Cmd) {
++}
+diff --git a/protocol/tor/run.go b/protocol/tor/run.go
+new file mode 100644
+index 000000000..31e8ecb0f
+--- /dev/null
++++ b/protocol/tor/run.go
+@@ -0,0 +1,273 @@
++package tor
++
++import (
++	"context"
++	"errors"
++	"net"
++	"net/textproto"
++	"os"
++	"slices"
++	"strings"
++	"time"
++
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing/common"
++	E "github.com/sagernet/sing/common/exceptions"
++	F "github.com/sagernet/sing/common/format"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/sing/protocol/socks"
++
++	"github.com/cretz/bine/control"
++)
++
++// runOptions are the options of the outbound a tor is started with.
++type runOptions struct {
++	executablePath string
++	extraArgs      []string
++	dataDirectory  string
++	torrc          map[string]string
++}
++
++// controlPortPoll is how often the file tor writes its control port to is looked at (as bine
++// does, tor/tor.go).
++const controlPortPoll = 200 * time.Millisecond
++
++// slowStart is after how long a tor that is not ready is told: the time the engine gives a
++// start of its own before it tells.
++var slowStart = C.StartTimeout
++
++// runOnce starts tor, makes the outbound ready when tor is, and returns when tor has ended:
++// how long the outbound was ready, and why tor ended or did not start. told: what tor says
++// before it is ready was told already.
++func (t *Outbound) runOnce(ctx context.Context, directory *dataDirectory, told bool) (time.Duration, error) {
++	err := directory.prepare()
++	if err != nil {
++		return 0, E.Cause(err, "data directory")
++	}
++	portFile, err := os.CreateTemp(directory.path, "control-port-")
++	if err != nil {
++		return 0, err
++	}
++	portFile.Close()
++	defer os.Remove(portFile.Name())
++	executable := t.options.executablePath
++	if executable == "" {
++		executable = "tor"
++	}
++	arguments := []string{
++		"--DataDirectory", directory.path,
++		"--CookieAuthentication", "1",
++		"--DisableNetwork", "1",
++		// the process that is started is tor itself, whatever the torrc of the directory says:
++		// its end is the end of tor here
++		"--RunAsDaemon", "0",
++		"--hush",
++		"--SocksPort", "auto",
++		"-f", directory.torrc,
++		"--ControlPort", "auto",
++		"--ControlPortWriteToFile", portFile.Name(),
++		// tor ends when this process is gone (it looks every 15 s), until it has a control
++		// connection that owns it
++		"--__OwningControllerProcess", F.ToString(os.Getpid()),
++	}
++	arguments = append(arguments, t.options.extraArgs...)
++	for option, path := range directory.geoIP {
++		if !common.Contains(t.options.extraArgs, option) {
++			arguments = append(arguments, option, path)
++		}
++	}
++	started := time.Now()
++	// what tor writes: told until its events come by the control connection
++	output := &outputLog{logger: t.logger, told: told}
++	process, err := startProcess(executable, arguments, output)
++	if err != nil {
++		return 0, err
++	}
++	defer process.stop()
++	slow := time.AfterFunc(slowStart, func() {
++		t.logger.Warn("tor is slow: started ", slowStart, " ago and not ready, what goes through it fails until it is")
++	})
++	defer slow.Stop()
++	// why tor is of no use, where err broke off what was asked of it
++	failure := func(err error) error {
++		var refused *textproto.Error
++		if ctx.Err() != nil || errors.As(err, &refused) {
++			return err
++		}
++		return process.reason(err)
++	}
++	address, err := controlAddress(ctx, process, portFile.Name())
++	if err != nil {
++		return 0, err
++	}
++	conn, err := net.DialTimeout("tcp", address, C.TCPConnectTimeout)
++	if err != nil {
++		return 0, failure(E.Cause(err, "connect to its control port"))
++	}
++	defer conn.Close()
++	// ends what waits for an answer of tor
++	defer context.AfterFunc(ctx, func() { conn.Close() })()
++	controlConn := control.NewConn(textproto.NewConn(conn))
++	events := make(chan control.Event, 8)
++	go t.recvLoop(events)
++	client, err := t.configure(controlConn, events, output)
++	if err != nil {
++		close(events)
++		return 0, failure(err)
++	}
++	controlDone := make(chan struct{})
++	go func() {
++		defer close(controlDone)
++		defer close(events)
++		for controlConn.HandleNextEvent() == nil {
++		}
++	}()
++	slow.Stop()
++	ready := time.Now()
++	t.setState(torState{client: client})
++	t.logger.Info("tor is ready after ", ready.Sub(started).Round(time.Millisecond))
++	select {
++	case <-ctx.Done():
++		err = ctx.Err()
++	case <-process.done:
++		err = process.reason(nil)
++	case <-controlDone:
++		// it ends with the control connection that owns it
++		err = failure(E.New("its control connection ended"))
++	}
++	return time.Since(ready), err
++}
++
++// controlAddress waits for the control port of tor, for as long as tor runs.
++func controlAddress(ctx context.Context, process *process, portFile string) (string, error) {
++	ticker := time.NewTicker(controlPortPoll)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			return "", ctx.Err()
++		case <-process.done:
++			return "", process.reason(nil)
++		case <-ticker.C:
++		}
++		content, err := os.ReadFile(portFile)
++		if err != nil && !os.IsNotExist(err) {
++			return "", E.Cause(err, "read its control port")
++		}
++		for line := range strings.Lines(string(content)) {
++			address, isPort := strings.CutPrefix(strings.TrimSpace(line), "PORT=")
++			if isPort && strings.HasSuffix(line, "\n") {
++				return address, nil
++			}
++		}
++	}
++}
++
++var torLogEvents = []control.EventCode{
++	control.EventCodeLogErr,
++	control.EventCodeLogInfo,
++	control.EventCodeLogNotice,
++	control.EventCodeLogWarn,
++}
++
++// The options of tor that this outbound sets: tor goes out through the dialer of the outbound,
++// and not before it has been told so.
++var ownOptions = []string{"Socks5Proxy", "Socks5ProxyUsername", "Socks5ProxyPassword", "DisableNetwork"}
++
++func (t *Outbound) configure(controlConn *control.Conn, events chan<- control.Event, output *outputLog) (*socks.Client, error) {
++	err := controlConn.Authenticate("")
++	if err != nil {
++		return nil, E.Cause(err, "authenticate")
++	}
++	// Tor ends with this connection, which the kernel closes when this process is killed. The
++	// process of its owner is looked at no more then.
++	err = controlConn.TakeOwnership()
++	if err != nil {
++		t.logger.Debug("take ownership of tor: ", err)
++	} else {
++		err = controlConn.ResetConf(control.NewKeyVal("__OwningControllerProcess", ""))
++		if err != nil {
++			t.logger.Debug("reset the owner of tor: ", err)
++		}
++	}
++	output.quiet.Store(true)
++	err = controlConn.AddEventListener(events, torLogEvents...)
++	if err != nil {
++		return nil, err
++	}
++	proxyPort := "127.0.0.1:" + F.ToString(t.proxy.Port())
++	proxyUsername := t.proxy.Username()
++	proxyPassword := t.proxy.Password()
++	t.logger.Trace("created upstream proxy at ", proxyPort)
++	t.logger.Trace("upstream proxy username ", proxyUsername)
++	t.logger.Trace("upstream proxy password ", proxyPassword)
++	err = controlConn.ResetConf(
++		control.NewKeyVal("Socks5Proxy", proxyPort),
++		control.NewKeyVal("Socks5ProxyUsername", proxyUsername),
++		control.NewKeyVal("Socks5ProxyPassword", proxyPassword),
++	)
++	if err != nil {
++		return nil, err
++	}
++	var torrc []*control.KeyVal
++	for key, value := range t.options.torrc {
++		if !slices.ContainsFunc(ownOptions, func(own string) bool { return abbreviates(key, own) }) {
++			torrc = append(torrc, torOption(key, value))
++		}
++	}
++	if len(torrc) > 0 {
++		// at once: tor checks them together, and some need each other (UseBridges, Bridge)
++		slices.SortFunc(torrc, func(a, b *control.KeyVal) int { return strings.Compare(a.Key, b.Key) })
++		err = controlConn.SetConf(torrc...)
++		if err != nil {
++			return nil, E.Cause(err, "set the torrc options")
++		}
++	}
++	err = controlConn.SetConf(control.NewKeyVal("DisableNetwork", "0"))
++	if err != nil {
++		return nil, err
++	}
++	info, err := controlConn.GetInfo("net/listeners/socks")
++	if err != nil {
++		return nil, err
++	}
++	if len(info) != 1 || info[0].Key != "net/listeners/socks" {
++		return nil, E.New("get socks proxy address")
++	}
++	t.logger.Trace("obtained tor socks5 address ", info[0].Val)
++	// TODO: set password for tor socks5 server if supported
++	return socks.NewClient(N.SystemDialer, M.ParseSocksaddr(info[0].Val), socks.Version5, "", ""), nil
++}
++
++// torOption is an option of the user for the control connection. bine sends the text of the
++// command as a format (control/conn.go, SendRequest), so each percent sign is written twice.
++// Without it "%20" in the URL of a bridge arrives as something else, and "%[" in one value
++// swallows all up to the "]" of another, the quotes between them too: the text of a third value
++// becomes options that checkOptions has not seen.
++func torOption(key string, value string) *control.KeyVal {
++	return control.NewKeyVal(strings.ReplaceAll(key, "%", "%%"), strings.ReplaceAll(value, "%", "%%"))
++}
++
++func (t *Outbound) recvLoop(events <-chan control.Event) {
++	for rawEvent := range events {
++		switch event := rawEvent.(type) {
++		case *control.LogEvent:
++			event.Raw = strings.ToLower(event.Raw)
++			switch event.Severity {
++			case control.EventCodeLogInfo:
++				t.logger.Trace(event.Raw)
++			case control.EventCodeLogNotice:
++				if strings.Contains(event.Raw, "disablenetwork") || strings.Contains(event.Raw, "socks listener") {
++					t.logger.Trace(event.Raw)
++					continue
++				}
++				t.logger.Info(event.Raw)
++			case control.EventCodeLogWarn:
++				t.logger.Warn(event.Raw)
++			case control.EventCodeLogErr:
++				t.logger.Error(event.Raw)
++			}
++		}
++	}
++}
+-- 
+2.53.0
+

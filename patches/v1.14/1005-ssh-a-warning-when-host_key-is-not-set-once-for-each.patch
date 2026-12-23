@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 21:04:36 +0300
+Subject: [PATCH] ssh: a warning when host_key is not set, once for each key
+ the server shows
+
+Without host_key the outbound takes any key and said nothing: a server that was replaced by one with
+another key got the login password, and the log had no line about a key. The empty host_key stays
+allowed, as documented. The log now warns once for each key, with its type, its SHA256 fingerprint
+and the line to put into host_key; a second key is called another one than before.
+
+Test: TestHostKeyWarning; with r34's outbound.go there is no warning.
+
+Pdk-Patch: 1005
+Pdk-Feature: ssh-host-key-warning
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ protocol/ssh/host_key.go      | 31 ++++++++++++++++++++++++++++++
+ protocol/ssh/outbound.go      |  3 +++
+ protocol/ssh/outbound_test.go | 36 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 70 insertions(+)
+ create mode 100644 protocol/ssh/host_key.go
+
+diff --git a/protocol/ssh/host_key.go b/protocol/ssh/host_key.go
+new file mode 100644
+index 000000000..782cd2eee
+--- /dev/null
++++ b/protocol/ssh/host_key.go
+@@ -0,0 +1,31 @@
++package ssh
++
++import (
++	"encoding/base64"
++	"slices"
++
++	"golang.org/x/crypto/ssh"
++)
++
++// warnHostKey says, once for each key, that the server is taken at its word: without host_key every
++// key passes, and whoever stands on the way can show one of his own and is then sent the password.
++func (s *Outbound) warnHostKey(key ssh.PublicKey) {
++	fingerprint := ssh.FingerprintSHA256(key)
++	s.access.Lock()
++	known := slices.Contains(s.hostKeysSeen, fingerprint)
++	changed := len(s.hostKeysSeen) > 0
++	if !known {
++		s.hostKeysSeen = append(s.hostKeysSeen, fingerprint)
++	}
++	s.access.Unlock()
++	if known {
++		return
++	}
++	showed := "It showed "
++	if changed {
++		showed = "It showed another key than before: "
++	}
++	s.logger.Warn("host_key is not set: the server is not verified, and anyone on the way can pose as it. ",
++		showed, key.Type(), " ", fingerprint, "; to accept only this key set host_key to \"",
++		key.Type(), " ", base64.StdEncoding.EncodeToString(key.Marshal()), "\"")
++}
+diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
+index 1c698cc60..71cd89adc 100644
+--- a/protocol/ssh/outbound.go
++++ b/protocol/ssh/outbound.go
+@@ -58,6 +58,8 @@ type Outbound struct {
+ 	dial      *sessionDial
+ 	closeIdle bool
+ 	closed    bool
++
++	hostKeysSeen []string // the fingerprints the log has told of
+ }
+ 
+ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SSHOutboundOptions) (adapter.Outbound, error) {
+@@ -265,6 +267,7 @@ func (s *Outbound) connect(ctx context.Context) (session *session, err error) {
+ 		HostKeyAlgorithms: s.hostKeyAlgorithms,
+ 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+ 			if len(s.hostKey) == 0 {
++				s.warnHostKey(key)
+ 				return nil
+ 			}
+ 			serverKey := key.Marshal()
+diff --git a/protocol/ssh/outbound_test.go b/protocol/ssh/outbound_test.go
+index b2a53d219..52aa1c7bd 100644
+--- a/protocol/ssh/outbound_test.go
++++ b/protocol/ssh/outbound_test.go
+@@ -715,3 +715,39 @@ func TestBadDestination(t *testing.T) {
+ 		require.True(t, echoes(conn))
+ 	})
+ }
++
++// Without host_key the log tells once of each key the server shows.
++func TestHostKeyWarning(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		first, second := testHostKey(t), testHostKey(t)
++		server := newTestServer(t, first)
++		defer server.end()
++		outbound, logger := newTestOutbound(server)
++		connect := func() {
++			conn, err := open(outbound, "echo.test", patient)
++			require.NoError(t, err)
++			require.True(t, echoes(conn))
++			outbound.InterfaceUpdated(context.Background())
++			time.Sleep(time.Second)
++		}
++		connect()
++		connect()
++		warnings := logger.warnings("host_key")
++		require.Len(t, warnings, 1)
++		require.Contains(t, warnings[0], ssh.FingerprintSHA256(first.PublicKey()))
++		require.Contains(t, warnings[0], strings.TrimSpace(string(ssh.MarshalAuthorizedKey(first.PublicKey()))))
++
++		server.config = &ssh.ServerConfig{NoClientAuth: true}
++		server.config.AddHostKey(second)
++		connect()
++		connect()
++		warnings = logger.warnings("another key than before")
++		require.Len(t, warnings, 1)
++		require.Contains(t, warnings[0], ssh.FingerprintSHA256(second.PublicKey()))
++		require.Len(t, logger.warnings("host_key"), 2)
++
++		outbound.hostKey = []ssh.PublicKey{second.PublicKey()}
++		connect()
++		require.Len(t, logger.warnings("host_key"), 2)
++	})
++}
+-- 
+2.53.0
+

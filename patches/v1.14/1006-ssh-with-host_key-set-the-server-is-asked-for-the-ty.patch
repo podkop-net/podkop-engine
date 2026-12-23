@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 22 Dec 2026 21:08:05 +0300
+Subject: [PATCH] ssh: with host_key set the server is asked for the types of
+ the keys in it
+
+A server has keys of several types and shows the one the client asks for first: with the defaults of
+x/crypto that is ECDSA, then RSA, and Ed25519 last. With only its Ed25519 or RSA key in host_key the
+right server was refused with "host key mismatch", unless host_key_algorithms said the same once
+more. When host_key_algorithms is empty it is now made of the types in host_key; an RSA key stands
+for rsa-sha2-256, rsa-sha2-512 and ssh-rsa.
+
+The types stay in the default order of x/crypto and not in that of the option: a list with an old
+Ed25519 key before the present ECDSA key worked because the server was asked for ECDSA first, and goes
+on to work.
+
+Tests: TestHostKeyOfSeveral; with r34's outbound.go its Ed25519 and RSA cases are refused.
+TestHostKeyOfBefore: a list that was accepted with the default order is accepted. TestHostKeyOrder
+reads the default order from the first packet of x/crypto.
+
+Pdk-Patch: 1006
+Pdk-Feature: ssh-host-key-algorithms
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ docs/configuration/outbound/ssh.md    |  4 +-
+ docs/configuration/outbound/ssh.zh.md |  4 +-
+ protocol/ssh/host_key.go              | 33 ++++++++++++
+ protocol/ssh/host_key_test.go         | 74 +++++++++++++++++++++++++++
+ protocol/ssh/outbound.go              |  3 ++
+ protocol/ssh/outbound_test.go         | 69 +++++++++++++++++++++++++
+ 6 files changed, 183 insertions(+), 4 deletions(-)
+ create mode 100644 protocol/ssh/host_key_test.go
+
+diff --git a/docs/configuration/outbound/ssh.md b/docs/configuration/outbound/ssh.md
+index 8ef49b9ca..a84ffafc1 100644
+--- a/docs/configuration/outbound/ssh.md
++++ b/docs/configuration/outbound/ssh.md
+@@ -65,11 +65,11 @@ Private key passphrase.
+ 
+ #### host_key
+ 
+-Host key. Accept any if empty.
++Host key. Accept any if empty; a warning in the log then names the key of the server.
+ 
+ #### host_key_algorithms
+ 
+-Host key algorithms.
++Host key algorithms. If empty, those of the keys in `host_key` are used, or the default values without it.
+ 
+ #### client_version
+ 
+diff --git a/docs/configuration/outbound/ssh.zh.md b/docs/configuration/outbound/ssh.zh.md
+index cb2c0345e..2667a9a94 100644
+--- a/docs/configuration/outbound/ssh.zh.md
++++ b/docs/configuration/outbound/ssh.zh.md
+@@ -65,11 +65,11 @@ SSH 用户, 默认使用 root。
+ 
+ #### host_key
+ 
+-主机密钥，留空接受所有。
++主机密钥，留空接受所有，并在日志中警告服务器出示的密钥。
+ 
+ #### host_key_algorithms
+ 
+-主机密钥算法。
++主机密钥算法，留空使用 `host_key` 中各密钥的算法；`host_key` 也为空时使用默认值。
+ 
+ #### client_version
+ 
+diff --git a/protocol/ssh/host_key.go b/protocol/ssh/host_key.go
+index 782cd2eee..6094d3a63 100644
+--- a/protocol/ssh/host_key.go
++++ b/protocol/ssh/host_key.go
+@@ -29,3 +29,36 @@ func (s *Outbound) warnHostKey(key ssh.PublicKey) {
+ 		showed, key.Type(), " ", fingerprint, "; to accept only this key set host_key to \"",
+ 		key.Type(), " ", base64.StdEncoding.EncodeToString(key.Marshal()), "\"")
+ }
++
++// hostKeyTypes are the types of keys in the order in which x/crypto asks for them by default.
++var hostKeyTypes = []string{
++	ssh.CertAlgoRSAv01, ssh.InsecureCertAlgoDSAv01,
++	ssh.CertAlgoECDSA256v01, ssh.CertAlgoECDSA384v01, ssh.CertAlgoECDSA521v01, ssh.CertAlgoED25519v01,
++	ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
++	ssh.KeyAlgoRSA, ssh.InsecureKeyAlgoDSA, ssh.KeyAlgoED25519,
++}
++
++// hostKeyAlgorithms are the algorithms to ask the server for when host_key is set and
++// host_key_algorithms is not: those of the keys in it. A server has keys of several types and shows the
++// one the client asks for first, ECDSA by default; with only its Ed25519 key in host_key the right
++// server was refused for the key it showed.
++//
++// They stay in the default order, not in that of host_key: a list with an old key of one type and the
++// present one of another then gets the same key of the server as with the default, and what was
++// accepted with it still is.
++func hostKeyAlgorithms(hostKey []ssh.PublicKey) (algorithms []string) {
++	for _, keyType := range hostKeyTypes {
++		if !slices.ContainsFunc(hostKey, func(key ssh.PublicKey) bool { return key.Type() == keyType }) {
++			continue
++		}
++		switch keyType {
++		case ssh.KeyAlgoRSA:
++			algorithms = append(algorithms, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA)
++		case ssh.CertAlgoRSAv01:
++			algorithms = append(algorithms, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSAv01)
++		default:
++			algorithms = append(algorithms, keyType)
++		}
++	}
++	return
++}
+diff --git a/protocol/ssh/host_key_test.go b/protocol/ssh/host_key_test.go
+new file mode 100644
+index 000000000..5efb6d59d
+--- /dev/null
++++ b/protocol/ssh/host_key_test.go
+@@ -0,0 +1,74 @@
++package ssh
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"net"
++	"slices"
++	"strings"
++	"testing"
++	"testing/synctest"
++
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/crypto/ssh"
++)
++
++// typedKey is a public key of which only the type counts.
++type typedKey struct {
++	ssh.PublicKey
++	keyType string
++}
++
++func (k typedKey) Type() string { return k.keyType }
++
++// sentConn keeps what the client writes.
++type sentConn struct {
++	net.Conn
++	sent bytes.Buffer
++}
++
++func (c *sentConn) Write(p []byte) (int, error) {
++	c.sent.Write(p)
++	return c.Conn.Write(p)
++}
++
++type sentDialer struct {
++	*testServer
++	conn *sentConn
++}
++
++func (d *sentDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := d.testServer.DialContext(ctx, network, destination)
++	d.conn = &sentConn{Conn: conn}
++	return d.conn, err
++}
++
++// The order of hostKeyTypes is the one x/crypto asks for by default, read from its first packet: the
++// second list of SSH_MSG_KEXINIT (RFC 4253, section 7.1).
++func TestHostKeyOrder(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t)
++		defer server.end()
++		outbound, _ := newTestOutbound(server)
++		dialer := &sentDialer{testServer: server}
++		outbound.dialer = dialer
++		_, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		_, packet, found := bytes.Cut(dialer.conn.sent.Bytes(), []byte("\n"))
++		require.True(t, found)
++		require.EqualValues(t, 20, packet[5])
++		lists := packet[5+1+16:]
++		lists = lists[4+binary.BigEndian.Uint32(lists):]
++		byDefault := strings.Split(string(lists[4:4+binary.BigEndian.Uint32(lists)]), ",")
++
++		var keys []ssh.PublicKey
++		for _, keyType := range hostKeyTypes {
++			keys = append(keys, typedKey{keyType: keyType})
++		}
++		slices.Reverse(keys)
++		require.Equal(t, byDefault, hostKeyAlgorithms(keys))
++	})
++}
+diff --git a/protocol/ssh/outbound.go b/protocol/ssh/outbound.go
+index 71cd89adc..76e9a3bf7 100644
+--- a/protocol/ssh/outbound.go
++++ b/protocol/ssh/outbound.go
+@@ -123,6 +123,9 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 			}
+ 			outbound.hostKey = append(outbound.hostKey, key)
+ 		}
++		if len(outbound.hostKeyAlgorithms) == 0 {
++			outbound.hostKeyAlgorithms = hostKeyAlgorithms(outbound.hostKey)
++		}
+ 	}
+ 	return outbound, nil
+ }
+diff --git a/protocol/ssh/outbound_test.go b/protocol/ssh/outbound_test.go
+index 52aa1c7bd..0e9ac3379 100644
+--- a/protocol/ssh/outbound_test.go
++++ b/protocol/ssh/outbound_test.go
+@@ -2,7 +2,11 @@ package ssh
+ 
+ import (
+ 	"context"
++	"crypto/ecdsa"
+ 	"crypto/ed25519"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/rsa"
+ 	"io"
+ 	"net"
+ 	"strings"
+@@ -13,6 +17,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	F "github.com/sagernet/sing/common/format"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -751,3 +756,67 @@ func TestHostKeyWarning(t *testing.T) {
+ 		require.Len(t, logger.warnings("host_key"), 2)
+ 	})
+ }
++
++// A server with keys of three types, one of them in host_key: that one is asked for and passes, a
++// server without it is refused.
++func TestHostKeyOfSeveral(t *testing.T) {
++	ed25519Key := testHostKey(t)
++	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	ecdsaSigner, err := ssh.NewSignerFromKey(ecdsaKey)
++	require.NoError(t, err)
++	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
++	require.NoError(t, err)
++	rsaSigner, err := ssh.NewSignerFromKey(rsaKey)
++	require.NoError(t, err)
++	for _, key := range []ssh.Signer{ed25519Key, ecdsaSigner, rsaSigner} {
++		t.Run(key.PublicKey().Type(), func(t *testing.T) {
++			options := option.SSHOutboundOptions{
++				ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: 22},
++				HostKey:       []string{string(ssh.MarshalAuthorizedKey(key.PublicKey()))},
++			}
++			created, err := NewOutbound(context.Background(), nil, log.NewNOPFactory().Logger(), "ssh", options)
++			require.NoError(t, err)
++			outbound := created.(*Outbound)
++			synctest.Test(t, func(t *testing.T) {
++				server := newTestServer(t, ecdsaSigner, rsaSigner, ed25519Key)
++				defer server.end()
++				outbound.dialer = server
++				conn, err := open(outbound, "echo.test", patient)
++				require.NoError(t, err)
++				require.True(t, echoes(conn))
++			})
++			synctest.Test(t, func(t *testing.T) {
++				server := newTestServer(t, testHostKey(t))
++				defer server.end()
++				outbound.dialer = server
++				_, err := open(outbound, "echo.test", patient)
++				require.Error(t, err)
++			})
++		})
++	}
++}
++
++// An old key of one type and the present key of another in host_key: the server is asked for the type
++// it was asked for without the list, and passes.
++func TestHostKeyOfBefore(t *testing.T) {
++	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	ecdsaSigner, err := ssh.NewSignerFromKey(ecdsaKey)
++	require.NoError(t, err)
++	options := option.SSHOutboundOptions{ServerOptions: option.ServerOptions{Server: "127.0.0.1", ServerPort: 22}}
++	for _, key := range []ssh.Signer{testHostKey(t), ecdsaSigner} {
++		options.HostKey = append(options.HostKey, string(ssh.MarshalAuthorizedKey(key.PublicKey())))
++	}
++	created, err := NewOutbound(context.Background(), nil, log.NewNOPFactory().Logger(), "ssh", options)
++	require.NoError(t, err)
++	outbound := created.(*Outbound)
++	synctest.Test(t, func(t *testing.T) {
++		server := newTestServer(t, ecdsaSigner, testHostKey(t))
++		defer server.end()
++		outbound.dialer = server
++		conn, err := open(outbound, "echo.test", patient)
++		require.NoError(t, err)
++		require.True(t, echoes(conn))
++	})
++}
+-- 
+2.53.0
+

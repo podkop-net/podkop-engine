@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 03:48:28 +0300
+Subject: [PATCH] urltest: a member in use that answers is not left for one
+ with a result of another time
+
+The results of a group no connection goes through stay as its last round left them, for hours. A test
+of the member in use alone renews its delay only: one a client of the Clash API asks for, or the round
+of another group that has it. When it was slower than minutes ago by more than the tolerance, the old
+delay of any other member took the group away from it, to a server nobody had tested since and that
+might be dead. Shown by a test before this change: the group rests on a living server of 400 ms, and any
+selection moves it to a dead one with its 200 ms of 8 minutes ago.
+
+While the member in use has a result, one that is older than it by more than an interval and 15 s, the
+limit of a test, is not compared with it: that is as far apart as two rounds leave the results. The
+results of one round may lie further apart, when it waits for silent members. In a round of 100
+members, 30 of them silent, they were up to 281 s old at an interval of a minute. So while a round
+runs, and until the next is due, what counts is when it began.
+
+A member in use without a result is left as before, for the best of the others, whatever the age of
+its result. A balance is not touched: its members come into use together.
+
+Checked: TestSelectionKeepsAnAnsweringMemberFromOldResults and TestSelectionComparesTheResultsOfALongRound,
+which fail with the condition or the case of the long round taken out.
+
+Pdk-Patch: 1016
+Pdk-Feature: urltest-old-results
+Pdk-Zone: groups
+Pdk-Layer: 10
+---
+ docs/configuration/outbound/urltest.md        |   3 +
+ protocol/group/urltestgroup/urltest.go        |  28 ++++-
+ .../group/urltestgroup/urltest_guard_test.go  | 111 ++++++++++++++++++
+ 3 files changed, 140 insertions(+), 2 deletions(-)
+ create mode 100644 protocol/group/urltestgroup/urltest_guard_test.go
+
+diff --git a/docs/configuration/outbound/urltest.md b/docs/configuration/outbound/urltest.md
+index d4b5ac2dc..77fce58d0 100644
+--- a/docs/configuration/outbound/urltest.md
++++ b/docs/configuration/outbound/urltest.md
+@@ -76,6 +76,9 @@ at a time, until one answers (podkop-engine).
+ 
+ The test tolerance in milliseconds. `50` will be used if empty.
+ 
++An outbound in use that answers is not left for one whose last test is older than its own by more
++than `interval` and 15 s: such a delay is not of the same time (podkop-engine).
++
+ #### idle_timeout
+ 
+ The idle timeout. `30m` will be used if empty.
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index 4b48b5725..36abb22de 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -381,6 +381,7 @@ type URLTestGroup struct {
+ 	checking                     atomic.Bool
+ 	recheck                      atomic.Bool
+ 	lastRound                    atomic.Int64  // when the last round began, since epoch
++	roundEnd                     atomic.Int64  // when the last round ended, since epoch; 0: none did (oldestRival)
+ 	roundDone                    atomic.Bool   // a round has tested the members (see selectAmong)
+ 	blockRetry                   time.Duration // the delay of the round retryBlock armed last; under updateAccess
+ 	blockRetryTimer              *time.Timer   // that round while it waits; under updateAccess
+@@ -589,7 +590,8 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ // selectAmong is Select without the members that skip says to pass over. The fastest of the
+ // outbounds is chosen, by the tolerance, the member in use by the least of its recent delays
+ // (inUseHistory); only when none of them is a candidate, the first fallback that is, in the
+-// order of the list.
++// order of the list. A member in use that answers is not left for one whose result is of another
++// time (oldestRival).
+ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history *adapter.URLTestHistory) bool) (adapter.Outbound, bool) {
+ 	var minDelay uint16
+ 	var minOutbound adapter.Outbound
+@@ -602,10 +604,12 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+ 	case N.NetworkUDP:
+ 		selected = g.selectedOutboundUDP.Load()
+ 	}
++	var oldest time.Time
+ 	// a fallback in use holds back no outbound: it is chosen only while none is a candidate
+ 	if selected != nil && !g.isFallback(selected) {
+ 		tag := group.RealTag(selected, network)
+ 		if history := g.history.LoadURLTestHistory(tag); history != nil && (skip == nil || !skip(tag, history)) {
++			oldest = g.oldestRival(history.Time)
+ 			minOutbound = selected
+ 			minDelay = view.delay(tag, g.inUseHistory(tag, history))
+ 		}
+@@ -616,7 +620,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+ 		}
+ 		tag := group.RealTag(detour, network)
+ 		history := g.history.LoadURLTestHistory(tag)
+-		if history == nil || (skip != nil && skip(tag, history)) {
++		if history == nil || history.Time.Before(oldest) || (skip != nil && skip(tag, history)) {
+ 			continue
+ 		}
+ 		delay := view.delay(tag, history)
+@@ -698,6 +702,25 @@ func (g *URLTestGroup) inUseHistory(tag string, history *adapter.URLTestHistory)
+ 	return &adapter.URLTestHistory{Time: history.Time, Delay: least}
+ }
+ 
++// oldestRival is the time from which on a result is set against the one of the member in use, that
++// was tested at tested (podkop-engine).
++//
++// The results of a group at rest stay as they were for hours. A test of the member in use alone
++// renews its delay only, and when it is slower now than it was, the old delay of any other member
++// takes the group away from it: to a server nobody has tested since, which may be dead. So a
++// result that is older than that of the member in use by more than an interval and the limit of a
++// test, as far apart as two rounds leave them, is not compared with it. A round of many members
++// may take longer than that: while one runs, and until the next is due, what counts is when it
++// began, not when it came to the member in use.
++func (g *URLTestGroup) oldestRival(tested time.Time) time.Time {
++	apart := g.interval + C.TCPTimeout
++	began, ended := g.epoch.Add(time.Duration(g.lastRound.Load())), time.Duration(g.roundEnd.Load())
++	if began.Before(tested) && (g.checking.Load() || ended != 0 && time.Since(g.epoch)-ended < apart) {
++		tested = began
++	}
++	return tested.Add(-apart)
++}
++
+ func (g *URLTestGroup) isFallback(detour adapter.Outbound) bool {
+ 	return len(g.fallbacks) > 0 && common.Contains(g.fallbacks, detour)
+ }
+@@ -795,6 +818,7 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
+ 	}
+ 	g.lastRound.Store(int64(time.Since(g.epoch)))
+ 	defer func() {
++		g.roundEnd.Store(max(int64(time.Since(g.epoch)), 1))
+ 		g.checking.Store(false)
+ 		g.access.Lock()
+ 		g.keepTicking()
+diff --git a/protocol/group/urltestgroup/urltest_guard_test.go b/protocol/group/urltestgroup/urltest_guard_test.go
+new file mode 100644
+index 000000000..43b2afaa2
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_guard_test.go
+@@ -0,0 +1,111 @@
++package urltestgroup
++
++import (
++	"context"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++
++	"github.com/stretchr/testify/require"
++)
++
++// restAge is how old the results of a restGroup are.
++const restAge = 8 * time.Minute
++
++// restGroup is a group at rest: its rounds ended restAge ago and left the members a delay of 100
++// ms, 200 ms and so on, in their order.
++func restGroup(t *testing.T, link string, members ...*testMember) *URLTestGroup {
++	t.Helper()
++	history := urltest.NewHistoryStorage()
++	manager := &testOutboundManager{members: make(map[string]adapter.Outbound)}
++	outbounds := make([]adapter.Outbound, len(members))
++	old := time.Now().Add(-restAge)
++	for i, member := range members {
++		outbounds[i], manager.members[member.Tag()] = member, member
++		history.StoreURLTestSample(member.Tag(), 1, 2, uint16(100+100*i), old)
++		history.StoreURLTestHistory(member.Tag(), &adapter.URLTestHistory{Time: old, Delay: uint16(100 + 100*i)})
++	}
++	ctx := service.ContextWith[pause.Manager](service.ContextWithPtr(context.Background(), history), &testPause{})
++	group, err := NewURLTestGroup(ctx, manager, log.NewNOPFactory().Logger(), outbounds, nil, "", "", time.Minute, 50, 0, false)
++	require.NoError(t, err)
++	t.Cleanup(func() { group.Close() })
++	group.links = strings.Split(link, ",")
++	group.tag = testGroupTag
++	group.roundDone.Store(true)
++	settle(t, group)
++	require.Equal(t, members[0].Tag(), group.selectedOutboundTCP.Load().Tag())
++	return group
++}
++
++// renew gives a member the result of a test of now.
++func renew(group *URLTestGroup, tag string, delay uint16) {
++	group.memberUp(tag, &adapter.URLTestHistory{Time: time.Now(), Delay: delay})
++}
++
++// The group rests on a member that answers, slower than minutes ago. The other one has only an old
++// delay and is dead by now: no selection goes to it, one that a client's test of any member asks
++// for neither. A result of now is compared as ever.
++func TestSelectionKeepsAnAnsweringMemberFromOldResults(t *testing.T) {
++	live := newTestMember(C.TypeVLESS, "live", dialWorking)
++	gone := newTestMember(C.TypeVLESS, "gone", dialRefused)
++	group := restGroup(t, "", live, gone)
++	renew(group, "live", 400)
++	group.requestUpdateCheck()
++	waitSettled(t, group)
++	tcp, udp := selectedTags(group)
++	require.Equal(t, "live", tcp)
++	require.Equal(t, "live", udp)
++
++	renew(group, "gone", 200)
++	group.performUpdateCheck()
++	tcp, _ = selectedTags(group)
++	require.Equal(t, "gone", tcp, "a faster one with a result of now is taken")
++
++	// a member in use that answers no more is left, whatever the age of the other's result
++	group = restGroup(t, "", live, gone)
++	group.memberDown("live", time.Now())
++	group.performUpdateCheck()
++	tcp, _ = selectedTags(group)
++	require.Equal(t, "gone", tcp)
++}
++
++// A round of many members, some of them silent, takes minutes: the member in use may be tested at
++// its end and a faster one at its beginning. They are of one round, and are compared.
++func TestSelectionComparesTheResultsOfALongRound(t *testing.T) {
++	used := newTestMember(C.TypeVLESS, "used", dialWorking)
++	faster := newTestMember(C.TypeVLESS, "faster", dialWorking)
++	for _, running := range []bool{false, true} {
++		group := restGroup(t, "", used, faster)
++		group.epoch = time.Now().Add(-time.Hour)
++		now := time.Now()
++		group.history.StoreURLTestHistory("used", &adapter.URLTestHistory{Time: now.Add(-10 * time.Second), Delay: 400})
++		group.history.StoreURLTestHistory("faster", &adapter.URLTestHistory{Time: now.Add(-235 * time.Second), Delay: 100})
++		group.lastRound.Store(int64(now.Add(-240 * time.Second).Sub(group.epoch)))
++		if running {
++			group.checking.Store(true)
++		} else {
++			group.roundEnd.Store(int64(now.Add(-5 * time.Second).Sub(group.epoch)))
++		}
++		group.performUpdateCheck()
++		tcp, _ := selectedTags(group)
++		require.Equal(t, "faster", tcp, "the round runs: %v", running)
++		group.checking.Store(false)
++
++		// the round ended long ago: a test of the member in use alone is of another time
++		group = restGroup(t, "", used, faster)
++		group.epoch = now.Add(-time.Hour)
++		group.history.StoreURLTestHistory("used", &adapter.URLTestHistory{Time: now, Delay: 400})
++		group.lastRound.Store(int64(now.Add(-restAge - time.Minute).Sub(group.epoch)))
++		group.roundEnd.Store(int64(now.Add(-restAge).Sub(group.epoch)))
++		group.performUpdateCheck()
++		tcp, _ = selectedTags(group)
++		require.Equal(t, "used", tcp)
++	}
++}
+-- 
+2.53.0
+

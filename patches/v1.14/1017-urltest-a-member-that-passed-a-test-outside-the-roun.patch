@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 03:48:28 +0300
+Subject: [PATCH] urltest: a member that passed a test outside the rounds rests
+ from them no more
+
+A member that failed two rounds in a row or more is passed over by the next ones, up to seven. A test
+outside the rounds of the group that it passed, of a client of the Clash API or of another group, gave
+it a result and the group could take it, but the rounds went on passing it over: when it died again
+without a word, the group stayed on it until its rest was over.
+
+Before a round the failed rounds of every member that has a result are forgotten, in a round that tests
+all of them as well.
+
+Checked: TestRestEndsWithAPassedTest, which fails without the change.
+
+Pdk-Patch: 1017
+Pdk-Feature: urltest-rest-ends
+Pdk-Zone: groups
+Pdk-Layer: 10
+---
+ protocol/group/urltestgroup/urltest_dead.go   | 15 ++++---
+ .../group/urltestgroup/urltest_dead_test.go   | 42 +++++++++++++++++++
+ 2 files changed, 52 insertions(+), 5 deletions(-)
+
+diff --git a/protocol/group/urltestgroup/urltest_dead.go b/protocol/group/urltestgroup/urltest_dead.go
+index ce96a83e9..5241b0563 100644
+--- a/protocol/group/urltestgroup/urltest_dead.go
++++ b/protocol/group/urltestgroup/urltest_dead.go
+@@ -28,7 +28,10 @@ import (
+ // asked for through the Clash API), and not while no outbound of the group answers, or
+ // while the one in use is held by the download test, frozen or throttled, and was taken for
+ // want of another: then every member is what the group waits for, and all are tested at
+-// every round as before.
++// every round as before. A member that has a result again, whoever found it (a client of the
++// Clash API, a round of another group, a test out of turn), has not stayed down: its failed
++// rounds are forgotten. The group may be on it by then, and a round that passed it over would
++// leave the group there if it died again.
+ 
+ // deadRoundsMost bounds the rounds a member that stays down is passed over between two
+ // tests of it. A bound on how late a server that came back is found while the group has
+@@ -72,15 +75,17 @@ func (g *URLTestGroup) onHeld() bool {
+ // answers or the one in use is held, else those that are not passed over for having stayed
+ // down.
+ func (g *URLTestGroup) withoutResting(members []adapter.Outbound, force bool) []adapter.Outbound {
+-	if force || !g.anyOutboundAnswers() || g.onHeld() {
+-		return members
+-	}
++	all := force || !g.anyOutboundAnswers() || g.onHeld()
+ 	now := time.Now()
+ 	g.deadAccess.Lock()
+ 	defer g.deadAccess.Unlock()
+ 	tested := make([]adapter.Outbound, 0, len(members))
+ 	for _, member := range members {
+-		if now.Before(g.state(member.Tag()).deadUntil) {
++		state := g.state(member.Tag())
++		switch {
++		case g.alive(member.Tag()):
++			state.deadRounds, state.deadUntil = 0, time.Time{}
++		case !all && now.Before(state.deadUntil):
+ 			continue
+ 		}
+ 		tested = append(tested, member)
+diff --git a/protocol/group/urltestgroup/urltest_dead_test.go b/protocol/group/urltestgroup/urltest_dead_test.go
+index daa07db59..8b392a526 100644
+--- a/protocol/group/urltestgroup/urltest_dead_test.go
++++ b/protocol/group/urltestgroup/urltest_dead_test.go
+@@ -131,3 +131,45 @@ func TestDeadMemberRests(t *testing.T) {
+ 	group.deadAccess.Unlock()
+ 	require.False(t, resting)
+ }
++
++// A member that rests from the rounds passes a test outside them, the group takes it, and it dies
++// again without a word: the next round tests it, and it begins its rest anew.
++func TestRestEndsWithAPassedTest(t *testing.T) {
++	link, _ := testURL(t, 0)
++	back := newTestMember(C.TypeVLESS, "back", dialRefused)
++	other := newTestMember(C.TypeVLESS, "other", dialWorking)
++	group := restGroup(t, link, back, other)
++	aged := func(tag string, delay uint16) {
++		// not the delays of the rounds here, which the one in use would be compared by
++		group.history.DeleteURLTestHistory(tag)
++		group.history.StoreURLTestHistory(tag, &adapter.URLTestHistory{Time: time.Now().Add(-group.interval), Delay: delay})
++	}
++	group.memberDown("back", time.Now())
++	for range 4 {
++		aged("other", 200)
++		group.CheckOutbounds(group.ctx, false)
++		group.deadAccess.Lock()
++		if group.state("back").deadRounds < 4 {
++			group.state("back").deadUntil = time.Time{}
++		}
++		group.deadAccess.Unlock()
++	}
++	back.dials.Store(0)
++	aged("other", 200)
++	group.CheckOutbounds(group.ctx, false)
++	require.Zero(t, back.dials.Load(), "the control: it rests")
++
++	// as a client of the Clash API stores it
++	aged("other", 200)
++	aged("back", 20)
++	group.performUpdateCheck()
++	tcp, _ := selectedTags(group)
++	require.Equal(t, "back", tcp)
++	group.CheckOutbounds(group.ctx, false)
++	require.Equal(t, int32(1), back.dials.Load())
++	tcp, _ = selectedTags(group)
++	require.Equal(t, "other", tcp)
++	group.deadAccess.Lock()
++	defer group.deadAccess.Unlock()
++	require.Equal(t, 1, group.state("back").deadRounds)
++}
+-- 
+2.53.0
+

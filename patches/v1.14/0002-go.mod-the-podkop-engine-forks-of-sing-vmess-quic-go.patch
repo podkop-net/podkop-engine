@@ -135,17 +135,49 @@ tidy takes the requirements of its go.mod: x/term v0.46.0, x/text v0.42.0, and w
 v0.41.0, x/sync v0.23.0, x/tools v0.49.0, the versions podkop-exp's backend already builds
 with.
 
+Since r35, go.mod: cronet-go of the podkop-engine fork, the receive windows of a stream and of the connection apart
+
+podkop-net/cronet-go v0.0.0-pdk.1 is upstream's main (c5c3f24f3da9, 2026-12-20) with two commits. Against
+the version sing-box 1.14.10 takes it has upstream's repair of NaiveProxy's padding, which leaked into the
+data of a connection (dfe0c787de62), and purego 0.11.3, the version this go.mod has already. Chromium
+underneath is the same. The two commits:
+
+- the headers Chromium generates (include/*.h). Upstream publishes them on its branch go only, and a build
+  with cgo needs them; they are those of the version sing-box takes, byte for byte.
+- StreamReceiveWindow and ConnectionReceiveWindow in the place of ReceiveWindow and QUICSessionReceiveWindow:
+  over HTTP/2 a stream always had half of the connection's window, so one stream nobody read could stop every
+  other one after another half. It is the part of upstream's bdf731c (branch dev) that needs no other
+  Chromium, with its names; when upstream releases it, the copy goes out.
+
+The modules cronet-go/all and cronet-go/lib/..., with Chromium itself, stay upstream's, and the requirement
+stays as it is. No other dependency moves. A program that embeds this engine and builds it with
+with_naive_outbound needs the same line in a go.mod of its own: Go does not read the replacements of a
+dependency.
+
+The two sums hold for the commit bd20f60782ab under this version: computed from its files by the rules of
+golang.org/x/mod.
+
+Since r35, naive: the options of the library's copy by their names, the windows as they were
+
+The copy of cronet-go has StreamReceiveWindow and ConnectionReceiveWindow in the place of ReceiveWindow and
+QUICSessionReceiveWindow. The outbound is written for them here, or the patches from the copy to the one that
+sets the windows by the memory would not build with with_naive_outbound ("unknown field ReceiveWindow").
+What Chromium is told does not change: over HTTP/2 stream_receive_window for the connection and half of it for a
+stream, over QUIC stream_receive_window and quic_session_receive_window, and the library's defaults, the same
+as before, for an option that is not set.
+
 Pdk-Feature: gomod
 Pdk-Zone: other
 Pdk-Layer: 00
 Pdk-Patch: 0002
 ---
- go.mod |  32 ++++++++---
- go.sum | 168 ++++++++++++++++++++++++++++++++++++++++++++-------------
- 2 files changed, 156 insertions(+), 44 deletions(-)
+ go.mod                     |  36 ++++++--
+ go.sum                     | 172 ++++++++++++++++++++++++++++---------
+ protocol/naive/outbound.go |  41 +++++----
+ 3 files changed, 185 insertions(+), 64 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index 4e1d67e06..b7c5f4a42 100644
+index 4e1d67e06..5ecbd4233 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -65,14 +65,14 @@ require (
@@ -168,7 +200,7 @@ index 4e1d67e06..b7c5f4a42 100644
  	golang.zx2c4.com/wireguard/wgctrl v0.0.0-20241231184526-a9ab2273dd10
  	google.golang.org/grpc v1.79.1
  	google.golang.org/protobuf v1.36.11
-@@ -184,10 +184,30 @@ require (
+@@ -184,10 +184,34 @@ require (
  	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
  	golang.org/x/oauth2 v0.36.0 // indirect
  	golang.org/x/time v0.15.0 // indirect
@@ -200,8 +232,12 @@ index 4e1d67e06..b7c5f4a42 100644
 +// ChaCha20 quarter round the compiler inlines, and on mipsle the assembly of both from Go CL 585755
 +// (the form of ChaCha20 chosen from the CPU); every other target builds x/crypto v0.57.0 as it is
 +replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3
++
++// NaiveProxy (with_naive_outbound): upstream's main with the generated headers, and the receive windows of a
++// stream and of the connection apart. The modules cronet-go/all and cronet-go/lib/... stay upstream's
++replace github.com/sagernet/cronet-go => github.com/podkop-net/cronet-go v0.0.0-pdk.1
 diff --git a/go.sum b/go.sum
-index 4981abdcb..f7c98c03a 100644
+index 4981abdcb..09d85f99f 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -10,6 +10,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
@@ -222,10 +258,12 @@ index 4981abdcb..f7c98c03a 100644
  github.com/mholt/acmez/v3 v3.1.6 h1:eGVQNObP0pBN4sxqrXeg7MYqTOWyoiYpQqITVWlrevk=
  github.com/mholt/acmez/v3 v3.1.6/go.mod h1:5nTPosTGosLxF3+LU4ygbgMRFDhbAVpqMI4+a4aHLBY=
  github.com/miekg/dns v1.1.72 h1:vhmr+TF2A3tuoGNkLDFK9zi36F2LS+hKTRW0Uf8kbzI=
-@@ -222,6 +222,14 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
+@@ -222,6 +222,16 @@ github.com/pires/go-proxyproto v0.8.1/go.mod h1:ZKAAyp3cgy5Y5Mo4n9AlScrkCZwUy0g3
  github.com/pkg/sftp v1.13.10 h1:+5FbKNTe5Z9aspU88DPIKJ9z2KZoaGCu6Sr6kKR/5mU=
  github.com/pkg/sftp v1.13.10/go.mod h1:bJ1a7uDhrX/4OII+agvy28lzRvQrmIQuaHrcI1HbeGA=
  github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
++github.com/podkop-net/cronet-go v0.0.0-pdk.1 h1:DDi17+J69SuHCC1XuRXHml7uz2wujEa6HsHmHr+ljwU=
++github.com/podkop-net/cronet-go v0.0.0-pdk.1/go.mod h1:AvxQMXY0QF4aJPiDbR7LR7NMGi4xiPWSZEgnWYIwJHU=
 +github.com/podkop-net/crypto v0.57.0-pdk.3 h1:PzDeE+NwqRR5gCfpEFGkyybbEQku+Ifr0Pb9XUxFPMg=
 +github.com/podkop-net/crypto v0.57.0-pdk.3/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
@@ -237,6 +275,15 @@ index 4981abdcb..f7c98c03a 100644
  github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
  github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
  github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
+@@ -234,8 +244,6 @@ github.com/sagernet/bbolt v0.0.0-20261124060517-2ab7bd6d2bff h1:A3yzdwayzHZ9VW0H
+ github.com/sagernet/bbolt v0.0.0-20261124060517-2ab7bd6d2bff/go.mod h1:7/qFPFH5fqK5XQeY8EA1Qpaly08Av77p38Zt50ieQww=
+ github.com/sagernet/cors v1.2.1 h1:Cv5Z8y9YSD6Gm+qSpNrL3LO4lD3eQVvbFYJSG7JCMHQ=
+ github.com/sagernet/cors v1.2.1/go.mod h1:O64VyOjjhrkLmQIjF4KGRrJO/5dVXFdpEmCW/eISRAI=
+-github.com/sagernet/cronet-go v0.0.0-20261126083600-ccefd17767e7 h1:6CgKRtLYPHoiXcOHomImjCpyp11CkdS7ldu/kDdiwZY=
+-github.com/sagernet/cronet-go v0.0.0-20261126083600-ccefd17767e7/go.mod h1:T/mwtrpC4JlWfScw73CmSBvHzIvc7BatQ1MhRr+cYNw=
+ github.com/sagernet/cronet-go/all v0.0.0-20261126083600-ccefd17767e7 h1:iemU7kKFU+LBCA0YfIWqXQ32FUqLFAbRlkWPkmsmxOU=
+ github.com/sagernet/cronet-go/all v0.0.0-20261126083600-ccefd17767e7/go.mod h1:yifr+u0roKtR/8PSInYMA+lan48Uynppy24JdYAmQmY=
+ github.com/sagernet/cronet-go/lib/android_386 v0.0.0-20261126082848-2767273ce7ab h1:mwcuDINCXTj3SwluCazKALRKwLKyh9JYUcMCLirI+Bw=
 @@ -308,8 +316,6 @@ github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077 h1:L1pxwVWz02wU/o
  github.com/sagernet/netlink v0.0.0-20261125120807-b006b90aa077/go.mod h1:xLnfdiJbSp8rNqYEdIW/6eDO4mVoogml14Bh2hSiFpM=
  github.com/sagernet/nftables v0.3.0-mod.4.0.20261114074246-0b310c3e010b h1:dgnXJAbP71bzUrl31YvQNO3DGqQq20tz7h8MaroD4fY=
@@ -483,6 +530,59 @@ index 4981abdcb..f7c98c03a 100644
  golang.org/x/xerrors v0.0.0-20190717185122-a985d3407aa7/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
  golang.org/x/xerrors v0.0.0-20191011141410-1b5146add898/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
  golang.org/x/xerrors v0.0.0-20191204190536-9bdfabe68543/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
+diff --git a/protocol/naive/outbound.go b/protocol/naive/outbound.go
+index d2ac0a626..2ecbfbe1a 100644
+--- a/protocol/naive/outbound.go
++++ b/protocol/naive/outbound.go
+@@ -185,25 +185,30 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	default:
+ 		return nil, E.New("unknown quic congestion control: ", options.QUICCongestionControl)
+ 	}
++	// over HTTP/2 the window is the connection's and a stream has half of it, over QUIC each has an option
++	streamReceiveWindow, connectionReceiveWindow := options.ReceiveWindow.Value()/2, options.ReceiveWindow.Value()
++	if options.QUIC {
++		streamReceiveWindow, connectionReceiveWindow = options.ReceiveWindow.Value(), options.QUICSessionReceiveWindow.Value()
++	}
+ 	client, err := cronet.NewNaiveClient(cronet.NaiveClientOptions{
+-		Context:                  ctx,
+-		Logger:                   logger,
+-		ServerAddress:            serverAddress,
+-		ServerName:               serverName,
+-		Username:                 options.Username,
+-		Password:                 options.Password,
+-		InsecureConcurrency:      options.InsecureConcurrency,
+-		ExtraHeaders:             extraHeaders,
+-		ReceiveWindow:            options.ReceiveWindow.Value(),
+-		TrustedRootCertificates:  trustedRootCertificates,
+-		Dialer:                   outboundDialer,
+-		DNSResolver:              dnsResolver,
+-		ECHEnabled:               echEnabled,
+-		ECHConfigList:            echConfigList,
+-		ECHQueryServerName:       echQueryServerName,
+-		QUIC:                     options.QUIC,
+-		QUICCongestionControl:    quicCongestionControl,
+-		QUICSessionReceiveWindow: options.QUICSessionReceiveWindow.Value(),
++		Context:                 ctx,
++		Logger:                  logger,
++		ServerAddress:           serverAddress,
++		ServerName:              serverName,
++		Username:                options.Username,
++		Password:                options.Password,
++		InsecureConcurrency:     options.InsecureConcurrency,
++		ExtraHeaders:            extraHeaders,
++		StreamReceiveWindow:     streamReceiveWindow,
++		ConnectionReceiveWindow: connectionReceiveWindow,
++		TrustedRootCertificates: trustedRootCertificates,
++		Dialer:                  outboundDialer,
++		DNSResolver:             dnsResolver,
++		ECHEnabled:              echEnabled,
++		ECHConfigList:           echConfigList,
++		ECHQueryServerName:      echQueryServerName,
++		QUIC:                    options.QUIC,
++		QUICCongestionControl:   quicCongestionControl,
+ 	})
+ 	if err != nil {
+ 		return nil, err
 -- 
 2.53.0
 
