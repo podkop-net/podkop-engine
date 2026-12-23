@@ -10,7 +10,7 @@ engine, on a router root. An outbound often comes from elsewhere than the rest o
 configuration, as a server given to its user as JSON, and whoever wrote it could run anything
 there. Now that tor is started again when it ends, such a program would be started again too.
 
-An outbound is now refused, where the configuration is read, when
+An outbound now stays closed when
 - executable_path names a program that is not called tor;
 - it has extra_args;
 - its torrc has a ClientTransportPlugin or ServerTransportPlugin with exec (socks4 and socks5, a
@@ -22,29 +22,41 @@ An outbound is now refused, where the configuration is read, when
   the file (OpenWrt sources every file of /etc/hotplug.d/iface as a shell script). syslog, stdout and
   stderr stay, and the engine tells the log of tor in its own anyway.
 
-experimental.tor_unrestricted permits all of it. It is no option of the outbound, and holds for the
-outbounds a running box is given too.
+A closed outbound starts nothing, fails each connection at once with the reason, and warns once at
+its start. The configuration stays valid, so that whoever has such an outbound from before loses this
+one and not every other with it: `sing-box check` passes and prints the same warning, a URL test group
+has a member that fails, and UpdateOutbounds takes such an outbound and keeps it closed too.
+tor.Restricted tells the reason before an outbound is made, for a program that writes
+configurations; Outbound.Refused tells it of one that was made.
 
-Checked: TestTorRestricted and TestTorRestrictedHotSwap, which fail with the check taken out. With
-the engine's binary and real tor 0.4.9.18 (lab/r35/vmt/st of the workspace): r34 ran the
+experimental.tor_unrestricted permits all of it. It is no option of the outbound, and holds for the
+outbounds a running box is given too. SING_BOX_TOR_UNRESTRICTED=1 in the environment does the same,
+for whoever starts the engine and does not write its configuration (podkop 0.7).
+
+Checked: TestTorRestricted, TestTorRestrictedHotSwap, TestTorRefusedStaysClosed,
+TestTorUnrestrictedEnvironment and TestCheckWarnsOfRefusedOutbound, which fail without the change they
+are for. With the engine's binary and real tor 0.4.9.18 (lab/r35/vmt/st of the workspace): r34 ran the
 program of executable_path and of extra_args, and the one a client of the control port set; this
-engine refuses all of them, and runs them with tor_unrestricted.
+engine starts none of them, and runs them with tor_unrestricted.
 
 Pdk-Patch: 1012
 Pdk-Feature: tor-restrict
 Pdk-Zone: protocols
 Pdk-Layer: 10
 ---
- box.go                                      |  2 +
- docs/configuration/experimental/index.md    | 13 ++-
- docs/configuration/experimental/index.zh.md | 13 ++-
- docs/configuration/outbound/tor.md          |  6 ++
- docs/configuration/outbound/tor.zh.md       |  6 ++
- option/experimental.go                      |  8 +-
- protocol/tor/outbound.go                    |  4 +
- protocol/tor/outbound_test.go               | 87 ++++++++++++++++++++-
- protocol/tor/restrict.go                    | 78 ++++++++++++++++++
- 9 files changed, 208 insertions(+), 9 deletions(-)
+ box.go                                      |   2 +
+ cmd/sing-box/cmd_check.go                   |  24 ++-
+ cmd/sing-box/cmd_check_test.go              |  62 +++++++
+ docs/configuration/experimental/index.md    |  15 +-
+ docs/configuration/experimental/index.zh.md |  15 +-
+ docs/configuration/outbound/tor.md          |   6 +
+ docs/configuration/outbound/tor.zh.md       |   6 +
+ option/experimental.go                      |   9 +-
+ protocol/tor/outbound.go                    |  17 ++
+ protocol/tor/outbound_test.go               | 183 +++++++++++++++++++-
+ protocol/tor/restrict.go                    | 103 +++++++++++
+ 11 files changed, 431 insertions(+), 11 deletions(-)
+ create mode 100644 cmd/sing-box/cmd_check_test.go
  create mode 100644 protocol/tor/restrict.go
 
 diff --git a/box.go b/box.go
@@ -60,8 +72,127 @@ index c4bb6987f..8bfb6c611 100644
  	debugOptions := common.PtrValueOrDefault(experimentalOptions.Debug)
  	err := checkDebugOptions(debugOptions)
  	if err != nil {
+diff --git a/cmd/sing-box/cmd_check.go b/cmd/sing-box/cmd_check.go
+index ac9d41c5f..6704bad67 100644
+--- a/cmd/sing-box/cmd_check.go
++++ b/cmd/sing-box/cmd_check.go
+@@ -14,7 +14,7 @@ var commandCheck = &cobra.Command{
+ 	Use:   "check",
+ 	Short: "Check configuration",
+ 	Run: func(cmd *cobra.Command, args []string) {
+-		err := check()
++		err := check(tellRefused)
+ 		if err != nil {
+ 			log.Fatal(err)
+ 		}
+@@ -26,7 +26,8 @@ func init() {
+ 	mainCommand.AddCommand(commandCheck)
+ }
+ 
+-func check() error {
++// check makes an instance and closes it. look, when given, sees the instance before that.
++func check(look ...func(instance *box.Box)) error {
+ 	options, err := readConfigAndMerge(globalCtx)
+ 	if err != nil {
+ 		return err
+@@ -37,8 +38,27 @@ func check() error {
+ 		Options: options,
+ 	})
+ 	if err == nil {
++		for _, see := range look {
++			see(instance)
++		}
+ 		instance.Close()
+ 	}
+ 	cancel()
+ 	return err
+ }
++
++// tellRefused warns of the outbounds that were made and stay closed, because the configuration does
++// not permit what they ask for (podkop-engine: tor). They tell it at their start, which a check does
++// not come to. The configuration is valid.
++func tellRefused(instance *box.Box) {
++	for _, outbound := range instance.Outbound().Outbounds() {
++		refusing, isRefusing := outbound.(interface{ Refused() error })
++		if !isRefusing {
++			continue
++		}
++		reason := refusing.Refused()
++		if reason != nil {
++			log.Warn("outbound/", outbound.Type(), "[", outbound.Tag(), "]: ", reason)
++		}
++	}
++}
+diff --git a/cmd/sing-box/cmd_check_test.go b/cmd/sing-box/cmd_check_test.go
+new file mode 100644
+index 000000000..23fe8e935
+--- /dev/null
++++ b/cmd/sing-box/cmd_check_test.go
+@@ -0,0 +1,62 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/sagernet/sing-box/experimental/deprecated"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A check passes with a tor outbound the configuration does not permit, as the start does, and warns
++// of it, once; it is silent when the configuration permits it, and where it is not the command.
++func TestCheckWarnsOfRefusedOutbound(t *testing.T) {
++	ctx, paths, logger := globalCtx, configPaths, log.StdLogger()
++	t.Cleanup(func() {
++		globalCtx, configPaths = ctx, paths
++		log.SetStdLogger(logger)
++	})
++	run := func(experimental string, more string, look bool) (string, error) {
++		var output bytes.Buffer
++		factory := log.NewDefaultFactory(context.Background(), log.Formatter{DisableColors: true}, &output, "", nil, false)
++		require.NoError(t, factory.Start())
++		log.SetStdLogger(factory.Logger())
++		path := filepath.Join(t.TempDir(), "config.json")
++		require.NoError(t, os.WriteFile(path, []byte(`{"outbounds": [{"type": "direct", "tag": "direct-out"}, {"type": "tor", "tag": "tor-out", "extra_args": ["--quiet"]`+more+`}], "experimental": {`+experimental+`}}`), 0o600))
++		configPaths = []string{path}
++		globalCtx = include.Context(service.ContextWith(context.Background(), deprecated.NewStderrManager(log.StdLogger())))
++		var err error
++		if look {
++			err = check(tellRefused)
++		} else {
++			err = check()
++		}
++		return output.String(), err
++	}
++	output, err := run("", "", true)
++	if err != nil && strings.Contains(err.Error(), "not included in this build") {
++		t.Skip("a build without tor")
++	}
++	require.NoError(t, err)
++	require.Equal(t, 1, strings.Count(output, "\n"), output)
++	require.Contains(t, output, "WARN")
++	require.Contains(t, output, "outbound/tor[tor-out]: this outbound stays closed: extra_args: arguments for tor; experimental.tor_unrestricted permits it")
++
++	output, err = run(`"tor_unrestricted": true`, "", true)
++	require.NoError(t, err)
++	require.Empty(t, output)
++	output, err = run("", "", false)
++	require.NoError(t, err)
++	require.Empty(t, output)
++	// what is wrong with the configuration stays an error
++	_, err = run("", `, "detour": "missing"`, true)
++	require.ErrorContains(t, err, "missing")
++}
 diff --git a/docs/configuration/experimental/index.md b/docs/configuration/experimental/index.md
-index 84c6a75af..73a2f8a47 100644
+index 84c6a75af..ea4f5e3fc 100644
 --- a/docs/configuration/experimental/index.md
 +++ b/docs/configuration/experimental/index.md
 @@ -12,7 +12,8 @@
@@ -74,7 +205,7 @@ index 84c6a75af..73a2f8a47 100644
    }
  }
  ```
-@@ -23,4 +24,12 @@
+@@ -23,4 +24,14 @@
  |--------------|----------------------------|
  | `cache_file` | [Cache File](./cache-file/) |
  | `clash_api`  | [Clash API](./clash-api/)   |
@@ -88,9 +219,11 @@ index 84c6a75af..73a2f8a47 100644
 +
 +Let a [Tor](/configuration/outbound/tor/) outbound start a program of any name, give it extra arguments, start the pluggable transports of its `torrc`, open the control of Tor to others, and write the log of Tor to a file.
 +
-+These run as the user of sing-box, often root. Without this option such an outbound is refused when the configuration is read: an outbound may come from elsewhere than the rest of the configuration.
++These run as the user of sing-box, often root, and an outbound may come from elsewhere than the rest of the configuration. Without this option such an outbound stays closed: Tor is not started, each connection through it fails with the reason, and a warning names the outbound at the start and in `sing-box check`. The configuration is valid, and everything else runs.
++
++The environment variable `SING_BOX_TOR_UNRESTRICTED=1` does the same.
 diff --git a/docs/configuration/experimental/index.zh.md b/docs/configuration/experimental/index.zh.md
-index 0f5abebdc..c0c168b5d 100644
+index 0f5abebdc..86297d197 100644
 --- a/docs/configuration/experimental/index.zh.md
 +++ b/docs/configuration/experimental/index.zh.md
 @@ -12,7 +12,8 @@
@@ -103,7 +236,7 @@ index 0f5abebdc..c0c168b5d 100644
    }
  }
  ```
-@@ -23,4 +24,12 @@
+@@ -23,4 +24,14 @@
  |--------------|--------------------------|
  | `cache_file` | [缓存文件](./cache-file/)     |
  | `clash_api`  | [Clash API](./clash-api/) |
@@ -117,22 +250,24 @@ index 0f5abebdc..c0c168b5d 100644
 +
 +允许 [Tor](/zh/configuration/outbound/tor/) 出站启动任意名称的程序、传递附加参数、启动其 `torrc` 中的可插拔传输，向他人开放 Tor 的控制端口，并将 Tor 的日志写入文件。
 +
-+这些程序以 sing-box 的用户身份运行，通常是 root。未设置此选项时，这样的出站会在读取配置时被拒绝：出站可能来自配置其余部分以外的地方。
++这些程序以 sing-box 的用户身份运行，通常是 root，而出站可能来自配置其余部分以外的地方。未设置此选项时，这样的出站保持关闭：不会启动 Tor，经过它的每个连接都会失败并给出原因，启动时和 `sing-box check` 中会有一条警告指出该出站。配置仍然有效，其余部分正常运行。
++
++环境变量 `SING_BOX_TOR_UNRESTRICTED=1` 的作用相同。
 diff --git a/docs/configuration/outbound/tor.md b/docs/configuration/outbound/tor.md
-index ee558f10f..46d061a9a 100644
+index ee558f10f..907060ca2 100644
 --- a/docs/configuration/outbound/tor.md
 +++ b/docs/configuration/outbound/tor.md
 @@ -36,10 +36,14 @@ The path to the Tor executable.
  
  Embedded Tor will be ignored if set.
  
-+Only a program named `tor` is started, unless [tor_unrestricted](/configuration/experimental/#tor_unrestricted) is set.
++A program that is not named `tor` needs [tor_unrestricted](/configuration/experimental/#tor_unrestricted): without it this outbound stays closed.
 +
  #### extra_args
  
  List of extra arguments passed to the Tor instance when started.
  
-+Only with [tor_unrestricted](/configuration/experimental/#tor_unrestricted).
++Need [tor_unrestricted](/configuration/experimental/#tor_unrestricted): without it this outbound stays closed.
 +
  #### data_directory
  
@@ -141,26 +276,26 @@ index ee558f10f..46d061a9a 100644
  
  An option that Tor does not accept keeps this outbound from working; the log tells it.
  
-+A `ClientTransportPlugin` or `ServerTransportPlugin` that starts a program (`exec`), the options that let others control Tor (`ControlPort`, `ControlSocket`, `HashedControlPassword`, `CookieAuthentication`), and a `Log` to a file, need [tor_unrestricted](/configuration/experimental/#tor_unrestricted).
++A `ClientTransportPlugin` or `ServerTransportPlugin` that starts a program (`exec`), the options that let others control Tor (`ControlPort`, `ControlSocket`, `HashedControlPassword`, `CookieAuthentication`), and a `Log` to a file, need [tor_unrestricted](/configuration/experimental/#tor_unrestricted): without it this outbound stays closed.
 +
  `Socks5Proxy`, `Socks5ProxyUsername`, `Socks5ProxyPassword` and `DisableNetwork` are set by sing-box and are ignored here.
  
  ### Dial Fields
 diff --git a/docs/configuration/outbound/tor.zh.md b/docs/configuration/outbound/tor.zh.md
-index 857db645b..02d11463e 100644
+index 857db645b..9c3c01d1f 100644
 --- a/docs/configuration/outbound/tor.zh.md
 +++ b/docs/configuration/outbound/tor.zh.md
 @@ -36,10 +36,14 @@ Tor 可执行文件路径
  
  如果设置，将覆盖嵌入式 Tor。
  
-+仅启动名为 `tor` 的程序，除非设置了 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)。
++名称不是 `tor` 的程序需要 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)：未设置时此出站保持关闭。
 +
  #### extra_args
  
  启动 Tor 时传递的附加参数列表。
  
-+仅在设置了 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted) 时可用。
++需要 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)：未设置时此出站保持关闭。
 +
  #### data_directory
  
@@ -169,16 +304,16 @@ index 857db645b..02d11463e 100644
  
  Tor 不接受的选项会使此出站无法工作，日志会给出原因。
  
-+会启动程序（`exec`）的 `ClientTransportPlugin` 或 `ServerTransportPlugin`，允许他人控制 Tor 的选项（`ControlPort`、`ControlSocket`、`HashedControlPassword`、`CookieAuthentication`），以及写入文件的 `Log`，需要 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)。
++会启动程序（`exec`）的 `ClientTransportPlugin` 或 `ServerTransportPlugin`，允许他人控制 Tor 的选项（`ControlPort`、`ControlSocket`、`HashedControlPassword`、`CookieAuthentication`），以及写入文件的 `Log`，需要 [tor_unrestricted](/zh/configuration/experimental/#tor_unrestricted)：未设置时此出站保持关闭。
 +
  `Socks5Proxy`、`Socks5ProxyUsername`、`Socks5ProxyPassword` 和 `DisableNetwork` 由 sing-box 设置，在此处会被忽略。
  
  ### 拨号字段
 diff --git a/option/experimental.go b/option/experimental.go
-index 477d7366e..1b8ed9c87 100644
+index 477d7366e..6b36bd00e 100644
 --- a/option/experimental.go
 +++ b/option/experimental.go
-@@ -8,9 +8,15 @@ type ExperimentalOptions struct {
+@@ -8,9 +8,16 @@ type ExperimentalOptions struct {
  	V2RayAPI  *V2RayAPIOptions  `json:"v2ray_api,omitempty"`
  	Debug     *DebugOptions     `json:"debug,omitempty"`
  	// podkop-engine
@@ -189,32 +324,92 @@ index 477d7366e..1b8ed9c87 100644
  
 +// TorUnrestricted lets a tor outbound start a program of any name and give it arguments
 +// (podkop-engine). It is no option of the outbound, which may come from elsewhere than the rest
-+// of the configuration (see protocol/tor/restrict.go).
++// of the configuration (see protocol/tor/restrict.go). SING_BOX_TOR_UNRESTRICTED=1 in the
++// environment does the same.
 +type TorUnrestricted bool
 +
  // UTLSFallbackOptions turn the uTLS fingerprint fallback of TLS clients on or off for the
  // whole configuration (podkop-engine): a client with a uTLS fingerprint tries the
  // fingerprint without its X25519MLKEM768 key share, then firefox, then the fingerprint as it
 diff --git a/protocol/tor/outbound.go b/protocol/tor/outbound.go
-index 35dc0b4ce..9533f6903 100644
+index 35dc0b4ce..f0743f872 100644
 --- a/protocol/tor/outbound.go
 +++ b/protocol/tor/outbound.go
-@@ -69,6 +69,10 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+@@ -43,6 +43,9 @@ type Outbound struct {
+ 	dialer  N.Dialer
+ 	proxy   *proxybridge.Bridge
+ 	options runOptions
++	// refused is why this outbound stays closed: the configuration does not permit its options
++	// (restrict.go). Nothing is started then. nil for one that is permitted.
++	refused error
+ 	// cancel ends run, and done is closed when it has ended
+ 	cancel context.CancelFunc
+ 	done   chan struct{}
+@@ -88,6 +91,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 			dataDirectory:  dataDirectory,
+ 			torrc:          options.Options,
+ 		},
++		refused: refusal(ctx, options),
+ 		changed: make(chan struct{}),
+ 	}, nil
+ }
+@@ -96,6 +100,10 @@ func (t *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	if stage != adapter.StartStateStart {
+ 		return nil
+ 	}
++	if t.refused != nil {
++		t.logger.Warn(t.refused)
++		return nil
++	}
+ 	proxy, err := proxybridge.New(t.ctx, t.logger, "proxy", t.dialer)
+ 	if err != nil {
+ 		return err
+@@ -118,6 +126,12 @@ func (t *Outbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	return nil
+ }
+ 
++// Refused is why this outbound stays closed, nil when it does not: for a check of the configuration,
++// which starts no outbound.
++func (t *Outbound) Refused() error {
++	return t.refused
++}
++
+ // Retire ends tor once another outbound has taken the place of this one in a running box: tor
+ // holds its data directory, which the other one needs, and a box may keep an outbound that was
+ // replaced for a day.
+@@ -230,6 +244,9 @@ func (s torState) notReady() error {
+ 
+ func (t *Outbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+ 	t.logger.InfoContext(ctx, "outbound connection to ", destination)
++	if t.refused != nil {
++		return nil, t.refused
++	}
+ 	client, err := t.torClient(ctx)
  	if err != nil {
  		return nil, err
- 	}
-+	err = checkOptions(ctx, options)
-+	if err != nil {
-+		return nil, err
-+	}
- 	dataDirectory := os.ExpandEnv(options.DataDirectory)
- 	if dataDirectory != "" {
- 		dataDirectory = filemanager.BasePath(ctx, dataDirectory)
 diff --git a/protocol/tor/outbound_test.go b/protocol/tor/outbound_test.go
-index b4824d1dc..d5402123f 100644
+index b4824d1dc..c2a0cdd55 100644
 --- a/protocol/tor/outbound_test.go
 +++ b/protocol/tor/outbound_test.go
-@@ -164,6 +164,8 @@ type torStand struct {
+@@ -8,6 +8,8 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"net"
++	"net/http"
++	"net/http/httptest"
+ 	"os"
+ 	"os/exec"
+ 	"os/signal"
+@@ -22,6 +24,8 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
+ 	"github.com/sagernet/sing-box/experimental/deprecated"
+ 	"github.com/sagernet/sing-box/include"
+ 	"github.com/sagernet/sing-box/log"
+@@ -164,6 +168,8 @@ type torStand struct {
  	directory string
  	program   string
  	temporary string
@@ -223,7 +418,7 @@ index b4824d1dc..d5402123f 100644
  	// target answers "direct" to the outbound direct
  	target string
  	logged *logged
-@@ -263,12 +265,12 @@ func torOutbound(program string, more string) string {
+@@ -263,12 +269,12 @@ func torOutbound(program string, more string) string {
  	return `{"type": "tor", "tag": "tor", "executable_path": "` + program + `"` + more + `}`
  }
  
@@ -238,7 +433,7 @@ index b4824d1dc..d5402123f 100644
  	if err != nil {
  		return nil, nil, err
  	}
-@@ -278,7 +280,7 @@ func torBox(directory string, outbounds string, writer log.PlatformWriter) (*box
+@@ -278,7 +284,7 @@ func torBox(directory string, outbounds string, writer log.PlatformWriter) (*box
  
  // start starts the box and returns how long that took.
  func (s *torStand) start(more string) time.Duration {
@@ -247,13 +442,13 @@ index b4824d1dc..d5402123f 100644
  	require.NoError(s.t, err)
  	s.t.Cleanup(func() { instance.Close() })
  	started := time.Now()
-@@ -579,9 +581,86 @@ func TestReplacedOutboundEndsTor(t *testing.T) {
+@@ -579,9 +585,178 @@ func TestReplacedOutboundEndsTor(t *testing.T) {
  	require.ErrorContains(t, err, "the outbound was closed")
  }
  
 +// An outbound starts no other program than tor and gives it no arguments, unless the
-+// configuration permits it outside the outbound: where it is read, so that a check of the
-+// configuration tells it.
++// configuration permits it outside the outbound. The configuration is valid either way: the outbound
++// is made and says why it stays closed, and Restricted says the same before one is made.
 +func TestTorRestricted(t *testing.T) {
 +	const permitted = "experimental.tor_unrestricted permits it"
 +	for _, test := range []struct{ options, refused string }{
@@ -287,22 +482,110 @@ index b4824d1dc..d5402123f 100644
 +		{`"torrc": {"ClientOnly": "1\r\nQUIT"}`, "torrc: ClientOnly: a control character"},
 +	} {
 +		outbound := `{"type": "tor", "tag": "tor", ` + test.options + `}`
-+		instance, _, err := torBox(t.TempDir(), "", outbound, new(logged))
-+		if test.refused == "" {
++		refused := func(experimental string) error {
++			instance, _, err := torBox(t.TempDir(), experimental, outbound, new(logged))
 +			require.NoError(t, err, outbound)
++			defer instance.Close()
++			made, loaded := instance.Outbound().Outbound("tor")
++			require.True(t, loaded)
++			return made.(*tor.Outbound).Refused()
++		}
++		var options option.TorOutboundOptions
++		require.NoError(t, json.Unmarshal([]byte(`{`+test.options+`}`), &options), outbound)
++		restricted := tor.Restricted(options)
++		if test.refused == "" {
++			require.NoError(t, refused(""), outbound)
++			require.NoError(t, restricted, outbound)
 +		} else {
-+			require.ErrorContains(t, err, test.refused, outbound)
++			require.ErrorContains(t, refused(""), test.refused, outbound)
++			why, _, _ := strings.Cut(test.refused, "; "+permitted)
++			require.ErrorContains(t, restricted, why, outbound)
++			require.NotContains(t, restricted.Error(), permitted, outbound)
 +		}
-+		if instance != nil {
-+			instance.Close()
-+		}
-+		instance, _, err = torBox(t.TempDir(), `, "tor_unrestricted": true`, outbound, new(logged))
-+		require.NoError(t, err, outbound)
-+		instance.Close()
++		require.NoError(t, refused(`, "tor_unrestricted": true`), outbound)
++	}
++	// of several it tells the same one each time: who asks before and the log of the start agree
++	for range 50 {
++		require.EqualError(t, tor.Restricted(option.TorOutboundOptions{Options: map[string]string{"Log": "notice file /tmp/x", "ClientOnly": "1", "CookieAuthentication": "0"}}),
++			"torrc: CookieAuthentication lets others control tor")
 +	}
 +}
 +
-+// What the configuration permits holds for the outbounds a running box is given.
++// An outbound the configuration does not permit stays closed, and nothing else does: the others run,
++// it starts no tor, tells its reason once at the start and to each connection, and a URL test group
++// takes it for a member that fails.
++func TestTorRefusedStaysClosed(t *testing.T) {
++	stand := newTorStand(t, "ok")
++	data := filepath.Join(stand.directory, "data")
++	test := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
++	t.Cleanup(test.Close)
++	closed := `{"type": "tor", "tag": "closed", "executable_path": "` + stand.program + `", "data_directory": "` + data + `", "extra_args": ["--quiet"]}`
++	group := func(tag string, members string) string {
++		return `, {"type": "urltest", "tag": "` + tag + `", "outbounds": [` + members + `], "url": "` + test.URL + `", "download_url": "", "interval": "1s"}`
++	}
++	instance, ctx, err := torBox(t.TempDir(), "", closed+", "+torOutbound(stand.program, "")+group("group", `"closed", "direct"`)+group("only", `"closed"`), stand.logged)
++	require.NoError(t, err)
++	t.Cleanup(func() { instance.Close() })
++	require.NoError(t, instance.Start())
++	stand.box, stand.ctx = instance, ctx
++
++	const reason = "this outbound stays closed: extra_args: arguments for tor; experimental.tor_unrestricted permits it, or SING_BOX_TOR_UNRESTRICTED=1 in the environment"
++	stand.directWorks()
++	stand.torWorks()
++	asked := time.Now()
++	_, err = stand.ask("closed")
++	require.EqualError(t, err, reason)
++	require.Less(t, time.Since(asked), time.Second, "nothing is waited for")
++	// the groups test their members once a second
++	history := service.PtrFromContext[urltest.HistoryStorage](ctx)
++	require.NotNil(t, history)
++	require.EventuallyWithT(t, func(c *assert.CollectT) {
++		_, err := stand.ask("group")
++		require.NoError(c, err)
++		require.NotNil(c, history.LoadURLTestHistory("direct"))
++	}, 10*time.Second, 20*time.Millisecond)
++	for range 30 {
++		answer, err := stand.ask("group")
++		require.NoError(t, err)
++		require.Equal(t, "direct\n", answer)
++		_, err = stand.ask("only")
++		require.ErrorContains(t, err, reason, "it goes no other way")
++		require.Nil(t, history.LoadURLTestHistory("closed"), "never one that works")
++		time.Sleep(100 * time.Millisecond)
++	}
++	chosen, _ := instance.Outbound().Outbound("group")
++	require.Equal(t, "direct", chosen.(adapter.OutboundGroup).Selected(N.NetworkTCP).Tag())
++
++	starts := stand.starts()
++	require.Len(t, starts, 1, "the one that is permitted")
++	require.NotContains(t, starts[0].arguments, "--quiet")
++	require.NoDirExists(t, data)
++	warnings := slices.DeleteFunc(stand.logged.with(reason), func(line string) bool { return !strings.HasPrefix(line, "warn ") })
++	require.Len(t, warnings, 1)
++	require.Contains(t, warnings[0], "outbound/tor[closed]: ")
++	require.NoError(t, instance.Close())
++}
++
++// The environment of the process permits it as the configuration does; no other value than 1.
++func TestTorUnrestrictedEnvironment(t *testing.T) {
++	for _, value := range []string{"0", "", "true", "1"} {
++		t.Setenv("SING_BOX_TOR_UNRESTRICTED", value)
++		stand := newTorStand(t, "ok")
++		stand.start(`, "extra_args": ["--quiet"]`)
++		if value != "1" {
++			_, err := stand.ask("tor")
++			require.ErrorContains(t, err, "extra_args: arguments for tor")
++			require.Empty(t, stand.starts())
++			continue
++		}
++		stand.torWorks()
++		require.Contains(t, stand.starts()[0].arguments, "--quiet")
++		require.Empty(t, stand.logged.with("stays closed"))
++	}
++}
++
++// What the configuration permits holds for the outbounds a running box is given: one it does not
++// permit takes the place of the one before and stays closed, as it would after a start.
 +func TestTorRestrictedHotSwap(t *testing.T) {
 +	stand := newTorStand(t, "ok")
 +	stand.start("")
@@ -313,9 +596,13 @@ index b4824d1dc..d5402123f 100644
 +		_, err = stand.box.UpdateOutbounds(options.Outbounds, nil, 0)
 +		return err
 +	}
-+	require.ErrorContains(t, swap(), "extra_args: arguments for tor")
-+	stand.torWorks()
-+	require.Len(t, stand.starts(), 1, "the one before stays")
++	require.NoError(t, swap())
++	_, err := stand.ask("tor")
++	require.ErrorContains(t, err, "extra_args: arguments for tor")
++	require.Len(t, stand.logged.with("outbound/tor[tor]: this outbound stays closed: "), 1)
++	require.Eventually(t, func() bool { return !runs(stand.starts()[0].pid) }, 3*time.Second, 10*time.Millisecond, "the one before ends")
++	stand.directWorks()
++	require.Len(t, stand.starts(), 1)
 +	require.NoError(t, stand.box.Close())
 +
 +	stand.experimental = `, "tor_unrestricted": true`
@@ -337,14 +624,16 @@ index b4824d1dc..d5402123f 100644
  	}
 diff --git a/protocol/tor/restrict.go b/protocol/tor/restrict.go
 new file mode 100644
-index 000000000..b808d4aa4
+index 000000000..7cb2c780f
 --- /dev/null
 +++ b/protocol/tor/restrict.go
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,103 @@
 +package tor
 +
 +import (
 +	"context"
++	"maps"
++	"os"
 +	"path/filepath"
 +	"slices"
 +	"strings"
@@ -356,10 +645,35 @@ index 000000000..b808d4aa4
 +	"github.com/sagernet/sing/service"
 +)
 +
-+// checkOptions refuses the options by which an outbound starts another program than tor, as the
-+// user of this process, often root (podkop-engine). An outbound may come from elsewhere than
-+// the rest of the configuration: a subscription, a server given to its user as JSON. So what
-+// permits it is no option of the outbound: experimental.tor_unrestricted.
++// unrestrictedEnvironment is the variable that, set to 1, permits what
++// experimental.tor_unrestricted does: for whoever starts this process and does not write its
++// configuration. No configuration sets it.
++const unrestrictedEnvironment = "SING_BOX_TOR_UNRESTRICTED"
++
++// refusal is why an outbound with these options stays closed, nil for one that is permitted: by its
++// options, or by the configuration or the environment of this process.
++//
++// It fails no start and no check of a configuration: whoever wrote the outbound would stop all
++// others with it, and one that worked with an engine before this restriction would take every rule
++// along. The outbound is there, starts nothing, and fails what goes through it.
++func refusal(ctx context.Context, options option.TorOutboundOptions) error {
++	if service.FromContext[option.TorUnrestricted](ctx) || os.Getenv(unrestrictedEnvironment) == "1" {
++		return nil
++	}
++	err := Restricted(options)
++	if err != nil {
++		return E.New("this outbound stays closed: ", err.Error(), "; experimental.tor_unrestricted permits it, or ", unrestrictedEnvironment, "=1 in the environment")
++	}
++	return nil
++}
++
++// Restricted tells what of the options of a tor outbound is not permitted unless the configuration
++// has experimental.tor_unrestricted, nil when nothing is (podkop-engine). For a program that writes
++// configurations: it can leave such an outbound out and tell its user before it starts anything.
++//
++// Not permitted is what starts another program than tor, as the user of this process, often root.
++// An outbound may come from elsewhere than the rest of the configuration: a subscription, a server
++// given to its user as JSON. So what permits it is no option of the outbound.
 +//
 +//   - executable_path names a program that is not called tor.
 +//   - extra_args: tor takes any option there, and a file that holds more of them.
@@ -372,35 +686,33 @@ index 000000000..b808d4aa4
 +//   - Log writes to a file of any name what tor says, and tor repeats values of the torrc there.
 +//     Such a file among those a system reads as scripts (/etc/hotplug.d of OpenWrt) starts a
 +//     program.
-+func checkOptions(ctx context.Context, options option.TorOutboundOptions) error {
-+	if service.FromContext[option.TorUnrestricted](ctx) {
-+		return nil
-+	}
-+	const permitted = "; experimental.tor_unrestricted permits it"
++func Restricted(options option.TorOutboundOptions) error {
 +	if options.ExecutablePath != "" {
 +		name := filepath.Base(options.ExecutablePath)
 +		if name != "tor" && !(C.IsWindows && strings.EqualFold(name, "tor.exe")) {
-+			return E.New("executable_path: a program that is not named tor: ", options.ExecutablePath, permitted)
++			return E.New("executable_path: a program that is not named tor: ", options.ExecutablePath)
 +		}
 +	}
 +	if len(options.ExtraArgs) > 0 {
-+		return E.New("extra_args: arguments for tor", permitted)
++		return E.New("extra_args: arguments for tor")
 +	}
-+	for key, value := range options.Options {
++	// in the order of the names: asked twice, it tells the same one
++	for _, key := range slices.Sorted(maps.Keys(options.Options)) {
++		value := options.Options[key]
 +		if key == "" || strings.ContainsFunc(key, func(r rune) bool {
 +			return r != '_' && (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
 +		}) {
-+			return E.New("torrc: not the name of an option: ", key, permitted)
++			return E.New("torrc: not the name of an option: ", key)
 +		}
 +		if strings.ContainsFunc(value, unicode.IsControl) {
-+			return E.New("torrc: ", key, ": a control character", permitted)
++			return E.New("torrc: ", key, ": a control character")
 +		}
 +		if slices.ContainsFunc(controlOptions, func(option string) bool { return abbreviates(key, option) }) {
-+			return E.New("torrc: ", key, " lets others control tor", permitted)
++			return E.New("torrc: ", key, " lets others control tor")
 +		}
 +		// "severity[-severity] file name", with the names of domains in brackets before a severity
 +		if abbreviates(key, "Log") && slices.ContainsFunc(strings.Split(value, " "), func(field string) bool { return strings.EqualFold(field, "file") }) {
-+			return E.New("torrc: ", key, " writes to a file", permitted)
++			return E.New("torrc: ", key, " writes to a file")
 +		}
 +		if !slices.ContainsFunc(transportOptions, func(option string) bool { return abbreviates(key, option) }) {
 +			continue
@@ -409,7 +721,7 @@ index 000000000..b808d4aa4
 +		fields := strings.Split(value, " ")
 +		fields = slices.DeleteFunc(fields, func(field string) bool { return field == "" })
 +		if len(fields) < 2 || fields[1] != "socks4" && fields[1] != "socks5" {
-+			return E.New("torrc: ", key, " starts a program", permitted)
++			return E.New("torrc: ", key, " starts a program")
 +		}
 +	}
 +	return nil

@@ -38,12 +38,13 @@ Pdk-Layer: 10
 ---
  adapter/experimental.go              |   9 +-
  common/tls/detect_outcome_test.go    |  82 ++++-
+ common/tls/hello_watch.go            |  14 +-
  common/tls/hello_watch_linux_test.go |  33 +-
  common/tls/reality_era_test.go       | 193 ++++++++---
  common/tls/utls_fallback.go          | 137 +++++---
  common/tls/utls_fallback_test.go     | 489 +++++++++++++++------------
  option/experimental.go               |  14 +-
- 7 files changed, 618 insertions(+), 339 deletions(-)
+ 8 files changed, 627 insertions(+), 344 deletions(-)
 
 diff --git a/adapter/experimental.go b/adapter/experimental.go
 index 0aeaeffc2..3e1d94ceb 100644
@@ -220,6 +221,31 @@ index 0cefa0373..341aed10e 100644
  	require.NoError(t, cache.StoreDetectOutcome(key, adapter.DetectNoAnswer, "", old))
  	config, ctx := outcomeClient(t, cache)
  	writer := writerOf(config)
+diff --git a/common/tls/hello_watch.go b/common/tls/hello_watch.go
+index c0eac985b..fbb018c5d 100644
+--- a/common/tls/hello_watch.go
++++ b/common/tls/hello_watch.go
+@@ -25,11 +25,15 @@ import (
+ // after it for a while. With the fallback on, a client tries its ClientHellos in this order
+ // and keeps the first that a server takes and the path lets through:
+ //
+-//  1. the configured fingerprint without its X25519MLKEM768 key share, as stock sing-box
+-//     sent it under REALITY up to 1.14.4;
+-//  2. firefox, with the key share: REALITY servers since Xray-core v26.9.8 refuse a
+-//     ClientHello without it (they answer it as a stranger's);
+-//  3. the configured fingerprint as it is.
++//  1. the configured fingerprint as it is, what the browser sends;
++//  2. the same without its X25519MLKEM768 key share, as stock sing-box sent it under REALITY up
++//     to 1.14.4: for a path that drops the large ClientHello, and for a REALITY server of up to
++//     Xray-core v25.4.30 whose target takes that key exchange;
++//  3. firefox, with the key share: REALITY servers since Xray-core v26.9.8 refuse a
++//     ClientHello without it (they answer it as a stranger's).
++//
++// A fingerprint without the key share has no second one. randomized, which was frozen with it in
++// every burst of October 2026, begins with the second and has the first at the end (newUTLSFallback).
+ //
+ // The dialer watches the connection while the handshake runs; when the ClientHello stays
+ // unacknowledged it gives the connection up at once and dials again: with the same
 diff --git a/common/tls/hello_watch_linux_test.go b/common/tls/hello_watch_linux_test.go
 index dcc941e09..caf0c90dd 100644
 --- a/common/tls/hello_watch_linux_test.go
@@ -608,7 +634,7 @@ index 161dd9ca4..d1509397f 100644
 +	has(lines[0], "firefox is answered; it is used; the server "+address+" took TLS_AES_128_GCM_SHA256")
  }
 diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
-index 722589f2a..c7ab7ccfb 100644
+index e35f0c2a1..1926c394c 100644
 --- a/common/tls/utls_fallback.go
 +++ b/common/tls/utls_fallback.go
 @@ -30,8 +30,8 @@ const (
@@ -835,7 +861,7 @@ index 722589f2a..c7ab7ccfb 100644
  	go func() {
  		f.storing.Lock()
  		defer f.storing.Unlock()
-@@ -816,10 +857,10 @@ func (d *utlsFallbackDial) recordAnswered(path *utlsFallbackPath, now time.Time)
+@@ -818,10 +859,10 @@ func (d *utlsFallbackDial) recordAnswered(path *utlsFallbackPath, now time.Time)
  	f.outcome.answered(now, func(flags byte, fingerprint string) (byte, string) {
  		switch {
  		case d.position == 0 || candidate.classic():
@@ -1805,10 +1831,10 @@ index 22a10e307..ba87e58e0 100644
  			edgeChaCha + ", edge" + sealedWithChaCha + ", edge159 (ChaCha20-Poly1305 first), edge" + withAESFirst},
  		{"randomized", "randomized (ChaCha20-Poly1305 first), randomized" + sealedWithChaCha + ", randomized" + withAESFirst,
 diff --git a/option/experimental.go b/option/experimental.go
-index 1b8ed9c87..3a9bc8314 100644
+index 6b36bd00e..03b746110 100644
 --- a/option/experimental.go
 +++ b/option/experimental.go
-@@ -19,13 +19,13 @@ type TorUnrestricted bool
+@@ -20,13 +20,13 @@ type TorUnrestricted bool
  
  // UTLSFallbackOptions turn the uTLS fingerprint fallback of TLS clients on or off for the
  // whole configuration (podkop-engine): a client with a uTLS fingerprint tries the

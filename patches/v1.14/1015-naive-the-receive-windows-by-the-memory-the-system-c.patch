@@ -28,6 +28,7 @@ The windows (receive_window.go), of the memory available when the outbound is ma
   Chromium takes neither window and announces its own.
 - Over QUIC the windows stay those of Chrome, 6 and 15 MiB, which an observer can read.
 - The windows are logged at the start.
+- Every outbound has windows of its own, chosen as if it were the only one: nothing bounds their sum.
 
 The watch (unread_streams.go): while the streams unread for 30 s can hold half of the connection's window or
 more, the one unread longest is closed, with a warning. Seven are left alone, eight at most sizes between 512
@@ -47,10 +48,10 @@ Memory and requests with 256 MB: two paused downloads 14 MB instead of 149; thre
 answered instead of none; ten paused, 49 of 49 instead of 26; 4 and 8 readers at 300 KB/s to 1 MB/s, the
 worst request 0.06 s instead of 5.9; 16 of them, 2.1 s instead of 8.6; ten players with pauses of 40 s, 119
 of 119 instead of 92.
-With 128 MB no case killed the process. r34 was killed in one of two runs with ten paused downloads, in one of
-two with ten players and in the one with 16 readers. Answered is not fast there: with ten paused 49 of 49, on
-average after 0.5 and 1.9 s, the worst after 6.7 s in the first run; with ten players 119 of 119, on average
-after 4.3 and 2.3 s, 85 and 52 of them after more than a second.
+With 128 MB and one server no case killed the process. r34 was killed in one of two runs with ten paused
+downloads, in one of two with ten players and in the one with 16 readers. Answered is not fast there: with ten
+paused 49 of 49, on average after 0.5 and 1.9 s, the worst after 6.7 s in the first run; with ten players 119
+of 119, on average after 4.3 and 2.3 s, 85 and 52 of them after more than a second.
 With 2 GB: two, three and seven paused downloads, 26, 32 and 80 MB for the process and the kernel's TCP memory
 together, 24 of 24 requests within 0.05 s (r34: 143 to 152 MB, none answered). The larger windows have a price
 with very many devices: 16 readers at 1 MB/s, a request waits 0.9 s on average and 2.4 s at worst; with 64 and
@@ -83,24 +84,24 @@ Pdk-Feature: naive-windows
 Pdk-Zone: protocols
 Pdk-Layer: 10
 ---
- docs/configuration/outbound/naive.md    |   4 +
- docs/configuration/outbound/naive.zh.md |   4 +
+ docs/configuration/outbound/naive.md    |   6 +
+ docs/configuration/outbound/naive.zh.md |   6 +
  protocol/naive/outbound.go              |  32 ++-
  protocol/naive/receive_window.go        | 130 +++++++++++
  protocol/naive/receive_window_test.go   | 180 ++++++++++++++
  protocol/naive/unread_streams.go        | 205 ++++++++++++++++
  protocol/naive/unread_streams_test.go   | 296 ++++++++++++++++++++++++
- 7 files changed, 842 insertions(+), 9 deletions(-)
+ 7 files changed, 846 insertions(+), 9 deletions(-)
  create mode 100644 protocol/naive/receive_window.go
  create mode 100644 protocol/naive/receive_window_test.go
  create mode 100644 protocol/naive/unread_streams.go
  create mode 100644 protocol/naive/unread_streams_test.go
 
 diff --git a/docs/configuration/outbound/naive.md b/docs/configuration/outbound/naive.md
-index c7e243e29..306fccda9 100644
+index c7e243e29..e2ab52b3e 100644
 --- a/docs/configuration/outbound/naive.md
 +++ b/docs/configuration/outbound/naive.md
-@@ -90,6 +90,10 @@ When `quic` is enabled, it sets the initial QUIC stream receive window, and `6 M
+@@ -90,6 +90,12 @@ When `quic` is enabled, it sets the initial QUIC stream receive window, and `6 M
  
  Otherwise, it sets the HTTP/2 session receive window, the stream receive window is set to half of it, and `4 MB` is used by default on iOS, `128 MB` on other platforms.
  
@@ -108,20 +109,24 @@ index c7e243e29..306fccda9 100644
 +
 +A window set here keeps the meaning above, but is at most half of the memory available. A stream then takes half of the session, so two downloads that nobody reads block the others. One of them is closed only when nothing has arrived for 10 seconds while a new connection waits. The same holds for the default windows of `quic`.
 +
++Every NaiveProxy outbound has windows of its own, chosen as if it were the only one, and nothing bounds the sum of them.
++
  #### udp_over_tcp
  
  UDP over TCP protocol settings.
 diff --git a/docs/configuration/outbound/naive.zh.md b/docs/configuration/outbound/naive.zh.md
-index 5d139b5bd..4566d73d9 100644
+index 5d139b5bd..5e509c20a 100644
 --- a/docs/configuration/outbound/naive.zh.md
 +++ b/docs/configuration/outbound/naive.zh.md
-@@ -90,6 +90,10 @@ HTTP 请求中发送的额外头部。
+@@ -90,6 +90,12 @@ HTTP 请求中发送的额外头部。
  
  否则，它设置 HTTP/2 会话接收窗口，流接收窗口被设置为它的一半，在 iOS 上默认使用 `4 MB`，在其他平台上默认使用 `128 MB`。
  
 +podkop-engine：未设置此项时，HTTP/2 窗口取决于系统内存。会话窗口是创建出站时可用内存的一半，最小 `8 MB`，最大 `64 MB`。若可用内存的八分之一大于此值（从 `512 MB` 可用内存开始），则取八分之一，最大 `128 MB`。内存会除以 `insecure_concurrency`，但上述限制针对每个连接。流窗口是会话窗口的十六分之一，在 `1 MB` 与 `8 MB` 之间。最多七个（会话窗口为 `8 MB` 时为三个）无人读取的下载不会影响其他连接。超过这个数量时，最久未被读取的下载若已 30 秒未被读取，则会被关闭。若 10 秒内没有任何数据到达且有新连接在等待，则 10 秒未被读取即会被关闭。
 +
 +在此设置的窗口保持上述含义，但最多为可用内存的一半。此时一个流占会话的一半，因此两个无人读取的下载会阻塞其他连接。只有当 10 秒内没有任何数据到达且有新连接在等待时，其中一个才会被关闭。`quic` 的默认窗口同样如此。
++
++每个 NaiveProxy 出站都有自己的窗口，其大小按只有这一个出站来选择，所有窗口的总和没有上限。
 +
  #### udp_over_tcp
  

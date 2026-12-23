@@ -529,8 +529,17 @@ ends `all` with them and, since r21, lists them in `fallbacks`. Feature name `ur
 
 Since r35 the group leaves a fallback at the first result of one of its `outbounds`, not at the end of the
 round, which waits up to 30 s for each member that is silent: in a container a group stayed 45 s longer
-on its fallback for that. A fallback that is the first to answer after an outage still waits until the
-`outbounds` have had their test.
+on its fallback for that. TCP and UDP go each by itself: when the first server to answer carries TCP only,
+UDP stays with the server it went through until that one has had its test. What is still open through the
+server the group left is not closed before that test either.
+
+A `direct` fallback answers before any server when the line is back after an outage. Since r35 a group that is
+still on a server without a result, or on `block` after the `direct` fallback, does not use it before that
+server has had its test too, 15 s at most. A VPN interface (`direct` with `bind_interface` or a mark) in use
+counts as a server. Up to r34, with the download check on, all new connections went past the servers until the
+first of them had answered. The price: when the server is really dead, the `direct` fallback is reached up to
+15 s later. A group that went to it in the outage, as it does when connections through its server fail
+then and no `block` comes after it, stays there until the first server answers, as before.
 
 Since r31 a group that is on a fallback because none of its `outbounds` answers does not wait for
 those rounds while connections still come to it: it tests the outbounds one at a time, the one it

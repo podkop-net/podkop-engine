@@ -39,6 +39,9 @@ hardware:
 - So does a connection the server closes on a hello with the key share. Servers up to Xray-core v1.8.3
   and sing-box v1.11 answer it so when their target takes that key. A server that is restarted closes
   connections too: a hello that has worked is made once more first.
+- A connection this host closes during the handshake, as it does with all of them when the network
+  changes, is no answer of the server: what is known of the hello stays, and the dial tries it again.
+  Not through a detour, where the end of a stream is reported the same way.
 - Through a detour and with the fallback off a refusal has to begin the search; what the search has
   come to is left whatever ends its handshake. No ClientHello is watched there, no dial waits for
   another, and the block detector is told once what a whole dial met.
@@ -65,7 +68,8 @@ fingerprint, fallback and detour: better than r34 in 122, worse in none; the six
 the order end on ChaCha20-Poly1305 with every target that takes it. The mipsle build under qemu against
 8 servers the same. Servers replaced while the client runs, single refused handshakes, outages, hellos a
 line drops: each is found again. In the tests against servers of every age made of crypto/tls and
-the rules of XTLS/REALITY (reality_era_test.go).
+the rules of XTLS/REALITY (reality_era_test.go), and for a connection closed
+here reality_closed_here_test.go.
 
 Pdk-Patch: 1001
 Pdk-Feature: tls-chacha-first
@@ -79,6 +83,7 @@ Pdk-Layer: 10
  common/tls/hello_watch.go              |   26 +-
  common/tls/hello_watch_linux_test.go   |    2 +-
  common/tls/reality_client.go           |  116 ++-
+ common/tls/reality_closed_here_test.go |  153 +++
  common/tls/reality_era_test.go         | 1300 ++++++++++++++++++++++++
  common/tls/reality_error_test.go       |   21 +-
  common/tls/reality_fingerprint_test.go |   36 +-
@@ -86,7 +91,7 @@ Pdk-Layer: 10
  common/tls/utls_cipher_order.go        |  149 ++-
  common/tls/utls_cipher_order_test.go   |  258 +++--
  common/tls/utls_client.go              |   54 +-
- common/tls/utls_fallback.go            |  559 +++++++---
+ common/tls/utls_fallback.go            |  576 ++++++++---
  common/tls/utls_fallback_test.go       |  460 +++++++--
  common/tls/utls_handshake_test.go      |    2 +-
  common/tls/utls_spec.go                |   13 +-
@@ -95,7 +100,8 @@ Pdk-Layer: 10
  common/tls/utls_spec_test.go           |   14 +-
  option/experimental.go                 |    7 +-
  option/tls.go                          |    8 +-
- 23 files changed, 2656 insertions(+), 524 deletions(-)
+ 24 files changed, 2826 insertions(+), 524 deletions(-)
+ create mode 100644 common/tls/reality_closed_here_test.go
  create mode 100644 common/tls/reality_era_test.go
  create mode 100644 common/tls/reality_seal_test.go
 
@@ -633,6 +639,165 @@ index b23b13755..eb2188a5a 100644
  		e.fingerprint,
  		e.outcome,
  	}
+diff --git a/common/tls/reality_closed_here_test.go b/common/tls/reality_closed_here_test.go
+new file mode 100644
+index 000000000..9d2c1c24a
+--- /dev/null
++++ b/common/tls/reality_closed_here_test.go
+@@ -0,0 +1,153 @@
++//go:build with_utls
++
++package tls
++
++import (
++	"context"
++	"io"
++	"net"
++	"net/netip"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/log"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// closedHereConn is closed by its own side when the handshake begins to wait for the answer to the
++// ClientHello.
++type closedHereConn struct {
++	net.Conn
++}
++
++func (c *closedHereConn) Read(p []byte) (int, error) {
++	c.Conn.Close()
++	return c.Conn.Read(p)
++}
++
++func (c *closedHereConn) Upstream() any {
++	return c.Conn
++}
++
++// closingDialer closes the next connections it makes so, as this host does when its network changes.
++type closingDialer struct {
++	N.Dialer
++	closes atomic.Int32
++}
++
++func (d *closingDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := d.Dialer.DialContext(ctx, network, destination)
++	if err != nil || d.closes.Add(-1) < 0 {
++		return conn, err
++	}
++	return &closedHereConn{conn}, nil
++}
++
++// A connection this host closes during the handshake is no answer of the server: the dial makes it
++// again with the same ClientHello, whether that one has worked here, is the first one tried of all, or is
++// tried again because the choice is old, and it takes none of the later ones. The server is one that
++// takes every hello of the list, so a hello that is left is seen in what it met.
++func TestRealityConnectionClosedHere(t *testing.T) {
++	quietLog(t)
++	for _, aesHardware := range []bool{false, true} {
++		setAESHardware(t, aesHardware)
++		for _, fingerprint := range []string{"chrome", "firefox", "edge", "safari"} {
++			name := fingerprint
++			if aesHardware {
++				name += ", AES hardware"
++			}
++			t.Run(name, func(t *testing.T) {
++				setFallback(t, true)
++				server := newRealityAgeServer(t, reality26_7_28, false)
++				newClient := func() (Dialer, *closingDialer, *utlsFallback) {
++					config, err := NewClient(context.Background(), log.NewNOPFactory().NewLogger(""), "example.org", server.options(fingerprint))
++					require.NoError(t, err)
++					outbound := &closingDialer{Dialer: N.SystemDialer}
++					return NewDialer(outbound, config), outbound, newDialOf(config).(*utlsFallbackDial).fallback
++				}
++				position := func(fallback *utlsFallback) int {
++					fallback.access.Lock()
++					defer fallback.access.Unlock()
++					return fallback.paths[0].position
++				}
++				// dial makes a connection of which this host closes the first ones, and returns the
++				// first hello the server met: the others have to be the same
++				dial := func(client Dialer, outbound *closingDialer, closes int) realityHandshake {
++					t.Helper()
++					outbound.closes.Store(int32(closes))
++					_, err := dialReality(t, client, server.address())
++					require.NoError(t, err)
++					met := server.settle(t, closes+1)
++					require.Len(t, met, closes+1)
++					for _, handshake := range met {
++						require.Equal(t, met[0].first, handshake.first)
++						require.Equal(t, met[0].hybrid, handshake.hybrid)
++					}
++					return met[0]
++				}
++
++				for closes := 1; closes <= 3; closes++ {
++					client, outbound, fallback := newClient()
++					first := dial(client, outbound, closes)
++					require.Equal(t, 0, position(fallback), "nothing known of the server, %d closed", closes)
++					require.Equal(t, first.first, dial(client, outbound, closes).first)
++					require.Equal(t, 0, position(fallback), "the hello has worked, %d closed", closes)
++
++					// the choice is a later one, and old
++					fallback.access.Lock()
++					path := fallback.paths[0]
++					path.position, path.last, path.good = 1, 1, 1
++					path.worked = 1 << 1
++					path.choice, path.chosen = 1, time.Now().Add(-2*utlsFallbackRecheck)
++					fallback.access.Unlock()
++					dial(client, outbound, closes)
++					require.Equal(t, 0, position(fallback), "the first hello tried again, %d closed", closes)
++				}
++
++				// all the connections of a dial: it fails, and the next one begins with the same hello
++				client, outbound, fallback := newClient()
++				outbound.closes.Store(utlsFallbackAttempts)
++				_, err := client.DialTLSContext(context.Background(), server.address())
++				require.ErrorIs(t, err, net.ErrClosed)
++				server.settle(t, utlsFallbackAttempts)
++				dial(client, outbound, 0)
++				require.Equal(t, 0, position(fallback))
++			})
++		}
++	}
++}
++
++// Where only a refusal moves a dial on, a connection this host closes ends it. Inside the connection of
++// another outbound the same error may be the end the server made of the connection, so there it stays a
++// refusal of a hello with the X25519MLKEM768 key share, as io.EOF is.
++func TestRealityClosedHereRefusalsOnly(t *testing.T) {
++	withoutAESHardware(t)
++	quietLog(t)
++	server := newRealityAgeServer(t, reality26_7_28, false)
++	for _, mode := range []realityMode{{name: "fallback off"}, {name: "through a proxy", fallback: true, tunnel: true}} {
++		t.Run(mode.name, func(t *testing.T) {
++			left := make(map[error]bool)
++			for _, cause := range []error{io.EOF, net.ErrClosed} {
++				client := server.newDialer(t, context.Background(), "chrome", mode)
++				dial := client.(*defaultDialer).config.(fingerprintFallbackConfig).fingerprintDial(mode.tunnel).(*utlsFallbackDial)
++				require.NoError(t, dial.ready(context.Background(), server.address()))
++				// the hello of the list that has the key share
++				fallback := dial.fallback
++				path := fallback.path(netip.Addr{})
++				path.position = max(fallback.keyShare, 0)
++				dial.attempt(localAddrConn{local: "127.0.0.1"})
++				before := dial.position
++				again := dial.failed(context.Background(), server.address(), cause)
++				left[cause] = path.position != before
++				require.Equal(t, left[cause], again)
++				dial.done()
++			}
++			require.Equal(t, mode.tunnel, left[io.EOF])
++			require.Equal(t, mode.tunnel, left[net.ErrClosed])
++		})
++	}
++}
 diff --git a/common/tls/reality_era_test.go b/common/tls/reality_era_test.go
 new file mode 100644
 index 000000000..161dd9ca4
@@ -2843,7 +3008,7 @@ index 93b2c4814..b2ab01a9c 100644
  	weights := utls.DefaultWeights
  	weights.TLSVersMax_Set_VersionTLS13 = 1
 diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
-index 52db6f5c2..722589f2a 100644
+index 52db6f5c2..e35f0c2a1 100644
 --- a/common/tls/utls_fallback.go
 +++ b/common/tls/utls_fallback.go
 @@ -4,7 +4,9 @@ package tls
@@ -3339,7 +3504,7 @@ index 52db6f5c2..722589f2a 100644
  	// no candidate that followed the refusal of the first one completed: it told nothing
  	f.sawRefused = false
  	f.outcome.failed(now, outcome)
-@@ -535,33 +642,60 @@ func (f *utlsFallback) cause() string {
+@@ -535,33 +642,62 @@ func (f *utlsFallback) cause() string {
  
  // utlsFallbackDial follows one dial: fingerprintDial.
  type utlsFallbackDial struct {
@@ -3359,7 +3524,9 @@ index 52db6f5c2..722589f2a 100644
 +	// local address says nothing, and the block detector is told by the dialer (the fallback off) or
 +	// not at all (through a tunnel).
 +	refusalsOnly bool
-+	path         *utlsFallbackPath
++	// the connections are made inside those of another outbound (closedHere)
++	tunnel bool
++	path   *utlsFallbackPath
  	// the candidate of the last attempt, and when its connection was made
  	position  int
  	connected time.Time
@@ -3404,7 +3571,7 @@ index 52db6f5c2..722589f2a 100644
  		if f.known || time.Now().Before(f.restUntil) {
  			f.access.Unlock()
  			return nil
-@@ -607,7 +741,11 @@ func (d *utlsFallbackDial) attempt(conn net.Conn) (Config, bool) {
+@@ -607,7 +743,11 @@ func (d *utlsFallbackDial) attempt(conn net.Conn) (Config, bool) {
  	f.access.Lock()
  	defer f.access.Unlock()
  	if d.path == nil {
@@ -3417,7 +3584,7 @@ index 52db6f5c2..722589f2a 100644
  	}
  	path := d.path
  	d.attempts++
-@@ -618,33 +756,41 @@ func (d *utlsFallbackDial) attempt(conn net.Conn) (Config, bool) {
+@@ -618,33 +758,41 @@ func (d *utlsFallbackDial) attempt(conn net.Conn) (Config, bool) {
  		path.position, path.resume = path.resume, -1
  	}
  	d.position = path.position
@@ -3471,7 +3638,7 @@ index 52db6f5c2..722589f2a 100644
  	}
  	f.known = true
  	f.store(path, now)
-@@ -687,15 +833,25 @@ func (d *utlsFallbackDial) recordAnswered(path *utlsFallbackPath, now time.Time)
+@@ -687,15 +835,25 @@ func (d *utlsFallbackDial) recordAnswered(path *utlsFallbackPath, now time.Time)
  	})
  }
  
@@ -3498,7 +3665,7 @@ index 52db6f5c2..722589f2a 100644
  		return
  	}
  	// of a dial that began with a candidate the path has left
-@@ -703,20 +859,33 @@ func (d *utlsFallbackDial) answered() {
+@@ -703,20 +861,33 @@ func (d *utlsFallbackDial) answered() {
  		return
  	}
  	first := path.worked&(1<<d.position) == 0
@@ -3535,7 +3702,7 @@ index 52db6f5c2..722589f2a 100644
  	if !path.suspected.IsZero() {
  		// On this or on another connection: what left the other ClientHello unanswered did
  		// not do so for the ClientHello alone.
-@@ -725,12 +894,17 @@ func (d *utlsFallbackDial) answered() {
+@@ -725,12 +896,17 @@ func (d *utlsFallbackDial) answered() {
  		f.warn("tls: ", name, " is answered after its ClientHello was not: a loss on the way, or something that does not choose by the ClientHello; the fallback rests for ", utlsFallbackRest)
  		return
  	}
@@ -3559,8 +3726,16 @@ index 52db6f5c2..722589f2a 100644
  }
  
  func (d *utlsFallbackDial) unanswered(destination M.Socksaddr) (bool, error) {
-@@ -787,8 +961,8 @@ func (d *utlsFallbackDial) failed(ctx context.Context, destination M.Socksaddr,
+@@ -785,10 +961,16 @@ func (d *utlsFallbackDial) failed(ctx context.Context, destination M.Socksaddr,
+ 	f := d.fallback
+ 	f.access.Lock()
  	defer f.access.Unlock()
++	if d.closedHere(err) {
++		// The server has said nothing of the ClientHello: what is known of it stays as it is, and the
++		// dial makes its connection again with the same one. Where only a refusal moves a dial on it ends,
++		// as one without a search.
++		return !d.refusalsOnly && ctx.Err() == nil && d.attempts < utlsFallbackAttempts
++	}
  	path := d.path
  	now := time.Now()
 -	var stranger *realityStrangerError
@@ -3570,7 +3745,7 @@ index 52db6f5c2..722589f2a 100644
  	if refused && d.position == 0 {
  		f.sawRefused = true
  	}
-@@ -800,18 +974,61 @@ func (d *utlsFallbackDial) failed(ctx context.Context, destination M.Socksaddr,
+@@ -800,18 +982,61 @@ func (d *utlsFallbackDial) failed(ctx context.Context, destination M.Socksaddr,
  		// tell the block detector the server is a new one.
  		f.sawRefused = false
  	}
@@ -3599,8 +3774,9 @@ index 52db6f5c2..722589f2a 100644
  	// a dial its caller has given up tells nothing of the ClientHello
 -	if !d.watched || ctx.Err() != nil || d.position != path.position || now.Before(path.restUntil) {
 +	if ctx.Err() != nil {
-+		return false
-+	}
+ 		return false
+ 	}
+-	if !refused && path.worked&(1<<d.position) != 0 {
 +	// Where only a refusal moves a dial on, one has begun the search or there is none. What the search
 +	// has come to is left whatever ends its handshake.
 +	if d.refusalsOnly && !refusal && path.refused == 0 {
@@ -3618,9 +3794,8 @@ index 52db6f5c2..722589f2a 100644
 +		}
 +	}
 +	if !d.watched || d.position != path.position || now.Before(path.restUntil) {
- 		return false
- 	}
--	if !refused && path.worked&(1<<d.position) != 0 {
++		return false
++	}
 +	if closed && path.worked&(1<<d.position) != 0 && (path.closed.IsZero() || !d.connected.After(path.closed)) {
 +		// The first time since it completed a handshake, or of a connection made before that. A server
 +		// that is restarted closes connections too, whatever the ClientHello: once more over a new one,
@@ -3637,7 +3812,7 @@ index 52db6f5c2..722589f2a 100644
  		// detector's: the list is not walked here, so nothing else would tell it
  		path.suspected = time.Time{}
  		if realityVerificationError(err) {
-@@ -829,39 +1046,47 @@ func (d *utlsFallbackDial) failed(ctx context.Context, destination M.Socksaddr,
+@@ -829,39 +1054,55 @@ func (d *utlsFallbackDial) failed(ctx context.Context, destination M.Socksaddr,
  	if path.last == d.position {
  		path.last = -1
  	}
@@ -3684,6 +3859,14 @@ index 52db6f5c2..722589f2a 100644
  
 -func (c *UTLSClientConfig) fingerprintDial() fingerprintDial {
 -	if c.fallback == nil {
++// closedHere tells a handshake whose connection this host closed, as it does with all it has when the
++// network changes (route.NetworkManager.ResetNetwork). The end the server makes is another error of a
++// socket: EOF, a reset, a broken pipe. Not inside the connection of another outbound, where protocols
++// report a stream that the far side has ended the same way (WrapQUIC and WrapH2 of sing's baderror).
++func (d *utlsFallbackDial) closedHere(err error) bool {
++	return !d.tunnel && !realityVerificationError(err) && (errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed))
++}
++
 +// connectionEnded tells a handshake that ended with its connection: no alert, no timeout.
 +func connectionEnded(err error) bool {
 +	return E.IsClosed(err) || errors.Is(err, io.ErrUnexpectedEOF)
@@ -3700,7 +3883,7 @@ index 52db6f5c2..722589f2a 100644
  		configuration: func(candidate utlsFallbackCandidate) Config {
  			attempt := *c
  			attempt.id = candidate.id
-@@ -871,33 +1096,31 @@ func (c *UTLSClientConfig) fingerprintDial() fingerprintDial {
+@@ -871,33 +1112,32 @@ func (c *UTLSClientConfig) fingerprintDial() fingerprintDial {
  	}
  }
  
@@ -3717,6 +3900,7 @@ index 52db6f5c2..722589f2a 100644
 +		fallback:     f,
 +		serverName:   e.uClient.ServerName(),
 +		refusalsOnly: tunnel || !f.enabled,
++		tunnel:       tunnel,
 +		other:        -1,
  		configuration: func(candidate utlsFallbackCandidate) Config {
  			uClient := *e.uClient

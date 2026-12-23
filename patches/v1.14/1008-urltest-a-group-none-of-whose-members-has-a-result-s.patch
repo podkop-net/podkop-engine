@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FiyeroT <me@fiyero.xyz>
 Date: Tue, 22 Dec 2026 22:41:43 +0300
-Subject: [PATCH] urltest: a group none of whose outbounds answers stays on the
- one in use and looks for another
+Subject: [PATCH] urltest: a group none of whose members has a result stays on
+ the one in use and looks for another
 
 While no member had a test result, a group with a download test sent every connection
 through the plain choice, the first of its list, and went on showing the member it had been
@@ -15,7 +15,9 @@ outages. The tests that find an outbound soon (urltest_fallen.go) ran only for a
 was on a fallback.
 
 - The connections stay with the member in use, for TCP and for UDP each with its own, until
-  another has a result. The plain choice is left for a group that has selected nothing yet.
+  another member has a result. With a download test they go by that result at once; that of a
+  direct fallback, which answers first when a line is back, waits since 1021. The plain choice is
+  left for a group that has selected nothing yet.
 - The outbounds are tested one at a time while connections come, as those of a group on a
   fallback are, also when the choice is an outbound without a result: that one first, then
   the others. Not before a round has tested the members, and not in a group of one outbound.
@@ -41,6 +43,8 @@ round. A test of a server that is silent ends after the connect timeout, one of 
 connection and then says nothing after the time limit of a test, 15 s, and after tests that fail at
 once the next one waits up to as long. Up to 7.1 s were measured with two silent servers, 16.5 and
 21.8 s with servers that refused every connection.
+These tests take none of the four places of the rounds and each group makes its own, one at a time: as many
+run at once as groups without a result are in use. What ten of them cost a slow router was not measured.
 
 The pace tests (TestFallenGroupPace, TestGroupWithoutFallbackPace) measure from the moment before the
 first connection, which no delay of a busy machine can shorten: with the race detector, 8 processes at
@@ -52,13 +56,14 @@ Pdk-Zone: groups
 Pdk-Layer: 10
 ---
  docs/configuration/outbound/urltest.md        |   4 +
+ docs/configuration/outbound/urltest.zh.md     |   3 +
  protocol/group/urltestgroup/urltest.go        |   6 +-
  protocol/group/urltestgroup/urltest_choice.go |  24 +-
  .../group/urltestgroup/urltest_choice_test.go | 122 +++++++-
  .../group/urltestgroup/urltest_download.go    |   7 +-
  protocol/group/urltestgroup/urltest_fallen.go | 111 ++++---
  .../group/urltestgroup/urltest_fallen_test.go | 272 +++++++++++++++---
- 7 files changed, 464 insertions(+), 82 deletions(-)
+ 8 files changed, 467 insertions(+), 82 deletions(-)
 
 diff --git a/docs/configuration/outbound/urltest.md b/docs/configuration/outbound/urltest.md
 index 13b107ebc..d4b5ac2dc 100644
@@ -75,6 +80,20 @@ index 13b107ebc..d4b5ac2dc 100644
  #### tolerance
  
  The test tolerance in milliseconds. `50` will be used if empty.
+diff --git a/docs/configuration/outbound/urltest.zh.md b/docs/configuration/outbound/urltest.zh.md
+index 2cebedb08..0050d4de2 100644
+--- a/docs/configuration/outbound/urltest.zh.md
++++ b/docs/configuration/outbound/urltest.zh.md
+@@ -65,6 +65,9 @@
+ 
+ 测试间隔。 默认使用 `3m`。
+ 
++当 `outbounds` 均未通过最近一次测试时，连接会留在正在使用的成员上，或转到备用出站；只要有连接到来，
++就会在两轮测试之间继续测试 `outbounds`，每次一个，直到其中一个有响应（podkop-engine）。
++
+ #### tolerance
+ 
+ 以毫秒为单位的测试容差。 默认使用 `50`。
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
 index 55c95bcf4..4b48b5725 100644
 --- a/protocol/group/urltestgroup/urltest.go

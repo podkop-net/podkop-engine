@@ -23,15 +23,20 @@ its result. A balance is not touched: its members come into use together.
 Checked: TestSelectionKeepsAnAnsweringMemberFromOldResults and TestSelectionComparesTheResultsOfALongRound,
 which fail with the condition or the case of the long round taken out.
 
+Since r35, docs: urltest: the Chinese page says when a member is not left
+
+As the English one. Only the page changes.
+
 Pdk-Patch: 1016
 Pdk-Feature: urltest-old-results
 Pdk-Zone: groups
 Pdk-Layer: 10
 ---
  docs/configuration/outbound/urltest.md        |   3 +
+ docs/configuration/outbound/urltest.zh.md     |   3 +
  protocol/group/urltestgroup/urltest.go        |  28 ++++-
  .../group/urltestgroup/urltest_guard_test.go  | 111 ++++++++++++++++++
- 3 files changed, 140 insertions(+), 2 deletions(-)
+ 4 files changed, 143 insertions(+), 2 deletions(-)
  create mode 100644 protocol/group/urltestgroup/urltest_guard_test.go
 
 diff --git a/docs/configuration/outbound/urltest.md b/docs/configuration/outbound/urltest.md
@@ -48,6 +53,20 @@ index d4b5ac2dc..77fce58d0 100644
  #### idle_timeout
  
  The idle timeout. `30m` will be used if empty.
+diff --git a/docs/configuration/outbound/urltest.zh.md b/docs/configuration/outbound/urltest.zh.md
+index 0050d4de2..b26f1ab58 100644
+--- a/docs/configuration/outbound/urltest.zh.md
++++ b/docs/configuration/outbound/urltest.zh.md
+@@ -72,6 +72,9 @@
+ 
+ 以毫秒为单位的测试容差。 默认使用 `50`。
+ 
++正在使用的出站有响应时，不会切换到最近一次测试比它的早超过 `interval` 加 15 秒的出站：
++这样的延迟不是同一时间测得的（podkop-engine）。
++
+ #### idle_timeout
+ 
+ 空闲超时。默认使用 `30m`。
 diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
 index 4b48b5725..36abb22de 100644
 --- a/protocol/group/urltestgroup/urltest.go

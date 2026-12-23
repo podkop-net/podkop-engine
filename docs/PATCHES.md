@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.10` plus the 95 patches of `patches/v1.14`: the commit
-`c32bd4c90a9a07f3d550b9d623f36dea85e96414` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.10` plus the 96 patches of `patches/v1.14`: the commit
+`b53d7f2232f982e456f79963ab99cf79ffb2d824` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -24,7 +24,7 @@ The series was cut again after r34: 18 patches went into the patch of their feat
 sat in the patch of another feature moved home. That step changed no byte of what the series gives:
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
-library (cronet-go), and twenty new features came: 1001 to 1020.
+library (cronet-go), and twenty-one new features came: 1001 to 1021.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -38,7 +38,7 @@ library (cronet-go), and twenty new features came: 1001 to 1020.
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1020 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1008, 1010, 1016–1020); same form as 05 |
+| 10 | 1001–1021 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1008, 1010, 1016–1021); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -62,7 +62,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.10 — 95 patches
+## 1.14.10 — 96 patches
 
 ### Layer 00: build
 
@@ -713,7 +713,8 @@ small features are whole in this layer and follow the list.
   use, and the search of `urltest_fallen.go` runs without a fallback too. 1016: the member in use is
   not left for one with a result of another time. 1017: a member that passed any test no longer rests
   from the rounds. 1018: a member tested out of turn. 1020: a group leaves its fallback at the first
-  result, not at the end of the round. 1010 changes a log line of 0905.
+  result that leads back, not at the end of the round. 1021: after an outage a direct fallback waits for the
+  test of the outbound in use. 1010 changes a log line of 0905.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -1694,11 +1695,12 @@ earlier run and says so.
   AES-128-GCM. The speed of an SSH server through such a router was not measured. In containers OpenSSH
   10.0 took ChaCha20-Poly1305 of the mipsle program under qemu, and AES-GCM of a CPU with AES.
 
-#### 1008 urltest: a group none of whose outbounds answers stays on the one in use and looks for another
-`urltest-no-result` · since r35 · [patch](../patches/v1.14/1008-urltest-a-group-none-of-whose-outbounds-answers-stay.patch)
+#### 1008 urltest: a group none of whose members has a result stays on the one in use and looks for another
+`urltest-no-result` · since r35 · [patch](../patches/v1.14/1008-urltest-a-group-none-of-whose-members-has-a-result-s.patch)
 - With the download check on (the default of the packages) and no fallback that answers, a group without a
   single result sent every connection to the first of its list, while it named the one in use. Now the
-  connections stay with the member in use, TCP and UDP each with its own.
+  connections stay with the member in use, TCP and UDP each with its own, until another member has a result.
+  That of a direct fallback, which answers first when a line is back, waits since 1021.
 - The search of `urltest_fallen.go` (0410, r31), one outbound at a time while connections come, runs in
   such a group too, from the member in use on: not before the first round has ended, and not in a group
   of one outbound. After an outage that a round ended, the next search begins anew.
@@ -1707,7 +1709,8 @@ earlier run and says so.
   4.8 to 56.3 s, 0.1 to 0.8 s now.
 - The price: when the member in use stays dead and the first of the list returns, r34 was there at once,
   and now it takes the search 0 to 7.1 s (16.5 and 21.8 s in two runs with servers that refuse). In an
-  outage a group makes about 13 tests a minute while connections come; it made 2.4. No router.
+  outage a group makes about 13 tests a minute while connections come; it made 2.4. Each group in use makes its
+  own, beside the four places of the rounds; what many groups cost a slow router was not measured. No router.
 
 #### 1009 sharelink: a VMess link that names no packet encoding gets XUDP
 `decode-link` · since r35 · [patch](../patches/v1.14/1009-sharelink-a-VMess-link-that-names-no-packet-encoding.patch)
@@ -1830,8 +1833,9 @@ earlier run and says so.
 - Speed on those VMs, against r34: one download on a line of 50 and 100 ms 5 to 27 % faster with 256 and 512
   MB, 4 % slower with 640 MB at 50 ms, the same with 1 and 2 GB; without delay 13 % slower (512 MB). CPU a GB
   of one download: 5 to 19 % more with 256 and 512 MB.
-- Limits: 300 open connections still fill a server that allows 250 on one. Several NaiveProxy outbounds
-  each take their part of the memory. No MIPS or ARM router was measured.
+- Limits: 300 open connections still fill a server that allows 250 on one. Every NaiveProxy outbound has
+  windows of its own, chosen as if it were the only one, and nothing bounds their sum: all of the above was
+  measured with one server. No MIPS or ARM router was measured.
 
 #### 1016 urltest: a member in use that answers is not left for one with a result of another time
 `urltest-old-results` · since r35 · [patch](../patches/v1.14/1016-urltest-a-member-in-use-that-answers-is-not-left-for.patch)
@@ -1839,7 +1843,7 @@ earlier run and says so.
   hours old, and the group left the server in use for one nobody had tested since. A result older than that of
   the member in use by more than an interval and 15 s is no longer set against it. A round of many members
   that takes longer than that counts by its beginning.
-- 1016 to 1020 were tested by unit tests in containers.
+- 1016 to 1021 were tested by unit tests in containers.
 
 #### 1017 urltest: a member that passed a test outside the rounds rests from them no more
 `urltest-rest-ends` · since r35 · [patch](../patches/v1.14/1017-urltest-a-member-that-passed-a-test-outside-the-roun.patch)
@@ -1869,16 +1873,39 @@ earlier run and says so.
 - No test follows when no DNS server replied to the lookup of the server's name (`*dialer.UnansweredError`,
   `common/dialer`). The answer of the request itself is the same, and so is the test of a whole group.
 
-#### 1020 urltest: a group leaves its fallback at the first result, not at the end of the round
+#### 1020 urltest: a group leaves its fallback at the first result that leads back, not at the end of the round
 `urltest-first-result` · since r35 · [patch](../patches/v1.14/1020-urltest-a-group-leaves-its-fallback-at-the-first-res.patch)
 - A round waits for the members that do not answer, up to 30 s for each, four at a time, and the group chose
   at its end. In a container a group sent 46 requests past its servers, through a direct fallback, in the 45 s
   after a server had answered again.
-- A group on a fallback, or on a member that was found down, now selects at the first result of one of its
-  outbounds or of a better fallback, and the groups above it do the same. The first result of a fallback
-  moves nothing: after an outage a direct fallback answers first, and it takes no connections before the
-  outbounds have had their test, at the end of the round. In the unit tests the change comes within 3 s;
-  the 45 s were not measured again.
+- A group on a fallback, or on a member that was found down, now selects at the first result that leads it
+  back: of one of its outbounds, or of a fallback before the one it is on. The groups above it do the same, and
+  so does each of the groups that wait for one test of a server they share. The first result of any other
+  fallback has nobody select.
+- This selection comes before the other members had their test. So what is still open through the outbound the
+  group leaves is not closed as silent before that one had its test, in this round or, when a test of another
+  group or of a client found the way back, in the next; and UDP does not go to a fallback because a server
+  without UDP answered first. Neither waits for a member the rounds pass over.
+- Not changed here: a connection that fails in the round, the next tick, and with the download check each new
+  connection could still go to a direct fallback that answered first, as in r34. See 1021.
+- In the unit tests the change comes within 3 s; the 45 s were not measured again.
+
+#### 1021 urltest: after an outage a direct fallback waits for the test of the outbound in use
+`urltest-direct-turn` · since r35 · [patch](../patches/v1.14/1021-urltest-after-an-outage-a-direct-fallback-waits-for-.patch)
+- After an outage a direct fallback answers before any server. A group still on a server without a result sent
+  its connections through it until the first server had answered: with the download check on (the default of
+  the packages) all new ones, without it after a connection failed in that round, or with the next tick. r34 did
+  the same.
+- Now it is taken only when the outbound in use has failed its test in the round. That is a server, a fallback
+  that is one, or an interface: a direct outbound with options, as a VPN is one. A group on block after the direct
+  fallback waits for the server it went through last. The outbound in use and the direct fallbacks are tested
+  first and take none of the four places; the wait is 15 s at most, and does not last for the other servers.
+  Fallbacks that are servers, and block, do not wait.
+- Not covered: a group that went to its direct fallback in the outage, as it does when connections through its
+  server fail then and nothing comes after that fallback. It stays there until the first server answers, as in r34.
+- The price: a group whose server is really dead, and in which nothing has answered for a while, reaches its
+  direct fallback up to 15 s later. A direct fallback bound to an interface waits too. Unit tests only; the load on
+  a slow router was not measured.
 
 ## 1.12.25 — 2 patches
 
@@ -1981,7 +2008,8 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `urltest-rest-ends` | 1017 | a member that passed any test is back in the rounds |
 | `urltest-test-member` | 1018 | one member tested out of turn; `RoundsRun`, `ExtraRound` |
 | `clash-api-group-test` | 1019 | a client's failed delay test takes no result away, the group tests |
-| `urltest-first-result` | 1020 | a group leaves its fallback at the first result |
+| `urltest-first-result` | 1020 | a group leaves its fallback at the first result that leads back |
+| `urltest-direct-turn` | 1021 | after an outage a direct fallback waits for the test of the outbound in use |
 
 ## Retired numbers
 

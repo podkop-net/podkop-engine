@@ -88,6 +88,11 @@ Since r33:
   its rounds stop idle_timeout after it was made, and nothing then saw its
   member die or the outbounds come back.
 
+Since r35, docs: urltest: the Chinese page has fallbacks and download_url
+
+The English page has had both since they came; the Chinese one had neither the fields nor their
+place in the structure. Only the page changes.
+
 Pdk-Feature: urltest
 Pdk-Zone: groups
 Pdk-Layer: 04
@@ -103,6 +108,7 @@ Pdk-Patch: 0410
  common/urltest/urltest.go                     |   63 +-
  daemon/started_service.go                     |    3 +-
  docs/configuration/outbound/urltest.md        |   34 +
+ docs/configuration/outbound/urltest.zh.md     |   31 +
  experimental/clashapi/api_meta_group.go       |    4 +-
  experimental/clashapi/proxies.go              |   56 +-
  include/registry.go                           |    1 +
@@ -151,7 +157,7 @@ Pdk-Patch: 0410
  protocol/group/urltestgroup/urltest_use.go    |   59 +
  .../group/urltestgroup/urltest_use_test.go    |  325 +++++
  route/network.go                              |    9 +
- 58 files changed, 12836 insertions(+), 30 deletions(-)
+ 59 files changed, 12867 insertions(+), 30 deletions(-)
  create mode 100644 common/urltest/download.go
  create mode 100644 common/urltest/download_test.go
  create mode 100644 common/urltest/history_detail.go
@@ -1676,6 +1682,60 @@ index f4b3b0aa8..13b107ebc 100644
  #### interval
  
  The test interval. `3m` will be used if empty.
+diff --git a/docs/configuration/outbound/urltest.zh.md b/docs/configuration/outbound/urltest.zh.md
+index 4372298af..2cebedb08 100644
+--- a/docs/configuration/outbound/urltest.zh.md
++++ b/docs/configuration/outbound/urltest.zh.md
+@@ -10,7 +10,12 @@
+     "proxy-b",
+     "proxy-c"
+   ],
++  "fallbacks": [
++    "backup-a",
++    "backup-b"
++  ],
+   "url": "",
++  "download_url": "",
+   "interval": "",
+   "tolerance": 50,
+   "idle_timeout": "",
+@@ -26,10 +31,36 @@
+ 
+ 用于测试的出站标签列表。
+ 
++#### fallbacks
++
++!!! info "podkop-engine r10"
++
++备用出站的标签列表，当 `outbounds` 中没有可用的出站时按此顺序使用。
++
++备用出站与 `outbounds` 一起在每个测试间隔进行测试。该组按容差选择 `outbounds` 中最快的出站；只有当它们都未通过测试时，
++才选择列表中第一个通过测试的备用出站，而不考虑延迟。一旦 `outbounds` 中有出站重新通过测试，该组就会回到它。
++在组成员列表（Clash API 的 `all`）中，备用出站排在 `outbounds` 之后。启用下载测试（`download_url`）时，
++与其他出站一样，备用出站需先通过下载测试，该组才会切换到它。
++
++备用出站不能与 `outbounds` 或 `fallbacks` 中的标签重复。
++
+ #### url
+ 
+ 用于测试的链接。默认使用 `https://www.gstatic.com/generate_204`。
+ 
++#### download_url
++
++!!! info "podkop-engine r10"
++
++下载测试的 URL。该组在切换到某个成员之前，会通过该成员从此 URL 下载 64 KiB；下载中途停止的成员会被跳过，直到它有下一次测试结果。
++此 URL 必须提供至少 64 KiB 的内容，或声明更短的长度。
++
++| 值                  | 下载测试                                                       |
++|--------------------|------------------------------------------------------------|
++| （未设置）              | 使用环境变量 `SING_BOX_URLTEST_DOWNLOAD_URL` 中的 URL，没有该变量时关闭 |
++| `""`               | 对此组关闭                                                      |
++| `http`/`https` URL | 使用此 URL                                                    |
++
+ #### interval
+ 
+ 测试间隔。 默认使用 `3m`。
 diff --git a/experimental/clashapi/api_meta_group.go b/experimental/clashapi/api_meta_group.go
 index 725f37288..299a0804a 100644
 --- a/experimental/clashapi/api_meta_group.go

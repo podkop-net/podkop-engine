@@ -60,6 +60,28 @@ path. With 50, 100 and 200 ms added to the round trip a download ran at 70,
 5.0 MB/s with 1 MiB; without the delay at 165-233 MB/s with any of them. An
 MT7621 relays 2-3 MB/s through TLS.
 
+Since r35, xhttp: a system with no memory left gets the least window, not the library's
+
+sing's memory.Available is 0 in two cases: the memory is not known, and nothing is left of it. The
+window of a download took both for the first, so a connection opened while MemAvailable stood at 0 (for 14
+to 176 s on a VM with 128 MB while downloads were paused) got the 4 MiB of HTTP/2's
+library, or the 6 MiB of HTTP/3's, and kept them for its life. It gets 1 MiB now, as the smallest
+routers do; where the memory cannot be read the library's window stays. The outbound of naive has the
+same rule.
+
+The row of TestStreamWindowByAvailableMemory that held the fault says which of the two cases it is, and
+there is one for the other. It fails with the rule before.
+
+Since r35, xhttp: the test of the window asks what a connection gets with no memory left
+
+TestStreamWindowByAvailableMemory held the rule for "known, and nothing left" in the function knownMemory
+alone. The line that puts it between sing's memory package and the window was in the variable the test
+replaces, so with that line gone a connection got the library's window again and the test passed.
+
+The variable is now what sing gives, the bytes and whether they are known, and the test asks
+streamWindow for both cases. What a connection gets does not change. The test fails when streamWindow takes
+the bytes without the rule.
+
 Pdk-Feature: xhttp
 Pdk-Zone: protocols
 Pdk-Layer: 03
@@ -97,9 +119,9 @@ Pdk-Patch: 0306
  transport/v2rayxhttp/server_test.go        | 395 ++++++++++++++
  transport/v2rayxhttp/upload.go             | 351 ++++++++++++
  transport/v2rayxhttp/upload_end_test.go    |  81 +++
- transport/v2rayxhttp/window.go             |  60 ++
- transport/v2rayxhttp/window_test.go        |  83 +++
- 34 files changed, 6393 insertions(+)
+ transport/v2rayxhttp/window.go             |  74 +++
+ transport/v2rayxhttp/window_test.go        |  89 +++
+ 34 files changed, 6413 insertions(+)
  create mode 100644 common/tls/quic_config.go
  create mode 100644 common/tls/utls_quic.go
  create mode 100644 option/v2ray_xhttp.go
@@ -6579,10 +6601,10 @@ index 000000000..0f828e3fb
 +}
 diff --git a/transport/v2rayxhttp/window.go b/transport/v2rayxhttp/window.go
 new file mode 100644
-index 000000000..9cc0e2a5a
+index 000000000..b75e6b5cb
 --- /dev/null
 +++ b/transport/v2rayxhttp/window.go
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,74 @@
 +package v2rayxhttp
 +
 +import (
@@ -6625,8 +6647,22 @@ index 000000000..9cc0e2a5a
 +	windowRounds = 64 * 1024
 +)
 +
-+// availableMemory is sing's memory.Available, a variable for the tests.
-+var availableMemory = memory.Available
++// systemMemory is what the system can still give, and whether that is known; a variable for the tests.
++var systemMemory = func() (available uint64, known bool) {
++	return memory.Available(), memory.AvailableAvailable()
++}
++
++// knownMemory tells "nothing left" from "not known": memory.Available is 0 for both. The kernel cuts
++// MemAvailable off at 0, where it stood for 14 to 176 s on a VM with 128 MB while downloads were paused
++// (route/conn_guard_linux.go), and a container that has used up its limit, page cache included, has 0 too.
++// A connection opened then has to have the least window, not the library's: it keeps it for its life.
++// The outbound of naive has the same rule (protocol/naive/receive_window.go).
++func knownMemory(available uint64, known bool) uint64 {
++	if known {
++		return max(available, 1)
++	}
++	return available
++}
 +
 +// windowFor is the window for a system that can still give available bytes; 0, the window
 +// of the library, when that is not known.
@@ -6641,14 +6677,14 @@ index 000000000..9cc0e2a5a
 +
 +// streamWindow is the window of a stream of a connection opened now.
 +func streamWindow() int {
-+	return windowFor(availableMemory())
++	return windowFor(knownMemory(systemMemory()))
 +}
 diff --git a/transport/v2rayxhttp/window_test.go b/transport/v2rayxhttp/window_test.go
 new file mode 100644
-index 000000000..0e18f1289
+index 000000000..72d7dc90a
 --- /dev/null
 +++ b/transport/v2rayxhttp/window_test.go
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,89 @@
 +package v2rayxhttp
 +
 +import (
@@ -6665,22 +6701,28 @@ index 000000000..0e18f1289
 +)
 +
 +// The window follows the memory the system can still give: 1 MiB at the least, the
-+// library's 4 MiB at the most, a 32nd of it between; unknown memory leaves the library's.
-+// It is taken when a connection is opened.
++// library's 4 MiB at the most, a 32nd of it between; unknown memory leaves the library's, no memory
++// left does not. It is taken when a connection is opened.
 +func TestStreamWindowByAvailableMemory(t *testing.T) {
 +	const kB = 1024
-+	require.Equal(t, 0, windowFor(0))
++	require.Equal(t, 0, windowFor(knownMemory(0, false)), "not known: the library's")
++	require.Equal(t, 1<<20, windowFor(knownMemory(0, true)), "known, and nothing left")
 +	require.Equal(t, 1<<20, windowFor(17768*kB), "an x86 VM with 128 MB: 18 MB available")
 +	require.Equal(t, 1728*kB, windowFor(55296*kB), "an MT7621 VM with 128 MB: 54 MB available")
 +	require.Equal(t, 4<<20, windowFor(140*1024*kB), "a VM with 256 MB: 140 MB available")
 +	require.Zero(t, windowFor(80*1024*kB)%(64*kB))
 +
-+	defer func(read func() uint64) { availableMemory = read }(availableMemory)
-+	available := uint64(256 << 20)
-+	availableMemory = func() uint64 { return available }
++	defer func(read func() (uint64, bool)) { systemMemory = read }(systemMemory)
++	available, known := uint64(256<<20), true
++	systemMemory = func() (uint64, bool) { return available, known }
 +	require.Equal(t, 4<<20, streamWindow())
 +	available = 40 << 20
 +	require.Equal(t, 1280*kB, streamWindow(), "the memory of the moment")
++	// what a connection asks for has to keep the two cases apart, not only knownMemory
++	available = 0
++	require.Equal(t, 1<<20, streamWindow(), "nothing left when the connection is opened")
++	known = false
++	require.Equal(t, 0, streamWindow(), "not known when the connection is opened")
 +}
 +
 +// A download nobody reads stops at the window of its stream: 1 MiB when it is set so, the

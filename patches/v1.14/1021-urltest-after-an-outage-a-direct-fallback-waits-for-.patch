@@ -1,0 +1,1487 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 07:45:04 +0300
+Subject: [PATCH] urltest: after an outage a direct fallback waits for the test
+ of the outbound in use
+
+After an outage of the line, or a start before the uplink is there, nothing in a group has a result and
+the group is on the outbound it had. The line is back, a round begins, and a direct fallback answers first, having
+the shortest way. The group stayed on its outbound (1020), and the connections went past the servers all the
+same, in three ways, all of them in r34 too:
+
+- with a download test, the default of podkop, every new connection goes by the best result while
+  the outbound in use has none (choose);
+- a connection that fails in that round, begun in the outage mostly, has the group select;
+- so does the tick of the next interval, when the round lasts that long.
+
+Now a direct fallback is not taken, by a selection or by a connection, before the outbound in use has
+had its test in the round. The wait is for that one test, so that whoever has only dead servers does not wait
+for a long list of silent ones:
+
+- The outbound in use and the direct fallbacks are tested first and take none of the four places. A test
+  of them that waits for a place in the round of another group stops waiting for it. A group without a direct
+  fallback tests its outbound in use first in the same way: it may be the tier of a rule that has one.
+- When the test fails and the fallback answers, the group selects at once, not at the end of the round.
+- The wait ends after 15 s, the time limit of a test, whatever the test does: a server that fails with
+  two URLs takes longer, and so does a group in the place of a server. An outbound that the round passes over,
+  as it stayed down, is not waited for.
+- When a test of another group found that the fallback answers, the next connection has a round begin.
+- A server that answers first but is held for its download may be taken meanwhile, as before. The direct
+  fallback, which comes before such a server, waits for the outbound the round began with all the same.
+
+What is waited for is the outbound in use: a server, a fallback that is a server or a group of them, or an
+interface. An interface, the VPN of a rule, is a direct outbound too, bound to it or with a mark; a plain one has no
+options and says so (dialer.DirectDialer). On block, with the direct fallback before it in the list, it is the
+server the group went through last: connections in an outage take a group from the server to the direct
+fallback and from there to block.
+
+What does not wait: a group that is on its direct fallback already, as in every version before. That is where
+connections in an outage take a group with nothing after the direct fallback, so for it nothing changes: until
+the first server answers its connections go directly. A server that dies while the fallback answers is left at
+once. Fallbacks that are servers, and block, are not held back.
+
+The price: when nothing in the group answered for a while and its server is really dead, the
+connections go to the direct fallback one test later than before, up to 15 s with a silent server. A direct
+fallback that is bound to an interface waits like any other: it may be another line of the provider.
+
+Checked: urltest_turn_test.go, at ChooseOutbound and at the dials, with a download test and without.
+Unit tests only. In a model of an outage with a connection each 5 ms, a server that answers 300 ms after the
+line is back, and the fallbacks Directly and Block: 0 connections past the server; r34 51 with a download test and
+0 without.
+
+Pdk-Patch: 1021
+Pdk-Feature: urltest-direct-turn
+Pdk-Zone: groups
+Pdk-Layer: 10
+---
+ docs/configuration/outbound/urltest.md        |   7 +
+ docs/configuration/outbound/urltest.zh.md     |   6 +
+ protocol/group/urltestgroup/urltest.go        |  54 +-
+ .../group/urltestgroup/urltest_box_test.go    |  23 +
+ protocol/group/urltestgroup/urltest_choice.go |   3 +-
+ .../group/urltestgroup/urltest_download.go    |   7 +
+ protocol/group/urltestgroup/urltest_fallen.go |  17 +-
+ protocol/group/urltestgroup/urltest_member.go |   4 +
+ protocol/group/urltestgroup/urltest_one.go    |   2 +-
+ protocol/group/urltestgroup/urltest_probe.go  |  19 +-
+ .../urltestgroup/urltest_stranded_test.go     |   4 +
+ protocol/group/urltestgroup/urltest_turn.go   | 281 ++++++++
+ .../group/urltestgroup/urltest_turn_test.go   | 669 ++++++++++++++++++
+ 13 files changed, 1075 insertions(+), 21 deletions(-)
+ create mode 100644 protocol/group/urltestgroup/urltest_turn.go
+ create mode 100644 protocol/group/urltestgroup/urltest_turn_test.go
+
+diff --git a/docs/configuration/outbound/urltest.md b/docs/configuration/outbound/urltest.md
+index 77fce58d0..2c8f2248b 100644
+--- a/docs/configuration/outbound/urltest.md
++++ b/docs/configuration/outbound/urltest.md
+@@ -44,6 +44,13 @@ its test again, the group returns to it. The fallbacks follow the outbounds in t
+ group members (Clash API `all`). With the download test (`download_url`), a fallback passes it
+ before the group switches to it, as an outbound does.
+ 
++After an outage of the line a `direct` fallback answers before any server can. A group that is still on an
++outbound without a result, or on a `block` fallback after the `direct` one, does not use it until that
++outbound, or the last one it used, has been tested too: when that test fails, or after 15 s at most, connections
++go to the fallback (podkop-engine r35). A group that went to the `direct` fallback in the outage, as it does
++when connections through its outbound fail then, stays there, and returns with the first outbound that
++answers. Fallbacks of other types are not held back.
++
+ A fallback may not repeat a tag of `outbounds` or of `fallbacks`.
+ 
+ #### url
+diff --git a/docs/configuration/outbound/urltest.zh.md b/docs/configuration/outbound/urltest.zh.md
+index b26f1ab58..fc51cce06 100644
+--- a/docs/configuration/outbound/urltest.zh.md
++++ b/docs/configuration/outbound/urltest.zh.md
+@@ -42,6 +42,12 @@
+ 在组成员列表（Clash API 的 `all`）中，备用出站排在 `outbounds` 之后。启用下载测试（`download_url`）时，
+ 与其他出站一样，备用出站需先通过下载测试，该组才会切换到它。
+ 
++线路中断并恢复后，`direct` 备用出站总是先于任何服务器作出响应。如果该组此时仍停留在没有测试结果的出站上，
++或停留在列表中位于 `direct` 之后的 `block` 备用出站上，则在该出站（对 `block` 而言，是该组此前最后使用的出站）也完成测试之前，
++不会使用 `direct` 备用出站：该测试失败后，或最多 15 秒后，连接才会转到它（podkop-engine r35）。
++如果该组在中断期间已经转到 `direct` 备用出站（经由其出站的连接在中断期间失败时就会如此），则会留在那里，
++直到第一个出站有响应时返回。其他类型的备用出站不受此限制。
++
+ 备用出站不能与 `outbounds` 或 `fallbacks` 中的标签重复。
+ 
+ #### url
+diff --git a/protocol/group/urltestgroup/urltest.go b/protocol/group/urltestgroup/urltest.go
+index f77126cfa..7742440f8 100644
+--- a/protocol/group/urltestgroup/urltest.go
++++ b/protocol/group/urltestgroup/urltest.go
+@@ -385,6 +385,7 @@ type URLTestGroup struct {
+ 	running                      atomic.Int64  // when the round that runs now began, since epoch; 0: none runs (testDue)
+ 	silenced                     atomic.Int64  // when a test out of turn last found a member silent that had answered, since epoch (ExtraRound)
+ 	roundDone                    atomic.Bool   // a round has tested the members (see selectAmong)
++	wholeRound                   atomic.Int64  // when the last round that was not cut short ended, since epoch (directWaits)
+ 	blockRetry                   time.Duration // the delay of the round retryBlock armed last; under updateAccess
+ 	blockRetryTimer              *time.Timer   // that round while it waits; under updateAccess
+ 	selectedOutboundTCP          common.TypedValue[adapter.Outbound]
+@@ -596,7 +597,8 @@ func (g *URLTestGroup) Select(network string) (adapter.Outbound, bool) {
+ // outbounds is chosen, by the tolerance, the member in use by the least of its recent delays
+ // (inUseHistory); only when none of them is a candidate, the first fallback that is, in the
+ // order of the list. A member in use that answers is not left for one whose result is of another
+-// time (oldestRival).
++// time (oldestRival). An outbound in use that was found down is not left for a direct fallback before
++// it has had its test (urltest_turn.go): there is no candidate then.
+ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history *adapter.URLTestHistory) bool) (adapter.Outbound, bool) {
+ 	var minDelay uint16
+ 	var minOutbound adapter.Outbound
+@@ -609,6 +611,7 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+ 	case N.NetworkUDP:
+ 		selected = g.selectedOutboundUDP.Load()
+ 	}
++	turn := g.directTurn(network) // before the results
+ 	var oldest time.Time
+ 	// a fallback in use holds back no outbound: it is chosen only while none is a candidate
+ 	if selected != nil && !g.isFallback(selected) {
+@@ -661,6 +664,10 @@ func (g *URLTestGroup) selectAmong(network string, skip func(tag string, history
+ 			if history == nil || (skip != nil && skip(tag, history)) {
+ 				continue
+ 			}
++			if g.directWaits(turn, network, detour, history.Time) {
++				// nor is one after it taken in its place: the choice stays
++				break
++			}
+ 			return detour, true
+ 		}
+ 		// the plain choice: the first outbound for the network, or, without one, fallback
+@@ -838,10 +845,21 @@ func (g *URLTestGroup) urlTestMembers(ctx context.Context, members []adapter.Out
+ 	}()
+ 	// the members that stay down rest from the periodic rounds (urltest_dead.go)
+ 	members = g.withoutResting(members, force)
+-	result := urlTestOutboundsOf(ctx, g, g.outbound, g.history, g.logger, members, roundPlan(g.links, g.interval, time.Now()), g.interval, force, wait, concurrency, probeSlots)
++	// what the group waits for comes first (urltest_turn.go)
++	first := g.testedFirst(members)
++	if len(first) > 0 {
++		g.fallen.waiting.Store(true)
++		timer := time.AfterFunc(g.fallen.turn, g.waitOver)
++		defer func() {
++			timer.Stop()
++			g.fallen.waiting.Store(false)
++		}()
++	}
++	result := urlTestOutboundsOf(ctx, g, g.outbound, g.history, g.logger, first, members, roundPlan(g.links, g.interval, time.Now()), g.interval, force, wait, concurrency, probeSlots)
+ 	if ctx.Err() == nil {
+ 		// a round cut short (a delay test of the Clash API that timed out) tested only some
+ 		g.roundDone.Store(true)
++		g.wholeRound.Store(int64(g.now()))
+ 		g.countDead(members)
+ 	}
+ 	return result, nil
+@@ -862,6 +880,8 @@ type urlTestBatch struct {
+ 	group  *URLTestGroup
+ 	logger log.Logger
+ 	batch  *batch.Batch[any]
++	// first runs the tests that take no place and wait for no other
++	first *batch.Batch[any]
+ 	// slots are the places its tests take (probeSlots); nil: none
+ 	slots   chan struct{}
+ 	checked map[string]bool
+@@ -885,14 +905,15 @@ func URLTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManag
+ const urlTestConcurrency = 10
+ 
+ func urlTestOutbounds(ctx context.Context, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int) map[string]uint16 {
+-	return urlTestOutboundsOf(ctx, nil, outboundManager, history, logger, outbounds, plan, interval, force, wait, concurrency, probeSlots)
++	return urlTestOutboundsOf(ctx, nil, outboundManager, history, logger, nil, outbounds, plan, interval, force, wait, concurrency, probeSlots)
+ }
+ 
+ // urlTestOutboundsOf is urlTestOutbounds for the round of a group, which writes what the
+ // round finds of its members (nil: the history is written as it is). The tests take their places
+-// among slots.
+-func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int, slots chan struct{}) map[string]uint16 {
++// among slots; those of first, some of the outbounds, begin at once and take none.
++func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManager adapter.OutboundManager, history *urltest.HistoryStorage, logger log.Logger, first []adapter.Outbound, outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, wait bool, concurrency int, slots chan struct{}) map[string]uint16 {
+ 	b, _ := batch.New(ctx, batch.WithConcurrencyNum[any](concurrency))
++	unbounded, _ := batch.New[any](ctx)
+ 	testBatch := &urlTestBatch{
+ 		ctx:      ctx,
+ 		outbound: outboundManager,
+@@ -900,12 +921,15 @@ func urlTestOutboundsOf(ctx context.Context, owner *URLTestGroup, outboundManage
+ 		group:    owner,
+ 		logger:   logger,
+ 		batch:    b,
++		first:    unbounded,
+ 		slots:    slots,
+ 		checked:  make(map[string]bool),
+ 		wait:     wait,
+ 		result:   make(map[string]uint16),
+ 	}
+-	testBatch.test(outbounds, plan, interval, force)
++	testBatch.test(first, plan, interval, force, true)
++	testBatch.test(outbounds, plan, interval, force, false)
++	unbounded.Wait()
+ 	b.Wait()
+ 	for _, outboundGroup := range testBatch.groups {
+ 		groupHistory := history.LoadURLTestHistory(group.RealTag(outboundGroup, N.NetworkTCP))
+@@ -940,7 +964,11 @@ func roundEnded(ctx context.Context) bool {
+ 	return hasDeadline && !time.Now().Before(deadline)
+ }
+ 
+-func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool) {
++func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interval time.Duration, force bool, first bool) {
++	tests, slots := b.batch, b.slots
++	if first {
++		tests, slots = b.first, nil
++	}
+ 	for _, detour := range outbounds {
+ 		tag := detour.Tag()
+ 		if b.checked[tag] || detour.Type() == C.TypeBlock {
+@@ -951,7 +979,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 		case *URLTest:
+ 			b.checked[tag] = true
+ 			b.groups = append(b.groups, nested)
+-			b.batch.Go(tag, func() (any, error) {
++			tests.Go(tag, func() (any, error) {
+ 				var nestedResult map[string]uint16
+ 				if b.wait {
+ 					nestedResult, _ = nested.group.urlTest(b.ctx, force)
+@@ -970,7 +998,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 			b.test(common.FilterNotNil(common.Map(nested.All(), func(it string) adapter.Outbound {
+ 				member, _ := b.outbound.Outbound(it)
+ 				return member
+-			})), plan, interval, force)
++			})), plan, interval, force, first)
+ 		default:
+ 			// A member that some group tested within this round is not tested again. The
+ 			// group's own test from the previous round must not count: it finished at most
+@@ -981,9 +1009,9 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 				continue
+ 			}
+ 			b.checked[tag] = true
+-			b.batch.Go(tag, func() (any, error) {
++			tests.Go(tag, func() (any, error) {
+ 				var testResult urlTestResult
+-				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour, b.slots)
++				testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, plan.links[0], detour, slots)
+ 				b.storeLinkResult(plan, tag, plan.links[0], testResult.err)
+ 				if testResult.err != nil && !roundEnded(b.ctx) && !serverNotReached(detour, testResult.err) &&
+ 					!(plan.alone && nameUnanswered(detour, testResult.err)) {
+@@ -991,7 +1019,7 @@ func (b *urlTestBatch) test(outbounds []adapter.Outbound, plan probePlan, interv
+ 					// member whose own server was not reached is (urltest_dead.go)
+ 					if retry := plan.retryLink(b.history, tag); retry != "" {
+ 						b.logger.Debug("outbound ", tag, " did not answer ", plan.links[0], ": ", testResult.err, "; trying ", retry)
+-						testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, retry, detour, b.slots)
++						testResult.delay, testResult.err = testOutbound(b.ctx, b.outbound, retry, detour, slots)
+ 						b.storeLinkResult(plan, tag, retry, testResult.err)
+ 					}
+ 				}
+@@ -1086,6 +1114,7 @@ func (g *URLTestGroup) updateSelection() {
+ 			if current != nil {
+ 				updated = true
+ 				g.noteReturn(&g.returnedTCP, current, outbound)
++				g.leaves(N.NetworkTCP, current)
+ 				if g.isFallback(outbound) {
+ 					g.logger.Warn("switched from outbound ", current.Tag(), " to fallback ", outbound.Tag())
+ 					if !g.isFallback(current) {
+@@ -1107,6 +1136,7 @@ func (g *URLTestGroup) updateSelection() {
+ 			if current != nil {
+ 				updated = true
+ 				g.noteReturn(&g.returnedUDP, current, outbound)
++				g.leaves(N.NetworkUDP, current)
+ 			}
+ 			g.selectedOutboundUDP.Store(outbound)
+ 			selected = true
+diff --git a/protocol/group/urltestgroup/urltest_box_test.go b/protocol/group/urltestgroup/urltest_box_test.go
+index 98c46cea7..d5e53012c 100644
+--- a/protocol/group/urltestgroup/urltest_box_test.go
++++ b/protocol/group/urltestgroup/urltest_box_test.go
+@@ -11,6 +11,7 @@ import (
+ 
+ 	"github.com/sagernet/sing-box"
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
+ 	"github.com/sagernet/sing-box/experimental/deprecated"
+ 	"github.com/sagernet/sing-box/include"
+ 	"github.com/sagernet/sing-box/log"
+@@ -96,3 +97,25 @@ func TestBoxStartsWithAFallbackAfterTheGroup(t *testing.T) {
+ 	require.Equal(t, []string{"f"}, references)
+ 	require.Empty(t, dnsServers)
+ }
++
++// A direct outbound that is bound to an interface or has a mark can be told from one that goes directly: a direct
++// fallback waits for the former as for a server (throughServer).
++func TestBoxKnowsAnInterface(t *testing.T) {
++	instance, err := newGroupBox(t, `{
++		"log": {"disabled": true},
++		"outbounds": [
++			{"type": "direct", "tag": "direct"},
++			{"type": "direct", "tag": "interface", "bind_interface": "lo"},
++			{"type": "direct", "tag": "marked", "routing_mark": 1}
++		]
++	}`)
++	require.NoError(t, err)
++	t.Cleanup(func() { instance.Close() })
++	for tag, plain := range map[string]bool{"direct": true, "interface": false, "marked": false} {
++		outbound, loaded := instance.Outbound().Outbound(tag)
++		require.True(t, loaded)
++		direct, isDirect := outbound.(dialer.DirectDialer)
++		require.True(t, isDirect, tag)
++		require.Equal(t, plain, direct.IsEmpty(), tag)
++	}
++}
+diff --git a/protocol/group/urltestgroup/urltest_choice.go b/protocol/group/urltestgroup/urltest_choice.go
+index 57c705878..36cd94336 100644
+--- a/protocol/group/urltestgroup/urltest_choice.go
++++ b/protocol/group/urltestgroup/urltest_choice.go
+@@ -47,7 +47,8 @@ type choiceKey struct {
+ // the note some subscriptions begin with, did not see that the server it had been using, and
+ // showed as chosen, was back. A member that stays dead is left when the tests of the fallen
+ // group (urltest_fallen.go) or a round find another. The plain choice is for a group that
+-// has not selected yet.
++// has not selected yet. Nor is there anything to leave it for while a direct fallback alone has a
++// result and the one in use has yet to be tested: Select has no candidate then (urltest_turn.go).
+ func (g *URLTestGroup) choose(ctx context.Context, network string) memberChoice {
+ 	if member, b, device := g.balanceChoose(ctx, network); member != nil {
+ 		return memberChoice{member: member, balancer: b, device: device}
+diff --git a/protocol/group/urltestgroup/urltest_download.go b/protocol/group/urltestgroup/urltest_download.go
+index 095821f1c..a3c5c420b 100644
+--- a/protocol/group/urltestgroup/urltest_download.go
++++ b/protocol/group/urltestgroup/urltest_download.go
+@@ -111,6 +111,10 @@ func (g *URLTestGroup) selectTested() (adapter.Outbound, bool) {
+ 		// the member in use is down: the best that is not known to be frozen, tested or not
+ 		return candidate, true
+ 	}
++	if g.directWaiting(N.NetworkTCP) {
++		// for the member in use, not for the ones that are frozen (urltest_turn.go)
++		return current, false
++	}
+ 	return g.Select(N.NetworkTCP)
+ }
+ 
+@@ -284,6 +288,9 @@ func (g *URLTestGroup) selectUDP() (adapter.Outbound, bool) {
+ 	if candidate, exists := g.selectAmong(N.NetworkUDP, g.skipFrozen()); exists {
+ 		return candidate, true
+ 	}
++	if g.directWaiting(N.NetworkUDP) {
++		return g.selectedOutboundUDP.Load(), false
++	}
+ 	return g.Select(N.NetworkUDP)
+ }
+ 
+diff --git a/protocol/group/urltestgroup/urltest_fallen.go b/protocol/group/urltestgroup/urltest_fallen.go
+index 08fc2c236..eb308ac33 100644
+--- a/protocol/group/urltestgroup/urltest_fallen.go
++++ b/protocol/group/urltestgroup/urltest_fallen.go
+@@ -67,7 +67,9 @@ import (
+ // answered either, the group is still on an outbound, and of all its members a direct fallback answers
+ // first, having the shortest way: chosen then, it took the connections past the servers until the first
+ // of them had answered too. To a fallback a group goes at the end of a round, when its outbounds
+-// have had their test.
++// have had their test, or at a selection that something else asks for in the round: a connection that
++// fails, the next tick. With a download test the connections go by its result before that (choose). A direct
++// one waits in all these cases until the outbound in use had its test, and is taken then (urltest_turn.go).
+ //
+ // All this holds for each network by itself, as the choice does. The first server to answer may carry TCP
+ // only (SSH, HTTP). The TCP of the group goes to it, and the selection found none for UDP but the
+@@ -98,10 +100,17 @@ type fallenWatch struct {
+ 	// the tests have found an outbound, and the round of all the members that follows has not
+ 	// begun yet (testDue)
+ 	roundFollows atomic.Bool
++	// the round that runs began with the outbound in use down, and how long a direct fallback
++	// waits for its test at most (urltest_turn.go); turn is set when the group is made
++	waiting atomic.Bool
++	turn    time.Duration
++	// what it waits for: the members in use when the round began, and, on block, the server the group went
++	// through last
++	began, server perNetwork
+ }
+ 
+ func (g *URLTestGroup) watchFallen() {
+-	g.fallen.floorFirst, g.fallen.floorMost = hopSpacing, C.TCPTimeout
++	g.fallen.floorFirst, g.fallen.floorMost, g.fallen.turn = hopSpacing, C.TCPTimeout, C.TCPTimeout
+ }
+ 
+ // fellFrom notes the outbound the choice left for a fallback.
+@@ -149,6 +158,7 @@ func (g *URLTestGroup) fallenBy(ctx context.Context, member adapter.Outbound) {
+ 	}
+ 	if g.isFallback(member) || !g.alive(group.RealTag(member, N.NetworkTCP)) {
+ 		g.fallenDial()
++		g.waitedRound()
+ 	}
+ }
+ 
+@@ -294,7 +304,8 @@ func (g *URLTestGroup) udpStays(fallback adapter.Outbound) bool {
+ 	current, tcp := g.selectedOutboundUDP.Load(), g.selectedOutboundTCP.Load()
+ 	// the one it goes through may be a fallback itself, and is left for one before it (-1: an outbound)
+ 	forward := slices.Index(g.fallbacks, current) < slices.Index(g.fallbacks, fallback)
+-	if current == nil || tcp == nil || !forward || g.isFallback(tcp) {
++	if current == nil || tcp == nil || !forward || g.isFallback(tcp) || goesDirectly(fallback, N.NetworkUDP) {
++		// a direct one has waited already when it is chosen (urltest_turn.go)
+ 		return false
+ 	}
+ 	tag := group.RealTag(current, N.NetworkUDP)
+diff --git a/protocol/group/urltestgroup/urltest_member.go b/protocol/group/urltestgroup/urltest_member.go
+index e4217bb1f..9ec89db9b 100644
+--- a/protocol/group/urltestgroup/urltest_member.go
++++ b/protocol/group/urltestgroup/urltest_member.go
+@@ -102,6 +102,8 @@ func (g *URLTestGroup) memberDown(tag string, at time.Time) {
+ 	if state.closeDue.Swap(false) {
+ 		g.requestUpdateCheck()
+ 	}
++	g.waitOver()
++	g.waitOverAbove(tag)
+ }
+ 
+ // memberUp writes the result of a URL test of the member that passed. With one that leads a stranded
+@@ -126,7 +128,9 @@ func (g *URLTestGroup) memberUp(tag string, result *adapter.URLTestHistory) {
+ 	if back {
+ 		g.askAbove.Store(true)
+ 		g.requestUpdateCheck()
++		return
+ 	}
++	g.waitOver()
+ }
+ 
+ // stamp is a time of a record that is read without a lock; the zero stamp holds none. The
+diff --git a/protocol/group/urltestgroup/urltest_one.go b/protocol/group/urltestgroup/urltest_one.go
+index 023cbf75a..e8cd0ad55 100644
+--- a/protocol/group/urltestgroup/urltest_one.go
++++ b/protocol/group/urltestgroup/urltest_one.go
+@@ -107,7 +107,7 @@ func TestMember(ctx context.Context, manager adapter.OutboundManager, tag string
+ 		plan.alone = true
+ 		answered = g.alive(tag)
+ 		// on the context of the group: a caller that stops waiting does not cut the test
+-		delays := urlTestOutboundsOf(g.ctx, g, manager, g.history, g.logger, []adapter.Outbound{member}, plan, g.interval, true, false, 1, slots)
++		delays := urlTestOutboundsOf(g.ctx, g, manager, g.history, g.logger, nil, []adapter.Outbound{member}, plan, g.interval, true, false, 1, slots)
+ 		if delay, passed := delays[tag]; passed {
+ 			return MemberTest{Result: MemberPassed, Delay: delay}
+ 		}
+diff --git a/protocol/group/urltestgroup/urltest_probe.go b/protocol/group/urltestgroup/urltest_probe.go
+index 74dc38754..cc5123212 100644
+--- a/protocol/group/urltestgroup/urltest_probe.go
++++ b/protocol/group/urltestgroup/urltest_probe.go
+@@ -51,6 +51,10 @@ type probeCall struct {
+ 	// the test was cut because the round of the group that ran it ended: the groups that
+ 	// waited for it test themselves
+ 	abandoned bool
++	// urgent is closed when a test that takes no place waits for this one: it waits for none from
++	// then on
++	urgent  chan struct{}
++	hurried bool
+ }
+ 
+ func newProber(spacing time.Duration) *prober {
+@@ -65,10 +69,10 @@ func (p *prober) test(ctx context.Context, manager adapter.OutboundManager, link
+ 		p.access.Lock()
+ 		call, running := p.calls[key]
+ 		if !running {
+-			call = &probeCall{done: make(chan struct{})}
++			call = &probeCall{done: make(chan struct{}), urgent: make(chan struct{})}
+ 			p.calls[key] = call
+ 			p.access.Unlock()
+-			call.delay, call.err = p.run(ctx, firstHop(manager, detour), link, detour, slots)
++			call.delay, call.err = p.run(ctx, firstHop(manager, detour), link, detour, slots, call.urgent)
+ 			call.abandoned = call.err != nil && roundEnded(ctx)
+ 			p.access.Lock()
+ 			delete(p.calls, key)
+@@ -76,6 +80,10 @@ func (p *prober) test(ctx context.Context, manager adapter.OutboundManager, link
+ 			close(call.done)
+ 			return call.delay, call.err
+ 		}
++		if slots == nil && !call.hurried {
++			call.hurried = true
++			close(call.urgent)
++		}
+ 		p.access.Unlock()
+ 		select {
+ 		case <-call.done:
+@@ -89,12 +97,15 @@ func (p *prober) test(ctx context.Context, manager adapter.OutboundManager, link
+ }
+ 
+ // run takes one of slots (nil: none), then waits until a test through hop may begin; while it
+-// waits it holds no slot, so that tests through other first servers go on.
+-func (p *prober) run(ctx context.Context, hop any, link string, detour adapter.Outbound, slots chan struct{}) (uint16, error) {
++// waits it holds no slot, so that tests through other first servers go on. Once urgent is closed
++// it takes none.
++func (p *prober) run(ctx context.Context, hop any, link string, detour adapter.Outbound, slots chan struct{}, urgent <-chan struct{}) (uint16, error) {
+ 	for {
+ 		if slots != nil {
+ 			select {
+ 			case slots <- struct{}{}:
++			case <-urgent:
++				slots = nil
+ 			case <-ctx.Done():
+ 				return 0, ctx.Err()
+ 			}
+diff --git a/protocol/group/urltestgroup/urltest_stranded_test.go b/protocol/group/urltestgroup/urltest_stranded_test.go
+index 96b2872b3..292f71520 100644
+--- a/protocol/group/urltestgroup/urltest_stranded_test.go
++++ b/protocol/group/urltestgroup/urltest_stranded_test.go
+@@ -235,6 +235,10 @@ func (s *fallenStand) answerWhen(tag string, answers <-chan struct{}) {
+ 			case <-answers:
+ 			case <-ctx.Done():
+ 			}
++		} else {
++			s.access.Lock()
++			s.connected = append(s.connected, tag)
++			s.access.Unlock()
+ 		}
+ 		return dialWorking(ctx, network, destination)
+ 	}
+diff --git a/protocol/group/urltestgroup/urltest_turn.go b/protocol/group/urltestgroup/urltest_turn.go
+new file mode 100644
+index 000000000..2c03a7268
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_turn.go
+@@ -0,0 +1,281 @@
++package urltestgroup
++
++import (
++	"slices"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/protocol/group"
++	"github.com/sagernet/sing/common"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// A direct fallback waits for the member in use (podkop-engine).
++//
++// After an outage of the line, or a start before the uplink is there, no member of a group has a result,
++// and the group is still on the outbound it had. The line is back, and of all the members a direct
++// fallback answers first: it has the shortest way. It is the only one with a result then. With a
++// download test the connections go by the best result while the one in use has none (choose), so all the
++// new ones went past the servers until the first of them had answered; without one the group itself
++// went to the fallback with the first connection that failed in that round (judgeFailure), one begun in
++// the outage mostly, or with the next tick (urlTest). With servers that answer that is some
++// hundred milliseconds. With silent ones before them in the round it was the time those take, up to
++// 30 s for each four.
++//
++// So a direct fallback is not taken, by a selection nor by a connection, before the outbound in use
++// has had its test in the round. The connections go on through that outbound, as in the outage. The wait
++// is for one test only, not for the servers after it, so that a group whose servers are all dead
++// is not kept from its fallback by the length of its list:
++//
++//   - A round of a group whose member in use has no result tests that one and the direct fallbacks
++//     first, and they take none of the places of the rounds (testedFirst): four silent servers, of this
++//     group or of another, would hold them for up to 30 s.
++//   - When the test fails and a direct fallback answers, the group selects at once (waitOver).
++//   - The wait ends after the time limit of a test (C.TCPTimeout, 15 s) in any case: a member that fails two
++//     URLs takes twice that, and one that is a group tests all of its own.
++//   - A server that answers in the meantime but is held for its download (frozen) may be taken, as the best there
++//     is. It ends no wait: the direct fallback, which is before it then, still waits for the outbound the
++//     round began with.
++//   - The result of the direct fallback may come from a round of another group that has it. A group that
++//     has tested nothing since begins a round with its next connection (waitedRound).
++//
++// The wait is for a member that was found down. One that fails while a direct fallback answers had its
++// test, and is left at once, as before. A fallback that is a server or a group of servers, and block, wait
++// for nothing: they send no connection past the servers. The member in use may be such a fallback itself.
++//
++// When it is block, which refuses, with a direct fallback before it in the list, the wait is for the server
++// the group went through last. That is not always the member block took over from: a server that fails while
++// the direct fallback still has its result of the last round is left for that one, and block follows when
++// it is found down too. So it goes when connections come in the outage.
++//
++// Nothing changes for a group that goes directly already. After such an outage a group with nothing after its
++// direct fallback does: its connections go past the servers until the first of them answers.
++//
++// A direct outbound with options of its own, bound to an interface or with a mark, is not the way past the
++// servers when it is the one in use: the interface may be a VPN, the server of the rule. The direct
++// fallback waits for it. Such an outbound as a fallback waits as every direct one: it may as well be another
++// line of the provider.
++
++// leafOf is the outbound the connections of the network through the member go out through: the member, or
++// the one a group is on.
++func leafOf(member adapter.Outbound, network string) adapter.Outbound {
++	for member != nil {
++		nested, isGroup := member.(adapter.OutboundGroup)
++		if !isGroup {
++			break
++		}
++		member = nested.Selected(network)
++	}
++	return member
++}
++
++func goesDirectly(member adapter.Outbound, network string) bool {
++	leaf := leafOf(member, network)
++	return leaf != nil && leaf.Type() == C.TypeDirect
++}
++
++// throughServer tells whether the connections of the network through the member have a way of their own: a
++// server, or an interface (a direct outbound with options). Block has none, nor has a plain direct outbound.
++func throughServer(member adapter.Outbound, network string) bool {
++	leaf := leafOf(member, network)
++	if leaf == nil || leaf.Type() == C.TypeBlock {
++		return false
++	}
++	direct, isDirect := leaf.(dialer.DirectDialer)
++	return leaf.Type() != C.TypeDirect || isDirect && !direct.IsEmpty()
++}
++
++// perNetwork is a member for TCP and one for UDP.
++type perNetwork struct {
++	tcp common.TypedValue[adapter.Outbound]
++	udp common.TypedValue[adapter.Outbound]
++}
++
++func (p *perNetwork) of(network string) *common.TypedValue[adapter.Outbound] {
++	if network == N.NetworkUDP {
++		return &p.udp
++	}
++	return &p.tcp
++}
++
++// waitedFor is the member a direct fallback has to wait for: in a round the one in use when it began, that
++// was down then, until it has had its test; else the one in use for the network, or, when that is block, the
++// server the group went through last. Nil when the connections go directly already.
++func (g *URLTestGroup) waitedFor(network string) adapter.Outbound {
++	if g.fallen.waiting.Load() {
++		if began := g.fallen.began.of(network).Load(); began != nil {
++			if tag := group.RealTag(began, network); !g.alive(tag) && g.testDue(tag) {
++				return began
++			}
++		}
++	}
++	inUse := g.selectedFor(network)
++	if inUse != nil && inUse.Type() == C.TypeBlock {
++		inUse = g.fallen.server.of(network).Load()
++	}
++	if !throughServer(inUse, network) {
++		return nil
++	}
++	return inUse
++}
++
++// leaves notes the member the choice for the network leaves, when it is a server. A direct fallback with
++// options takes no server's place: they may be others than an interface, a resolver of its own.
++func (g *URLTestGroup) leaves(network string, member adapter.Outbound) {
++	server := g.fallen.server.of(network)
++	if throughServer(member, network) && (server.Load() == nil || !g.isFallback(member) || !goesDirectly(member, network)) {
++		server.Store(member)
++	}
++}
++
++// testedFor is what a test of the member comes to when it is the first of a round: a URL test group
++// tests its own members, by its own rules; of any other group (a selector) only the outbound it is on
++// is asked, not all it holds, as the test takes no place.
++func testedFor(member adapter.Outbound, network string) adapter.Outbound {
++	for member != nil {
++		if _, isURLTest := member.(*URLTest); isURLTest {
++			break
++		}
++		nested, isGroup := member.(adapter.OutboundGroup)
++		if !isGroup {
++			break
++		}
++		member = nested.Selected(network)
++	}
++	return member
++}
++
++// directTurn is how the outbound in use stands to the direct fallbacks. A selection takes it before it looks at
++// the results. That outbound may pass its test in between: a selection that had missed the result would find
++// nothing to wait for any more, and take the fallback.
++type directTurn struct {
++	// it was found down and has its test yet to come: in the round that runs, or, when none does, for a
++	// fallback that answered after it had failed
++	due      bool
++	inRound  bool
++	failedAt time.Time
++}
++
++func (g *URLTestGroup) directTurn(network string) directTurn {
++	if len(g.fallbacks) == 0 {
++		return directTurn{}
++	}
++	inUse := g.waitedFor(network)
++	if inUse == nil {
++		return directTurn{}
++	}
++	tag := group.RealTag(inUse, network)
++	if g.alive(tag) {
++		// passed over for another reason (the download test)
++		return directTurn{}
++	}
++	if began := g.running.Load(); began != 0 {
++		return directTurn{due: g.dueIn(tag, began) && int64(g.now())-began < int64(g.fallen.turn), inRound: true}
++	}
++	failedAt, failed := g.history.LoadURLTestFailure(tag)
++	return directTurn{due: failed, failedAt: failedAt}
++}
++
++// directWaits tells whether the fallback, whose result is of the time answered, is not to be taken for
++// the network yet, as the outbound in use has not had its test since the line is back.
++func (g *URLTestGroup) directWaits(turn directTurn, network string, fallback adapter.Outbound, answered time.Time) bool {
++	if !turn.due || !goesDirectly(fallback, network) {
++		return false
++	}
++	// without a round: the last one had both, or the outbound failed after the fallback had answered,
++	// then it had its test. Else the result is of a test out of the rounds of this group, or of a
++	// round cut short
++	return turn.inRound || turn.failedAt.Before(answered) && int64(answered.Sub(g.epoch)) > g.wholeRound.Load()
++}
++
++// directWaiting tells whether a direct fallback that answers waits for the outbound in use for the network
++// now.
++func (g *URLTestGroup) directWaiting(network string) bool {
++	turn := g.directTurn(network)
++	return turn.due && slices.ContainsFunc(g.fallbacks, func(fallback adapter.Outbound) bool {
++		history := g.history.LoadURLTestHistory(group.RealTag(fallback, network))
++		return history != nil && slices.Contains(fallback.Network(), network) && g.directWaits(turn, network, fallback, history.Time)
++	})
++}
++
++// testedFirst are the members a round begins with, past the places of the rounds: the outbounds in use, for TCP
++// and for UDP, that a round has found down, and with them the direct fallbacks without a result. It
++// notes the former, which the fallbacks wait for in the round.
++func (g *URLTestGroup) testedFirst(members []adapter.Outbound) []adapter.Outbound {
++	if !g.roundDone.Load() {
++		return nil
++	}
++	var first []adapter.Outbound
++	due := func(member adapter.Outbound, network string) bool {
++		return !g.alive(group.RealTag(member, network)) && slices.Contains(members, member)
++	}
++	add := func(member adapter.Outbound, network string) {
++		if tested := testedFor(member, network); tested != nil && !slices.Contains(first, tested) {
++			first = append(first, tested)
++		}
++	}
++	for _, network := range bothNetworks {
++		inUse := g.waitedFor(network)
++		if inUse != nil && !due(inUse, network) {
++			inUse = nil
++		}
++		g.fallen.began.of(network).Store(inUse)
++		if inUse != nil {
++			add(inUse, network)
++		}
++	}
++	if len(first) == 0 {
++		return nil
++	}
++	for _, network := range bothNetworks {
++		for _, fallback := range g.fallbacks {
++			if goesDirectly(fallback, network) && due(fallback, network) {
++				add(fallback, network)
++			}
++		}
++	}
++	return first
++}
++
++// waitOver has the group select when a direct fallback is to be taken now: called after each test of the
++// round, and when the time is over. Only in a round that began with the outbound in use down: a member
++// that goes down in a round is left as before.
++func (g *URLTestGroup) waitOver() {
++	if !g.fallen.waiting.Load() {
++		return
++	}
++	for _, network := range bothNetworks {
++		candidate, exists := g.selectAmong(network, g.skipFrozen())
++		if exists && candidate != g.selectedFor(network) && g.isFallback(candidate) && goesDirectly(candidate, network) {
++			g.requestUpdateCheck()
++			return
++		}
++	}
++}
++
++// waitOverAbove is waitOver for the groups that hold this one, as the server of a tier or of a rule in
++// use, when the outbound it is on has failed its test: its round may last long after.
++func (g *URLTestGroup) waitOverAbove(tag string) {
++	if g.outbound == nil || g.tag == "" || !slices.ContainsFunc(bothNetworks, func(network string) bool {
++		current := g.selectedFor(network)
++		return current != nil && group.RealTag(current, network) == tag
++	}) {
++		return
++	}
++	for _, holder := range holders(g.outbound, g.tag) {
++		holder.group.waitOver()
++	}
++}
++
++// waitedRound begins the round a direct fallback waits for, when none runs: a test out of the rounds of
++// this group found that it answers. Without it the connections would go on through an outbound that may
++// be dead until the next tick.
++func (g *URLTestGroup) waitedRound() {
++	now, last := int64(g.now()), g.lastRound.Load()
++	if g.running.Load() != 0 || now-last < int64(g.fallen.floorFirst) || !slices.ContainsFunc(bothNetworks, g.directWaiting) || g.networkPaused() || !g.lastRound.CompareAndSwap(last, now) {
++		return
++	}
++	go g.CheckOutbounds(g.ctx, false)
++}
+diff --git a/protocol/group/urltestgroup/urltest_turn_test.go b/protocol/group/urltestgroup/urltest_turn_test.go
+new file mode 100644
+index 000000000..958dec3cb
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_turn_test.go
+@@ -0,0 +1,669 @@
++package urltestgroup
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/adapter/outbound"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Where the connections of a group go while its line is back and its servers have not answered yet:
++// looked at through ChooseOutbound and through the dials, not by what the group shows alone, and with a
++// download test, the default of podkop, as well as without.
++
++const testDownloadLink = "http://127.0.0.1:1/download"
++
++// turnStand is a group whose fallback is last, after a round in an outage that found everything down: it is on
++// its first outbound. past counts the connections that went through last.
++type turnStand struct {
++	*fallenStand
++	last *testMember
++	past atomic.Int32
++}
++
++func newTurnStand(t *testing.T, downloadLink string, fallback string, tags ...string) *turnStand {
++	stand := &turnStand{}
++	stand.last = newTestMember(fallback, "last", dialRefused)
++	stand.fallenStand = newFallenStandWith(t, members(stand.last), tags...)
++	stand.group.downloadLink = downloadLink
++	stand.group.CheckOutbounds(stand.group.ctx, true)
++	stand.requireOn(t, tags[0])
++	stand.last.dial = func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++		if !urltest.TestFromContext(ctx) {
++			stand.past.Add(1)
++		}
++		return dialWorking(ctx, network, destination)
++	}
++	return stand
++}
++
++// requireOn: the group shows tag, and the connections go there, for TCP and for UDP.
++func (s *turnStand) requireOn(t *testing.T, tag string) {
++	t.Helper()
++	tcp, udp := selectedTags(s.group)
++	require.Equal(t, []string{tag, tag}, []string{tcp, udp}, "shown")
++	require.Equal(t, []string{tag, tag}, s.chosen(), "where the connections go")
++}
++
++func (s *turnStand) chosen() []string {
++	_, tcp := s.test.ChooseOutbound(context.Background(), N.NetworkTCP)
++	_, udp := s.test.ChooseOutbound(context.Background(), N.NetworkUDP)
++	return []string{tcp.Tag(), udp.Tag()}
++}
++
++func (s *turnStand) waitOn(t *testing.T, tag string, within time.Duration) {
++	t.Helper()
++	require.Eventually(t, func() bool {
++		tcp, udp := selectedTags(s.group)
++		chosen := s.chosen()
++		return tcp == tag && udp == tag && chosen[0] == tag && chosen[1] == tag
++	}, within, time.Millisecond, "not on "+tag)
++}
++
++func (s *turnStand) waitLast(t *testing.T) {
++	t.Helper()
++	require.Eventually(t, func() bool { return s.group.alive("last") }, 5*time.Second, time.Millisecond)
++	time.Sleep(50 * time.Millisecond)
++	waitSettled(t, s.group)
++}
++
++// refuseWhen: a test of tag lasts until refused is closed, and fails; a connection fails at once.
++func (s *fallenStand) refuseWhen(tag string, refused <-chan struct{}) {
++	silent := dialSilent(refused)
++	s.member[tag].dial = func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++		if urltest.TestFromContext(ctx) {
++			return silent(ctx, network, destination)
++		}
++		return dialRefused(ctx, network, destination)
++	}
++}
++
++func eachDownloadLink(t *testing.T, run func(t *testing.T, downloadLink string)) {
++	for _, downloadLink := range []string{"", testDownloadLink} {
++		t.Run(fmt.Sprint("download=", downloadLink != ""), func(t *testing.T) { run(t, downloadLink) })
++	}
++}
++
++// The direct fallback answers first, and the server in use has yet to be tested: no connection
++// goes past it, whatever asks the group to select meanwhile. Its test fails, and the
++// connections go to the fallback at once: the other servers go on being silent.
++func TestDirectFallbackWaitsForTheOutboundInUse(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b", "c", "d", "e", "f")
++		begun := time.Now()
++		release, a := make(chan struct{}), make(chan struct{})
++		stand.member["a"].dial = dialSilent(a)
++		for _, tag := range []string{"b", "c", "d", "e", "f"} {
++			stand.member[tag].dial = dialSilent(release)
++		}
++		longRound(t, release, stand.group)
++		stand.waitLast(t)
++		stand.requireOn(t, "a")
++		// a connection begun in the outage fails
++		stand.group.memberFailed(context.Background(), stand.member["a"], N.NetworkTCP, context.DeadlineExceeded, begun)
++		waitSettled(t, stand.group)
++		stand.requireOn(t, "a")
++		// the tick of the next interval
++		stand.group.CheckOutbounds(stand.group.ctx, false)
++		waitSettled(t, stand.group)
++		stand.requireOn(t, "a")
++		require.Zero(t, stand.past.Load())
++		close(a)
++		stand.waitOn(t, "last", time.Second)
++		require.True(t, stand.group.checking.Load(), "only at the end of the round")
++	})
++}
++
++// Connections come all the time, and the servers answer 100 ms after the direct fallback does: none goes
++// through it.
++func TestDirectFallbackTakesNoConnectionAfterAnOutage(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b", "c")
++		answers := make(chan struct{})
++		for _, tag := range []string{"a", "b", "c"} {
++			stand.answerWhen(tag, answers)
++		}
++		release := make(chan struct{})
++		longRound(t, release, stand.group)
++		stop := stand.dial(t)
++		stand.waitLast(t)
++		time.Sleep(50 * time.Millisecond)
++		close(answers)
++		require.Eventually(t, func() bool { return !stand.group.checking.Load() }, 5*time.Second, time.Millisecond)
++		waitSettled(t, stand.group)
++		time.Sleep(50 * time.Millisecond)
++		stop()
++		require.NotEmpty(t, stand.connections())
++		require.Zero(t, stand.past.Load(), "of %d connections", len(stand.connections()))
++	})
++}
++
++// The wait has an end of its own: a server that takes long to fail, or a group in the place of a server, holds
++// the connections back for the time limit of one test.
++func TestDirectFallbackWaitsNoLongerThanATest(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++		require.Equal(t, C.TCPTimeout, stand.group.fallen.turn)
++		stand.group.fallen.turn = 400 * time.Millisecond
++		release := make(chan struct{})
++		stand.member["a"].dial, stand.member["b"].dial = dialSilent(release), dialSilent(release)
++		longRound(t, release, stand.group)
++		stand.waitLast(t)
++		stand.requireOn(t, "a")
++		stand.waitOn(t, "last", 2*time.Second)
++		require.True(t, stand.group.checking.Load())
++	})
++}
++
++// takeAllPlaces takes the places of the rounds, as four silent servers of another group do.
++func takeAllPlaces(t *testing.T) {
++	for range cap(probeSlots) {
++		probeSlots <- struct{}{}
++	}
++	t.Cleanup(func() {
++		for range cap(probeSlots) {
++			<-probeSlots
++		}
++	})
++}
++
++// Really dead servers do not keep the group from its fallback by their number: the one in use and the
++// fallback are tested first, past the places that the silent ones hold.
++func TestDirectFallbackWaitsForNoOtherServer(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		var tags []string
++		for i := range 40 {
++			tags = append(tags, fmt.Sprint("s", i))
++		}
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, tags...)
++		stand.forget()
++		ctx, cancel := context.WithCancel(context.Background())
++		done := make(chan struct{})
++		t.Cleanup(func() { <-done })
++		t.Cleanup(cancel)
++		takeAllPlaces(t)
++		go func() {
++			stand.group.CheckOutbounds(ctx, true)
++			close(done)
++		}()
++		stand.waitOn(t, "last", 2*time.Second)
++		require.True(t, stand.group.checking.Load())
++		require.Equal(t, []string{"s0"}, stand.order(), "the others wait for a place")
++	})
++}
++
++// A group that waits for no place finds its test waiting for one in the round of another group: it
++// does not wait there with it.
++func TestDirectFallbackHurriesTheTestOfAnotherGroup(t *testing.T) {
++	stand := newTurnStand(t, "", C.TypeDirect, "a", "b")
++	stand.forget()
++	other, err := NewURLTestGroup(stand.group.ctx, stand.group.outbound, log.NewNOPFactory().Logger(), stand.group.outbounds, nil, stand.group.links[0], "", 10*time.Minute, 50, 0, false)
++	require.NoError(t, err)
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan struct{}, 2)
++	t.Cleanup(func() {
++		cancel()
++		<-done
++		<-done
++		other.Close()
++	})
++	takeAllPlaces(t)
++	for i, group := range []*URLTestGroup{other, stand.group} {
++		go func() {
++			group.CheckOutbounds(ctx, true)
++			done <- struct{}{}
++		}()
++		if i == 0 {
++			require.Eventually(t, func() bool {
++				probes.access.Lock()
++				defer probes.access.Unlock()
++				return len(probes.calls) == 2
++			}, 5*time.Second, time.Millisecond)
++			require.Empty(t, stand.order())
++		}
++	}
++	stand.waitOn(t, "last", 2*time.Second)
++	require.Equal(t, []string{"a"}, stand.order())
++}
++
++// A test of somebody else, the round of another rule or a client, finds that the direct fallback answers,
++// and no round of the group runs: the next connection still goes through the server in use, and has a round begin
++// that tests it. The group may have one server only.
++func TestDirectFallbackFoundByAnotherGroup(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		for _, tags := range [][]string{{"a"}, {"a", "b", "c"}} {
++			for _, returns := range []bool{true, false} {
++				stand := newTurnStand(t, downloadLink, C.TypeDirect, tags...)
++				group := stand.group
++				a := make(chan struct{})
++				stand.refuseWhen("a", a)
++				if returns {
++					stand.answerWhen("a", a)
++				}
++				time.Sleep(30 * time.Millisecond) // more than the floor of the tests here
++				setResult(group, "last", 10)
++				group.requestUpdateCheck()
++				waitSettled(t, group)
++				stand.requireOn(t, "a")
++				require.False(t, group.checking.Load(), "a round without a connection")
++				conn, err := stand.test.DialContext(context.Background(), N.NetworkTCP, balanceTarget(t))
++				if err == nil {
++					conn.Close()
++				}
++				require.Eventually(t, func() bool { return group.checking.Load() }, time.Second, time.Millisecond)
++				time.Sleep(50 * time.Millisecond)
++				waitSettled(t, group)
++				stand.requireOn(t, "a")
++				require.Zero(t, stand.past.Load())
++				close(a)
++				want := "last"
++				if returns {
++					want = "a"
++				}
++				require.Eventually(t, func() bool { return !group.checking.Load() }, 5*time.Second, time.Millisecond)
++				stand.waitOn(t, want, time.Second)
++			}
++		}
++	})
++}
++
++// A server that dies while the direct fallback answers is no outage: the group leaves it at the first
++// connection that fails, in a round that has not tested it too.
++func TestDirectFallbackTakesOverFromAServerThatDies(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		for _, inARound := range []bool{false, true} {
++			stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++			group := stand.group
++			release := make(chan struct{})
++			stand.up["a"].Store(true)
++			group.CheckOutbounds(group.ctx, true)
++			waitSettled(t, group)
++			stand.requireOn(t, "a")
++			require.True(t, group.alive("last"))
++			if inARound {
++				stand.member["a"].dial = dialSilent(release)
++				stand.member["b"].dial = dialSilent(release)
++				longRound(t, release, group)
++				require.Eventually(t, func() bool { return group.checking.Load() }, time.Second, time.Millisecond)
++				time.Sleep(20 * time.Millisecond)
++			}
++			// a protocol whose dial contacts its server only: the failure is the member's
++			dead := newTestMember(C.TypeVLESS, "a", dialRefused)
++			group.memberFailed(context.Background(), dead, N.NetworkTCP, net.UnknownNetworkError("refused"), time.Now())
++			stand.waitOn(t, "last", time.Second)
++			require.Equal(t, inARound, group.checking.Load())
++		}
++	})
++}
++
++// A fallback that is a server holds nothing back, as before: with a download test the connections
++// go there while the server in use is down, and the group stays where it is until the end of the round.
++func TestFallbackThatIsAServerDoesNotWait(t *testing.T) {
++	stand := newTurnStand(t, testDownloadLink, C.TypeSOCKS, "a", "b")
++	release := make(chan struct{})
++	stand.member["a"].dial, stand.member["b"].dial = dialSilent(release), dialSilent(release)
++	longRound(t, release, stand.group)
++	stand.waitLast(t)
++	tcp, _ := selectedTags(stand.group)
++	require.Equal(t, "a", tcp)
++	require.Equal(t, []string{"last", "last"}, stand.chosen())
++}
++
++// blockAfter makes block the fallback after the direct one.
++func (s *turnStand) blockAfter() {
++	block := newTestMember(C.TypeBlock, "block", dialRefused)
++	s.group.fallbacks = append(s.group.fallbacks, block)
++	s.group.members = append(s.group.members, block)
++}
++
++// Block after the direct fallback does not refuse the connections while that one waits.
++func TestDirectFallbackThatWaitsIsNotPassedOver(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++		group := stand.group
++		stand.blockAfter()
++		release, a := make(chan struct{}), make(chan struct{})
++		stand.member["a"].dial, stand.member["b"].dial = dialSilent(a), dialSilent(release)
++		longRound(t, release, group)
++		stand.waitLast(t)
++		group.requestUpdateCheck()
++		waitSettled(t, group)
++		stand.requireOn(t, "a")
++		close(a)
++		stand.waitOn(t, "last", time.Second)
++	})
++}
++
++// In an outage longer than a round such a group is on block. It goes on refusing until the server
++// it had been on has failed its test, and does not go to the direct fallback that answers before.
++func TestDirectFallbackWaitsBehindBlock(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++		group := stand.group
++		answers := stand.last.dial
++		stand.last.dial = dialRefused
++		stand.blockAfter()
++		setResult(group, "b", 10)
++		group.performUpdateCheck()
++		waitSettled(t, group)
++		group.CheckOutbounds(group.ctx, true)
++		stand.requireOn(t, "block")
++		stand.last.dial = answers
++		release, b := make(chan struct{}), make(chan struct{})
++		stand.member["a"].dial, stand.member["b"].dial = dialSilent(release), dialSilent(b)
++		longRound(t, release, group)
++		stand.waitLast(t)
++		group.CheckOutbounds(group.ctx, false)
++		waitSettled(t, group)
++		stand.requireOn(t, "block")
++		close(b)
++		stand.waitOn(t, "last", time.Second)
++		require.True(t, group.checking.Load())
++	})
++}
++
++// The same when the group went to block over the direct fallback: a server that fails while that one still has its
++// result of the round before is left for it, as when connections come in the outage. The wait is for the server.
++func TestDirectFallbackWaitsBehindBlockForTheServer(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		for _, withOptions := range []bool{false, true} {
++			stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++			group := stand.group
++			if withOptions {
++				last := boundMember{stand.last}
++				group.fallbacks[0], group.members[len(group.members)-1] = last, last
++			}
++			var line atomic.Bool // a download test may still go through last when it changes
++			answers := stand.last.dial
++			stand.last.dial = func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++				if !line.Load() {
++					return dialRefused(ctx, network, destination)
++				}
++				return answers(ctx, network, destination)
++			}
++			stand.blockAfter()
++			line.Store(true)
++			group.CheckOutbounds(group.ctx, true)
++			stand.requireOn(t, "last")
++			line.Store(false)
++			group.CheckOutbounds(group.ctx, true)
++			stand.requireOn(t, "block")
++			line.Store(true)
++			release, a := make(chan struct{}), make(chan struct{})
++			stand.member["a"].dial, stand.member["b"].dial = dialSilent(a), dialSilent(release)
++			longRound(t, release, group)
++			stand.waitLast(t)
++			stand.requireOn(t, "block")
++			group.CheckOutbounds(group.ctx, false)
++			waitSettled(t, group)
++			stand.requireOn(t, "block")
++			require.Zero(t, stand.past.Load())
++			close(a)
++			stand.waitOn(t, "last", time.Second)
++			require.True(t, group.checking.Load())
++		}
++	})
++}
++
++// boundMember is a direct outbound with options: bound to the interface of a VPN.
++type boundMember struct{ *testMember }
++
++func (boundMember) IsEmpty() bool { return false } // dialer.DirectDialer (TestBoxKnowsAnInterface)
++
++// The server in use is an interface, a direct outbound bound to it, of the rule or as a fallback before the last:
++// the direct fallback waits for it as for any server.
++func TestDirectFallbackWaitsForAnInterface(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		for _, asFallback := range []bool{false, true} {
++			stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++			group := stand.group
++			vpn := boundMember{newTestMember(C.TypeDirect, "vpn", nil)}
++			if asFallback {
++				group.fallbacks = append([]adapter.Outbound{vpn}, group.fallbacks...)
++			} else {
++				group.outbounds = append([]adapter.Outbound{vpn}, group.outbounds...)
++			}
++			group.members = append([]adapter.Outbound{vpn}, group.members...)
++			group.selectedOutboundTCP.Store(vpn)
++			group.selectedOutboundUDP.Store(vpn)
++			group.history.StoreURLTestFailure("vpn", time.Now())
++			release, refused := make(chan struct{}), make(chan struct{})
++			vpn.dial = dialSilent(refused)
++			stand.member["a"].dial, stand.member["b"].dial = dialSilent(release), dialSilent(release)
++			longRound(t, release, group)
++			stand.waitLast(t)
++			stand.requireOn(t, "vpn")
++			group.CheckOutbounds(group.ctx, false)
++			waitSettled(t, group)
++			stand.requireOn(t, "vpn")
++			close(refused)
++			stand.waitOn(t, "last", time.Second)
++			require.True(t, group.checking.Load())
++		}
++	})
++}
++
++// The server in use for UDP rests from the rounds, as it stayed down while a server that carries TCP only
++// answered: the round has no test of it, and the direct fallback that is back does not wait for one.
++func TestDirectFallbackWaitsForNoServerThatRests(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		last := newTestMember(C.TypeDirect, "last", dialRefused)
++		stand := restingStand(t, last)
++		stand.group.downloadLink = downloadLink
++		stand.requireUDPInTheRound(t, "last")
++	})
++}
++
++// The server in use is one of a tier of fallbacks, a group of its own: the direct fallback after the tier
++// waits for that server, and no longer, though the tier and the rule go on testing.
++func TestDirectFallbackWaitsForATierInUse(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		last := newTestMember(C.TypeDirect, "last", dialRefused)
++		tier, group, main := tierRule(t, last)
++		group.downloadLink = downloadLink
++		stand := &turnStand{fallenStand: &fallenStand{group: group, test: &URLTest{group: group}}, last: last}
++		setResult(group, "s1", 10)
++		tier.group.performUpdateCheck()
++		group.performUpdateCheck()
++		waitSettled(t, group)
++		stand.requireOn(t, "tier")
++		// the outage
++		group.CheckOutbounds(group.ctx, true)
++		stand.requireOn(t, "tier")
++		require.False(t, group.alive("s1"))
++		last.dial = dialWorking
++		release, s1 := make(chan struct{}), make(chan struct{})
++		main.dial, tier.member["s2"].dial = dialSilent(release), dialSilent(release)
++		tier.member["s1"].dial = dialSilent(s1)
++		longRound(t, release, group)
++		stand.waitLast(t)
++		group.CheckOutbounds(group.ctx, false)
++		waitSettled(t, group)
++		stand.requireOn(t, "tier")
++		close(s1)
++		stand.waitOn(t, "last", time.Second)
++		require.True(t, group.checking.Load() && tier.group.checking.Load())
++	})
++}
++
++// The group is on its direct fallback already: a round that has not tested the servers yet changes nothing,
++// and the first of them to answer takes the connections.
++func TestDirectFallbackInUseStays(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++		stand.group.CheckOutbounds(stand.group.ctx, true)
++		stand.requireOn(t, "last")
++		release, b := make(chan struct{}), make(chan struct{})
++		stand.member["a"].dial = dialSilent(release)
++		stand.answerWhen("b", b)
++		longRound(t, release, stand.group)
++		time.Sleep(50 * time.Millisecond)
++		stand.group.requestUpdateCheck()
++		waitSettled(t, stand.group)
++		stand.requireOn(t, "last")
++		require.Empty(t, stand.group.testedFirst(stand.group.members))
++		close(b)
++		stand.waitOn(t, "b", 3*time.Second)
++		require.True(t, stand.group.checking.Load())
++	})
++}
++
++// UDP has a server of its own, as the first to answer carries TCP only. That server fails its test: the
++// UDP goes to the direct fallback, not before, and to the next server with UDP when that answers.
++func TestDirectFallbackWaitsForTheOutboundOfUDP(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "b", "x", "c", "d")
++		group := stand.group
++		stand.member["x"].Adapter = outbound.NewAdapter(C.TypeSSH, "x", []string{N.NetworkTCP}, nil)
++		release, b, c := make(chan struct{}), make(chan struct{}), make(chan struct{})
++		stand.member["b"].dial = dialSilent(b)
++		stand.answerWhen("c", c)
++		stand.member["d"].dial = dialSilent(release)
++		stand.up["x"].Store(true)
++		longRound(t, release, group)
++		stand.waitLast(t)
++		on := func(tcp, udp string) func() bool {
++			return func() bool {
++				shownTCP, shownUDP := selectedTags(group)
++				chosen := stand.chosen()
++				return shownTCP == tcp && shownUDP == udp && chosen[0] == tcp && chosen[1] == udp
++			}
++		}
++		require.Eventually(t, on("x", "b"), 3*time.Second, time.Millisecond)
++		time.Sleep(50 * time.Millisecond)
++		require.True(t, on("x", "b")())
++		close(b)
++		require.Eventually(t, on("x", "last"), time.Second, time.Millisecond)
++		close(c)
++		require.Eventually(t, func() bool { _, udp := selectedTags(group); return udp == "c" && stand.chosen()[1] == "c" }, time.Second, time.Millisecond)
++		require.True(t, group.checking.Load())
++	})
++}
++
++// What is tested past the places is one outbound for each network, also when the member in use is a
++// selector with many: the one it is on.
++func TestTestedFirstOfASelector(t *testing.T) {
++	stand := newTurnStand(t, "", C.TypeDirect, "a", "b")
++	group := stand.group
++	inner := newTestMember(C.TypeVLESS, "inner", dialRefused)
++	selector := &testGroup{testMember: newTestMember(C.TypeSelector, "selector", inner.dial), member: inner}
++	group.outbounds = append([]adapter.Outbound{selector}, group.outbounds...)
++	group.members = append([]adapter.Outbound{selector}, group.members...)
++	group.selectedOutboundTCP.Store(selector)
++	require.Equal(t, []adapter.Outbound{inner, stand.member["a"], stand.last}, group.testedFirst(group.members))
++	setResult(group, "inner", 10)
++	setResult(group, "a", 10)
++	require.Empty(t, group.testedFirst(group.members))
++}
++
++// A server that answers and is held by the download test, frozen, is not taken in the place of the direct
++// fallback that waits. One that answers before the fallback may be, as the best there is. Neither ends the wait:
++// the group goes to the fallback when the server the round began with has failed its test.
++func TestDirectFallbackWaitsBesideAFrozenServer(t *testing.T) {
++	for _, frozenFirst := range []bool{false, true} {
++		t.Run(fmt.Sprint("frozen first=", frozenFirst), func(t *testing.T) {
++			stand := newTurnStand(t, testDownloadLink, C.TypeDirect, "a", "b", "c")
++			group := stand.group
++			release, a, b, last := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
++			stand.member["a"].dial = dialSilent(a)
++			stand.member["c"].dial = dialSilent(release)
++			stand.answerWhen("b", b)
++			answers := stand.last.dial
++			stand.last.dial = func(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++				if urltest.TestFromContext(ctx) {
++					<-last
++				}
++				return answers(ctx, network, destination)
++			}
++			group.setFrozen("b", time.Now().Add(time.Hour), false)
++			longRound(t, release, group)
++			on := "a"
++			if frozenFirst {
++				on = "b"
++				close(b)
++				stand.waitChoiceInTheRound(t, "b")
++				close(last)
++				stand.waitLast(t)
++			} else {
++				close(last)
++				stand.waitLast(t)
++				close(b)
++				require.Eventually(t, func() bool { return group.alive("b") }, 5*time.Second, time.Millisecond)
++			}
++			for range 5 {
++				group.requestUpdateCheck()
++				waitSettled(t, group)
++				tcp, udp := selectedTags(group)
++				require.Equal(t, []string{on, on}, []string{tcp, udp})
++				// the frozen one carries the connections meanwhile (choose)
++				require.NotContains(t, stand.chosen(), "last")
++			}
++			require.Zero(t, stand.past.Load())
++			close(a)
++			require.Eventually(t, func() bool {
++				tcp, udp := selectedTags(group)
++				return tcp == "last" && udp == "last"
++			}, time.Second, time.Millisecond)
++			require.True(t, group.checking.Load())
++		})
++	}
++}
++
++// The server in use passes its test while a selection looks at the results, after the look at that server: the
++// selection does not take the direct fallback for it.
++func TestDirectFallbackWaitsInASelectionThatMissedTheResult(t *testing.T) {
++	stand := newTurnStand(t, "", C.TypeDirect, "a", "b", "c")
++	group := stand.group
++	release := make(chan struct{})
++	stand.member["a"].dial, stand.member["c"].dial = dialSilent(release), dialSilent(release)
++	longRound(t, release, group)
++	stand.waitLast(t)
++	setResult(group, "b", 10)
++	candidate, exists := group.selectAmong(N.NetworkTCP, func(tag string, _ *adapter.URLTestHistory) bool {
++		if tag == "b" {
++			setResult(group, "a", 10)
++		}
++		return tag == "b"
++	})
++	require.False(t, exists, "%s", candidate.Tag())
++	candidate, exists = group.selectAmong(N.NetworkTCP, nil)
++	require.True(t, exists)
++	require.NotEqual(t, "last", candidate.Tag())
++}
++
++// A round that was cut short, by a client of the Clash API that waits no longer, has not tested the server in
++// use: the direct fallback it found goes on waiting for a round that does.
++func TestDirectFallbackWaitsAfterARoundCutShort(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := newTurnStand(t, downloadLink, C.TypeDirect, "a", "b")
++		group := stand.group
++		a := make(chan struct{})
++		stand.refuseWhen("a", a)
++		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
++		defer cancel()
++		_, err := group.URLTest(ctx)
++		require.NoError(t, err)
++		waitSettled(t, group)
++		require.True(t, group.alive("last"))
++		stand.requireOn(t, "a")
++		_, err = stand.test.DialContext(context.Background(), N.NetworkTCP, balanceTarget(t))
++		require.Error(t, err)
++		require.Eventually(t, func() bool { return group.checking.Load() }, time.Second, time.Millisecond)
++		stand.requireOn(t, "a")
++		close(a)
++		stand.waitOn(t, "last", time.Second)
++		require.Zero(t, stand.past.Load())
++	})
++}
+-- 
+2.53.0
+
