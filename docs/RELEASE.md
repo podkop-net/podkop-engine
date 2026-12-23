@@ -20,15 +20,15 @@
    продвигается только коммитами, которые становятся патчами этого репозитория. На 1.12
    новые коммиты форка — новые файлы в конце серии (`git format-patch v1.12.25..<коммит>`); старые
    файлы при этом меняются только в счётчике `[PATCH n/N]`.
-   На 1.14 (с r25) серия — один патч на функцию, по слоям (`00xx`–`09xx`, см. [PATCHES.md](PATCHES.md)):
+   На 1.14 (с r25) серия — один патч на функцию, по слоям (`00xx`–`10xx`, см. [PATCHES.md](PATCHES.md)):
    исправление функции вливается в её патч (`git commit --fixup` и `git rebase --autosquash`),
-   новая функция — новый патч со следующим свободным номером с 1001. Номер — это имя патча, а не его
+   новая функция — новый патч со следующим свободным номером (с 1001; r35 занял номера по 1020). Номер — это имя патча, а не его
    место: он записан в сообщении коммита строкой `Pdk-Patch: NNNN`, не меняется, когда соседний патч
    уходит, и второй раз не используется (таблица «Retired numbers» в PATCHES.md). Файлы делает
    `scripts/export-patches.sh` (`git format-patch --no-renames`: quilt пакета не читает переименований
    git); он останавливается, если номера нет, он повторён, идёт не по порядку или уже выбыл. Проверка —
    `scripts/check-fork.sh` и `scripts/check-numbers.sh` (номера патчей в документации). Перенос на новый тег: `git rebase --onto <тег> <прежний тег>` и сверка
-   `git range-diff` старой и новой серий; конфликты бывают в патчах, которые правят файлы upstream: слои 00 (`include/`, `go.mod`), 02 и 04–09 (слой 03 — только новые файлы).
+   `git range-diff` старой и новой серий; конфликты бывают в патчах, которые правят файлы upstream: слои 00 (`include/`, `go.mod`), 02 и 04–10 (слой 03 — только новые файлы).
    Для патча include (0001; 0035 в r9) проверить, не появились ли в `include/registry.go` новые
    регистрации: новый тип выхода — в `include/podkop_full.go` и `podkop_full_stub.go`, новый вход,
    DNS-сервер или служба — в `podkop_slim.go` и `podkop_slim_stub.go` (иначе он молча попадёт в
@@ -41,12 +41,13 @@
    `src/tools/clang/scripts/update.py` naiveproxy той же версии cronet.
    Новая ветка (например 1.15): каталог `patches/v1.15`, строка в `LINES`.
 
-   **Форки библиотек.** sing-vmess, с r26 quic-go, с r27 sing-quic, с r34 uTLS и x/crypto берутся
+   **Форки библиотек.** sing-vmess, с r26 quic-go, с r27 sing-quic, с r34 uTLS и x/crypto, с r35 cronet-go берутся
    из форков [FiyeroT/sing-vmess](https://github.com/FiyeroT/sing-vmess),
    [podkop-net/quic-go](https://github.com/podkop-net/quic-go),
    [podkop-net/sing-quic](https://github.com/podkop-net/sing-quic),
-   [podkop-net/utls](https://github.com/podkop-net/utls) и
-   [podkop-net/crypto](https://github.com/podkop-net/crypto): директивы `replace` в `go.mod`,
+   [podkop-net/utls](https://github.com/podkop-net/utls),
+   [podkop-net/crypto](https://github.com/podkop-net/crypto) и
+   [podkop-net/cronet-go](https://github.com/podkop-net/cronet-go): директивы `replace` в `go.mod`,
    патч 0002. Исправление в библиотеке — это коммит в ветке форка (ветка названа по версии sing-box,
    для которой сделан тег: sing-vmess и quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.9`, с r32;
    uTLS — `pdk-1.14.9`, с r34; x/crypto — по своей версии, `pdk-v0.57.0`, с r34),
@@ -58,6 +59,9 @@
    форк поднял требование, например x/crypto ради исправления безопасности, нужна новая копия на
    новой версии, иначе `replace` молча оставит старую). Тег должен быть опубликован до сборки: SDK
    берёт модули через прокси Go, а прокси и sum.golang.org закрепляют опубликованный тег навсегда.
+   cronet-go: ветка `pdk-r35` на ветке `main` upstream, тег `v0.0.0-pdk.N` — у выпусков cronet-go номера
+   вида `v150.…`, а Go берёт в `replace` модуль без суффикса `/vN` только с версией `v0` или `v1`. Копия нужна
+   только сборке с NaiveProxy; готовые библиотеки (`cronet-go/all`, `cronet-go/lib/…`) остаются из upstream.
    `replace` из go.mod зависимости не действует в модуле, который её требует:
    podkop-experimental повторяет их в своём go.mod, `sdk/check-engine.sh` там это сверяет.
    Ветки `pdk-1.13` и `pdk-1.14` в podkop-net/sing-quic (теги `v0.6.5-pdk13.1` и `v0.7.1-pdk.1`) —

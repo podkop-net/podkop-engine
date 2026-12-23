@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r35 (not released yet; fork `9d432fb24aae`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r35 (not released yet; fork `c32bd4c90a9a`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -28,7 +28,7 @@ of the next section at compile time, `imports_test.go` keeps the imports of sing
 package `engine`, `doors_test.go` lists its files that use the Clash API or set the environment of
 the engine, and `TestProbeErrorClass` holds the error texts. They fail when podkop-exp moves its
 pin, not when the engine changes: the note is what tells it to look. The engine's own side is held by
-`embedder_test.go` (0802, since r29).
+`embedder_test.go` (0802, since r29); it does not name the additions of r35 yet.
 
 ## Go API of the fork
 
@@ -47,7 +47,7 @@ this form.
 | `httpclient.DownloadMemory`, `httpclient.NewDownloadMemory()`, `(*DownloadMemory).Forget(way string)`, `SetExcluded(tags []string)` | 0423 | r26 | what the downloaders learned of the ways, kept for the process across instances |
 | `adapter.HTTPDownloaders` (`ResolveDownloader(*option.HTTPClientOptions) (HTTPDownloader, error)`), implemented by `*httpclient.Manager`; `adapter.HTTPDownloader` (`Ways(host string) ([]string, bool)`, `Record(host, way string, err error, took time.Duration, bytes int64)`) | 0423 | r26 | downloads subscriptions and mask lists itself, through the ways of a client |
 | `log.PlatformWriterLevel` (`Level() log.Level`), `log.PlatformWriterColors` (`DisableColors() bool`) | 0411 | r15 | implemented by its platform writer (`box.Options.PlatformLogWriter`): lines of the configured level only, without colours |
-| `option.UTLSFallbackOptions{Enabled, Fingerprints}` | 0414 | r13 | a copy of an outbound for a probe is built with the fallback off |
+| `option.UTLSFallbackOptions{Enabled, Fingerprints}` | 0414 | r13 | a copy of an outbound for a probe is built with the fallback off. Since r35 a REALITY client on a CPU without AES tries its cipher orders with the fallback off too (1001), so such a probe can take two or three handshakes |
 | `sharelink.Decode(link string) (*sharelink.Outbound, []string, error)`; `(*sharelink.Outbound).Secrets() []string`, `Unplain() []string`; `sharelink.OneLine(message string) string`, `sharelink.PlainMessage(message string, secrets []string) string` | 0307 | r11 (`Decode`), r13 (`Secrets`, `Unplain`), r15 (`OneLine`, `PlainMessage`) | reads the links of servers and subscriptions; errors without what a link keeps secret |
 | `ruletext.ReadAddresses(content []byte) (option.PlainRuleSetCompat, ruletext.Skipped, error)`, `ruletext.Skipped{Count, First}` | 0309 | r15 | checks a list written as text, and reads its addresses |
 | `domainset.ReadSource(content []byte)`, `domainset.ReadSourceAddresses(content []byte)`, both `(option.PlainRuleSetCompat, error)` | 0418 | r15, r16 | reads a rule set of the source format as sing-box does |
@@ -60,12 +60,18 @@ this form.
 | `adapter.DetectOutcomeKey(fingerprint, serverName string, destination M.Socksaddr) string` | 0421 | r29 | the key of the record of a server |
 | `rule.RemoteStart{Empty bool}` | 0402 | r29 | the empty start of remote rule sets for a box, without the environment |
 | `urltest.ContextWithTest(ctx) context.Context` | 0410 | r29 | marks its own dials through a group as tests |
-| `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool`; `(*cachefile.CacheFile).Moved() (path string, reason error)` (`adapter.CacheFileMoved`) | 0903 | r31 | not used yet: that the cache file could not be opened where it is kept, at its path or in the temporary directory, and the box runs without it; where the cache moved and why ("" and nil at the configured path) |
+| `(*cachefile.CacheFile).StartError() error` (`adapter.CacheFileStartError`), `adapter.CacheFileUnopened(adapter.CacheFile) bool`; `(*cachefile.CacheFile).Moved() (path string, reason error)` (`adapter.CacheFileMoved`) | 0903 | r31 | `StartError` and `Moved`, since podkop-exp 0.8.28: that the cache file could not be opened where it is kept, at its path or in the temporary directory, and the box runs without it; where the cache moved and why ("" and nil at the configured path) |
 | `urltest.LeastWindow`, `(*urltest.HistoryStorage).LoadURLTestLeast(tag string, now time.Time) (least uint16, loaded bool)` | 0910 | r31 | not used yet: the least delay of a member within the window, by which the group compares the member it uses |
 | `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseThrough(group string, members []string, network string, silentSince time.Time) int` (r33; `CloseSilent(outbound string, since time.Time) int` until r32), `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
-| `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | not used yet: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
-| `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | not used yet: whether the UDP of a server gets through, as the group found it |
+| `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | the results of the servers, since podkop-exp 0.8.28: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
+| `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | `LoadUDPResult`, from podkop-exp 0.8.29 on (not released): whether the UDP of a server gets through, as the group found it |
 | `(*urltestgroup.URLTest).TestLinks() []string` | 0920 | r34 | not used: the URLs the group tests with (a copy); the Clash API keeps an `http://` one of them in a delay test of a member |
+| `urltestgroup.TestMember(ctx context.Context, manager adapter.OutboundManager, tag string, force bool) urltestgroup.MemberTest`, `MemberTest{Result MemberResult, Delay uint16}`; `MemberPassed`, `MemberFailed`, `MemberNotFinished`, `MemberNotTested`, `MemberNoGroup` | 1018 | r35 | not used yet (meant for podkop-exp 0.8.29): the URL test group that holds the outbound tests it once, with its own URLs and limits, and writes the result ([below](#a-test-of-one-member)) |
+| `urltestgroup.RoundsRun(manager adapter.OutboundManager, tag string) bool`, `(*urltestgroup.URLTest).ExtraRound(repeat bool) bool` | 1018 | r35 | not used yet: whether the rounds of a group run or it rests, and one round of a group at rest |
+| `urltestgroup.NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time)` | 1018 | r35 | not used yet: tells the tester of a connection to a server made past it, so that its next test keeps its distance |
+| `*dialer.UnansweredError{Err error}` (package `common/dialer`, `Unwrap`) | 1019 | r35 | not used: the error of a dial for whose destination's name no DNS server gave a reply. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and their errors do not carry it |
+| `option.TorUnrestricted` (a `bool` type) | 1012 | r35 | in the context of the box, given by `box.New` from `experimental.tor_unrestricted`; an outbound made outside a box ([below](#by-behaviour-since-r35)) needs it there |
+| `option.NaiveMaxInsecureConcurrency` (4) | 1014 | r35 | not used: the most connections a NaiveProxy outbound opens |
 
 How the program reaches them, which decides how a change shows up:
 
@@ -104,22 +110,22 @@ How the program reaches them, which decides how a change shows up:
   any address of the range for a FakeIP address (podkop-exp's tests looked for `198.18.` in a range
   of `198.18.0.0/15`). On a CPU without AES hardware the Client Hello of the fingerprints `chrome`
   and `edge` offers ChaCha20-Poly1305 first to TLS servers (0904; `tls.utls.cipher_order`
-  `aes_first` is the hello of before), and since r34 to REALITY ones too while the fingerprint
-  fallback follows the dial (0904; `edge159` as well). A group on a fallback tests its outbounds while connections come to it, and takes one
-  back within seconds of its first answer, not at the next round. A group compares the member it
-  uses by the least of the medians its rounds stored in the last 5 minutes (0910), so the delay a
-  program reads of that member (the Clash API, the history) is not always the one compared.
+  `aes_first` is the hello of before), since r34 to REALITY ones too while the fingerprint fallback
+  follows the dial (0904; `edge159` as well), and since r35 always (1001). A group on a fallback tests
+  its outbounds while connections come to it, and takes one back within seconds of its first answer, not
+  at the next round. A group compares the member it uses by the least of the medians its rounds stored
+  in the last 5 minutes (0910), so the delay a program reads of that member (the Clash API, the history)
+  is not always the one compared.
 - **By behaviour**, since r34: with REALITY on a CPU without AES hardware the fingerprint fallback
-  has other candidates (0904). Its ChaCha20-first candidates are named `<fingerprint> (ChaCha20-Poly1305
-  first)` or `<fingerprint> without X25519MLKEM768 (ChaCha20-Poly1305 first)` in its log lines and
-  in the cache file, where a name without the suffix keeps r33's meaning (AES-GCM first); the block
-  detector (`LoadDetectOutcome`) is told the fingerprint without the order, in the forms of before
-  (the configured fingerprint, with or without ` without X25519MLKEM768`, or `firefox`). A URL test
+  has other candidates (0904; changed in r35, [below](#by-behaviour-since-r35)). The block detector
+  (`LoadDetectOutcome`) is told the fingerprint without the order, in the forms of before (the
+  configured fingerprint, with or without ` without X25519MLKEM768`, or that of another browser). A URL test
   group with `udp_test` closes the UDP connections of a member found UDP-down that have received
   nothing since its test began (0905): a UDP flow a program holds through such a member is closed.
   The fingerprints `chrome` and `firefox` send other hellos (0912, 0915). sing-box 1.14.10 refuses
   unknown fields in the rule actions `route-options` and `reject` and in the DNS rule action
   `route-options`: a check of a configuration with one fails with `unknown field …`.
+- **By behaviour**, since r35: see [below](#by-behaviour-since-r35).
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
@@ -136,6 +142,49 @@ How the program reaches them, which decides how a change shows up:
   copy.
   This relies on an outbound looking these up in its context when it is made and started; a
   change of the type looked up builds and is quietly ignored.
+
+### By behaviour, since r35
+
+- **Tor** (1011, 1012, `podkop-engine-full`): an outbound that would start another program than tor, or
+  let others control tor, is refused when the box is made, with an error that ends in
+  `; experimental.tor_unrestricted permits it`. A check of one outbound alone, without the
+  `experimental` part, refuses what the configuration permits: put the setting there, or
+  `service.ContextWith[option.TorUnrestricted](ctx, true)` into the context of the outbound. The box reads
+  the setting when it is made, so a change of it needs a new box and not `UpdateOutbounds`. A box starts
+  without waiting for tor, and a tor that is missing or fails no longer fails `Start`: its connections
+  fail with the reason.
+- **Groups**: a group on a fallback, or on a member that was found down, can change its member in the middle
+  of a round (1020). A group without a single result stays with the member in use and not with the first
+  of its list (1008). An old result of another member no longer moves a group (1016).
+- **Clash API**: a failed delay test of a member takes its result away only when the group has tested it as
+  well (1019, [Clash API](#clash-api)).
+- **REALITY on a CPU without AES hardware** (1001): a client has several hellos with the fallback off and
+  through a detour too. The names in the log and in the cache file are `<fingerprint> (ChaCha20-Poly1305
+  first)`, `<fingerprint> (ChaCha20-Poly1305 first, session ID sealed with it)` and `<fingerprint> (AES-GCM
+  first)`. A choice stored by r33 or r34 there is not used, and the server is searched again, once.
+- **The full hello first** (1013): with the fingerprint fallback on, `chrome`, `firefox`, `edge159`, `safari`
+  and `random` begin with their X25519MLKEM768 key share. For `LoadDetectOutcome` the configured name now
+  says that this hello is in use, so a server whose connections freeze gets no other hello from the
+  fallback; the name with ` without X25519MLKEM768` says that the server or the path did not take it.
+  `DetectRefused` is set for `edge`, `ios`, `qq` and `randomized` only. In the cache file the later candidates
+  end in ` after <the first>`; a choice stored before has no such end, and the server is searched again, once.
+- **AnyTLS, SSH and NaiveProxy** (1002 to 1007, 1014, 1015): connections a program holds through a server
+  can be closed where they stood still before: after 30 s without a sign of life of an SSH server, and an
+  unread NaiveProxy download when the others need its room.
+
+### A test of one member
+
+`TestMember` finds the group that holds the outbound, itself or through a group in it; for the tag of a group
+it tests the outbound its connections go to now. It runs on the context of the group: when `ctx` is over it
+returns `MemberNotFinished`, and the test goes on and writes what it finds.
+
+- `force` true is for a user who waits: the test is made whatever the rounds do. Give `ctx` 35 s, a silent
+  server takes up to 30.
+- `force` false is for everything else: a member that running rounds test is left to them
+  (`MemberNotTested`), and the others go one at a time in the whole process.
+- It starts no rounds. `RoundsRun` tells whether the results are renewed or are those of the last use;
+  `ExtraRound` runs one round of a group at rest, not sooner than an interval after the last, when a member
+  turned silent in such a test, or with `repeat` while none of its outbounds has a result.
 
 ## Options only the fork reads
 
@@ -155,14 +204,17 @@ by its `engine.Check`):
 | `tls.spoof` on a REALITY client | 0413 | r13 |
 | `tls.record_fragment` on a REALITY client | 0417 | r24 |
 | urltest `udp_test` | 0905 | r31 |
-| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34) | 0904 | r31 |
+| `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34 with the fingerprint fallback, since r35 always) | 0904, 1001 | r31 |
 | `tls.utls.fingerprint` `edge159` (from a link's `fp=edge159`) | 0915 | r34 |
+| `experimental.tor_unrestricted` (from podkop-exp 0.8.29 on, not released) | 1012 | r35 |
 | selector `interrupt_exist_connections` (upstream's option; a server chosen by hand takes the open connections) | — | podkop-exp 0.8.25 |
 
 Through the links it reads (and the Xray JSON it turns into links), podkop-exp also relies on the
 outbounds the decoder makes: the transport `xhttp` (0306, r11), VLESS `encryption` (0415, r14),
 `finalmask` (0701, r28), `tls.certificate_sha256` (0102, r28), `tls.certificate_server_name`
-(0702, r28) and the `sb.*` parameters of the decoder (0307). That dialect is
+(0702, r28) and the `sb.*` parameters of the decoder (0307). Since r35 a VMess link that names no packet
+encoding gives `packet_encoding: "xudp"` (1009), and a NaiveProxy link an `insecure_concurrency` of 4 at
+most, with a warning (1014). That dialect is
 [LINKS.md](LINKS.md). The service type `podkop-bittorrent` in its configurations is podkop-exp's
 own, registered through the registries of `box.Context`; the engine knows nothing of it.
 
@@ -213,6 +265,7 @@ podkop-exp tells the kind of a failed probe and cleans the errors of a check by 
 | `timeout: no recent network activity`, `timeout: handshake did not complete in time` | quic-go (the errors of the podkop-net fork; XHTTP over HTTP/3 passes on the text, not the type) | a QUIC handshake nothing answers |
 | `lookup ` | the errors of `dns.Router.Lookup`; since r33 (0911) the error of a dial to a name that did not resolve keeps this text and no longer unwraps to `dns.RcodeError` | a name that did not resolve |
 | `outbounds[0].`, `initialize outbound[0]: `, `create client transport: ` | the errors of `box.New` and of the outbounds | cut from the front of the error of a check of one outbound |
+| `; experimental.tor_unrestricted permits it` | `protocol/tor`, the end of the error of a tor outbound the configuration does not permit (1012, r35) | from podkop-exp 0.8.29 on (not released): it names its own setting instead |
 | `unknown field `, `Go struct field ` | the JSON decoder of sing | the option a check refused |
 
 In the log, the prefix of the level (`^[A-Z]+\[[0-9]+\] `) is cut from each line of the platform
@@ -222,7 +275,7 @@ inbound connection`).
 
 ### The version
 
-The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.10-pdk-r34`); podkop-exp
+The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.10-pdk-r35`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
 (`1.14.10-pdk-6b49468b9925`) and reads both up to `-pdk-`.
 
@@ -240,7 +293,11 @@ group holding the outbound, itself or through a group in it, tests with, and `GE
 of a group that is no URL test group does so for each member; any other `http://` URL is still
 replaced by the engine's default URL (upstream), so a member that no URL test group holds is tested
 with the default. The result of such a test goes into the history of the member, and every URL test
-group that holds it acts on it.
+group that holds it acts on it. Since r35 (1019) a failed `GET /proxies/{name}/delay` of a member that has
+a result takes nothing away by itself: at rest the group tests the member with its own URLs, and while
+its rounds run they do. So a dead server is without a result up to about 30 s after the answer, and one
+that only the URL of the client does not reach keeps its own. The answer to the request is the same.
+`GET /group/{name}/delay` is as before.
 
 ## Build profile
 
@@ -256,7 +313,11 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 - **GODEBUG** `multipathtcp=0,tlssha1=1`: the package sets `runtime.godebugDefault` with `-X`,
   podkop-exp has a `godebug` block in its `go.mod`.
 - **The `replace` lines** of the fork's `go.mod` (sing-vmess, quic-go and sing-quic of
-  podkop-net/FiyeroT; since r34 also uTLS, `github.com/metacubex/utls =>
+  podkop-net/FiyeroT; since r35 cronet-go, `github.com/sagernet/cronet-go =>
+  github.com/podkop-net/cronet-go v0.0.0-pdk.1` (0002), which a program needs only when it builds NaiveProxy
+  (`with_naive_outbound`): without the line that build ends with `unknown field StreamReceiveWindow`, and
+  the modules `cronet-go/all` and `cronet-go/lib/…` stay upstream's; since r34 also uTLS,
+  `github.com/metacubex/utls =>
   github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2` (0002), and x/crypto, `golang.org/x/crypto =>
   github.com/podkop-net/crypto v0.57.0-pdk.3` (0002)): a replace counts only in the main module, so
   the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
@@ -267,6 +328,8 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   fork requires (`scripts/check-fork.sh` checks it: the fork requires x/crypto v0.57.0 since r34,
   v0.55.0 before). A replace without a version on its left replaces every version: a program whose
   own requirement of x/crypto rises above v0.57.0 still links the copy until a new one is made.
+- **AnyTLS** (1002) uses `github.com/sagernet/sing-anytls` since r35; `github.com/anytls/sing-anytls` leaves
+  the requirements of the program with `go mod tidy`.
 - **Go** 1.26.12, the `lang/golang` of openwrt/packages (`versions.env`).
 - The versions of `sing`, `sing-tun`, `nftables` and `netlink` the program requires end up shared
   with the engine (minimal version selection takes the higher one); nothing checks them.

@@ -22,11 +22,11 @@ Who uses it:
   Xray 26.9.9. The uTLS fingerprints send the hellos of current browsers (`chrome` = Chrome
   155–159, `firefox` = Firefox 162, `edge159` = Edge 159, `safari` = Safari 26.3), with Chrome's
   extension order drawn as Chrome draws it, and `randomized` is consistent. On a CPU without AES the
-  fingerprints of the Chrome family put ChaCha20-Poly1305 first, as the browser does there (with
-  REALITY while the fingerprint fallback is on).
+  fingerprints of Chrome, Edge and Firefox put ChaCha20-Poly1305 first, with TLS and REALITY.
 - **Answers to DPI.** The fingerprint fallback (off by default; podkop-exp turns it on) tries other
-  ClientHellos when one gets no answer, and remembers the one that works. `tls.spoof` (upstream's forged ClientHello) also works with
-  REALITY, and so do `fragment` and `record_fragment`.
+  ClientHellos when one gets no answer, and remembers the one that works. It begins with the hello the
+  browser sends. `tls.spoof` (upstream's forged ClientHello) also works with REALITY, and so do `fragment`
+  and `record_fragment`.
 - **Protocols of Xray:** the XHTTP transport and VLESS Encryption. `sing-box tools decode-link`
   turns share links of every protocol into outbounds.
 - **Starts without lists.** A remote rule-set that does not download no longer stops sing-box: it
@@ -40,7 +40,10 @@ Who uses it:
   name has no IPv4 (`ipv6_if_no_ipv4`).
 - **urltest:** fallback outbounds (also `block`), a download check before a switch, several test
   URLs with a median, the modes `loss` and `balance` (for QUIC members too), at most 4 tests at
-  once.
+  once. After an outage a group looks for a server that answers and leaves its fallback at once.
+- **The other protocols, in `podkop-engine-full`:** NaiveProxy's windows follow the memory of the router, an
+  SSH server that has fallen silent is left after 30 s, tor does not hold up the start and can start no
+  other program unless the configuration permits it.
 - **Outbounds replaced while sing-box runs**, so a changed subscription cuts no open connection
   (for programs that embed the engine, such as podkop-exp).
 - **FakeIP** answers from memory and saves in the background. A connection to a FakeIP address
@@ -88,11 +91,11 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Versions
 
-- Tags are `v<sing-box version>-r<revision>`, for example `v1.14.10-r34`. The revision is the
+- Tags are `v<sing-box version>-r<revision>`, for example `v1.14.10-r35`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.10, 75 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.10, 95 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
-- `sing-box version` prints `1.14.10-pdk-r34` and a `Features:` line with what this build adds.
+- `sing-box version` prints `1.14.10-pdk-r35` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch
   `podkop-engine-1.14` of [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
 - Built with Go 1.26.12 from openwrt/packages, `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
@@ -101,18 +104,16 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 ## Compatibility with servers
 
 The client behaves as Xray-core 26.9.9: it works with Xray servers 25.5.16 and newer. With Xray
-24.x–25.4.30, the ClientHello of the fingerprint fallback without X25519MLKEM768 and with AES-GCM
-first is accepted (on a CPU with AES it is the first one; without AES it comes after the
-ChaCha20-first ones, which such a server refuses); without the fallback, such a server refuses the
-connection when its cover site chooses X25519MLKEM768 (most large sites do). Updating Xray on the
-server cures it.
+24.x–25.4.30 the fingerprint fallback finds the ClientHello without X25519MLKEM768, which is accepted;
+without the fallback, such a server refuses the connection when its cover site chooses X25519MLKEM768
+(most large sites do). Updating Xray on the server cures it.
 
 ## Documentation
 
 | | |
 |---|---|
 | [docs/INSTALL.md](docs/INSTALL.md) | install, switch packages, upgrade, remove; the failsafe service; NaiveProxy architectures |
-| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r34 |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r35 |
 | [docs/FEATURES.md](docs/FEATURES.md) | the options and tools this build adds, with examples |
 | [docs/PATCHES.md](docs/PATCHES.md) | every patch to sing-box and what it changes |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | measurements against vanilla sing-box |

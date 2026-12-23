@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.10` plus the 75 patches of `patches/v1.14`: the commit
-`9d432fb24aaecbdccb145bf0da3dac950f84af3a` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.10` plus the 95 patches of `patches/v1.14`: the commit
+`c32bd4c90a9a07f3d550b9d623f36dea85e96414` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -23,7 +23,8 @@ features take the next free number from 1001 on, without a layer of their own fo
 The series was cut again after r34: 18 patches went into the patch of their feature, and lines that
 sat in the patch of another feature moved home. That step changed no byte of what the series gives:
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
-patch went, a test of upstream's code alone.
+patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
+library (cronet-go), and twenty new features came: 1001 to 1020.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -37,7 +38,7 @@ patch went, a test of upstream's code alone.
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | from 1001 | new features since r35, in the order they came; same form as 05 |
+| 10 | 1001–1020 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1008, 1010, 1016–1020); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -61,7 +62,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.10 — 75 patches
+## 1.14.10 — 95 patches
 
 ### Layer 00: build
 
@@ -168,6 +169,18 @@ and is named under **embedding:** in the changelog entry of the release.
   Against the 55 sites, every fingerprint, with the roots of Debian and with those of OpenWrt
   24.10.8: 275 of 275 handshakes with each, where r33 failed the two cases above.
 
+**cronet-go** (since r35, NaiveProxy)
+- `replace github.com/sagernet/cronet-go => github.com/podkop-net/cronet-go v0.0.0-pdk.1`: upstream's
+  main c5c3f24f with two commits (branch `pdk-r35` of podkop-net/cronet-go). One adds the headers
+  Chromium generates, which upstream publishes on another branch only. The other gives the
+  `NaiveClient` the receive windows of a stream and of the connection apart (`StreamReceiveWindow`,
+  `ConnectionReceiveWindow`), for 1015; the names are those of upstream's branch `dev`. Upstream's main
+  also has a repair of the padding of NaiveProxy that the version of sing-box 1.14.10 lacks.
+- `cronet-go/all` and the `cronet-go/lib/…` modules (Chromium itself) stay upstream's. Only a build with
+  `with_naive_outbound` compiles the library: without the line such a build stops with
+  `unknown field StreamReceiveWindow`, and every other build does not need it. The tag is a `v0.x.y`:
+  Go takes only `v0` and `v1` for a module without a major version in its path.
+
 **x/crypto** (since r34, 32-bit MIPS)
 - `replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3`: golang.org/x/crypto
   v0.57.0 with five commits that change only mips and mipsle with the gc compiler and without
@@ -258,7 +271,7 @@ small features are whole in this layer and follow the list.
 `version` · since r11 · [patch](../patches/v1.14/0207-version-list-the-features-of-this-build.patch)
 - `sing-box version` ends with
   `Features: urltest.fallbacks,urltest.download_url,transport.xhttp,tools.decode-link,tls.utls-fallback`;
-  a name is never removed or given another meaning.
+  a name is never removed or given another meaning. r35 adds none.
 
 #### 0210 hysteria, hysteria2, tuic: a uTLS fingerprint is dropped with a warning
 `hysteria-utls` · since r18 · [patch](../patches/v1.14/0210-hysteria-hysteria2-tuic-a-uTLS-fingerprint-is-droppe.patch)
@@ -357,6 +370,8 @@ small features are whole in this layer and follow the list.
   of XHTTP links and the `encryption` of VLESS links are read. Link keys: `docs/LINKS.md`.
 - Since r28 links also give `finalmask` (`fm`), `certificate_sha256` (`pcs`, `pinSHA256`) and
   `certificate_server_name` (`vcn`); those lines are in 0701 and 0702.
+- r35: a VMess link that names no packet encoding gives `packet_encoding: "xudp"` (1009), and
+  `insecure-concurrency` of a NaiveProxy link is 4 at most, with a warning (1014).
 
 #### 0309 rule-set: the format text
 `ruletext` · since r15 · hooks: 0208 · [patch](../patches/v1.14/0309-rule-set-the-format-text.patch)
@@ -459,7 +474,8 @@ small features are whole in this layer and follow the list.
 - After the handshake the ClientHello, the key-share private keys and the extensions are released;
   TLS dialer connections get the badtls read waiter (no buffer while idle), which reads a pending
   alert after data as crypto/tls does.
-- With REALITY, `android` and `360` are an error (TLS 1.2 hellos), `edge`, `ios`, `qq` a warning;
+- With REALITY, `android` and `360` are an error (TLS 1.2 hellos), `edge`, `ios`, `qq` a warning
+  (since r35 only where the fingerprint fallback does not go on to another hello: 1001);
   a `short_id` over 16 hex digits is an error; `alpn` applies only to `randomized`.
 
 #### 0402 rule-set: the download, the start and the update of remote rule-sets
@@ -689,6 +705,11 @@ small features are whole in this layer and follow the list.
   move at least, not while it runs), unless the choice went down again (`closeReturned`). A group
   with a connection of its own open is not idle (`loopCheck`, `retryBlock`): a lasting connection
   alone let the rounds stop `idle_timeout` after it was made.
+- r35: patches of layer 10 change this group. 1008: with no result anywhere it stays on the member in
+  use, and the search of `urltest_fallen.go` runs without a fallback too. 1016: the member in use is
+  not left for one with a result of another time. 1017: a member that passed any test no longer rests
+  from the rounds. 1018: a member tested out of turn. 1020: a group leaves its fallback at the first
+  result, not at the end of the round. 1010 changes a log line of 0905.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -724,6 +745,7 @@ small features are whole in this layer and follow the list.
   of `SING_BOX_UTLS_FALLBACK`. `fingerprints` is read and ignored (since r17).
 - A uTLS client tries its fingerprint without the X25519MLKEM768 key share, then `firefox`, then the
   fingerprint as it is (order since r17), and keeps the first the server takes and the path passes.
+  Since r35 this order is `randomized`'s alone: the others begin with the fingerprint as it is (1013).
 - An unacknowledged ClientHello (Linux: the socket is watched) gives the connection up; a REALITY
   server answering as to a stranger moves on at once; 4 handshakes a dial at most.
 - The choice is kept per local address and in the cache file for 24 h; one dial probes, the others
@@ -743,9 +765,12 @@ small features are whole in this layer and follow the list.
   unanswered while it rests is sent once more over a new connection; before, such a dial waited for
   the handshake timeout, 15 s (`TestIntegrationHelloWatchedWhileTheFallbackRests`: 0.85 s).
 - r34: with REALITY on a CPU without AES hardware a fingerprint of the Chrome family has other
-  candidates: hellos with ChaCha20-Poly1305 first, and among them the AES-GCM-first hello of r33
-  for the servers that refuse ChaCha20-Poly1305; the cache file names them so that a choice r33
-  stored keeps its meaning (0904).
+  candidates (0904). r35 replaces them (1001): Firefox and `randomized` have such candidates too, a
+  hello with ChaCha20-Poly1305 first is also tried with its session ID sealed with it, and a choice
+  that r33 or r34 stored on such a CPU names no candidate any more, so the server is searched again,
+  once.
+- r35: a search of its own, smaller, runs with the option off as well: a REALITY client on a CPU
+  without AES hardware that puts ChaCha20-Poly1305 first (1001).
 
 #### 0415 vless: VLESS Encryption of Xray for the outbound; a flow where it cannot work
 `vless` · since r13 (encryption since r14) · [patch](../patches/v1.14/0415-vless-VLESS-Encryption-of-Xray-for-the-outbound-a-fl.patch)
@@ -810,9 +835,10 @@ small features are whole in this layer and follow the list.
 - `fallback` of a client in `http_clients`: other shared clients. A remote rule-set whose download
   fails (error, status, stall, not a rule-set) repeats it through each in turn; fallbacks of a
   fallback are not followed, other users of the client do not fall back.
-- **Deprecated since r35**: `outbounds` (0423) does the same with one client. The option works as before,
-  and each client that has it is named in the log at the start (the lines are in 0423); a later release
-  removes it.
+- **Deprecated since r35**: `outbounds` (0423) does this with one client, and more: it begins with the way
+  that brought the last file and starts the next beside a slow one, where `fallback` keeps its order and
+  waits for each to fail. The option works as before, and each client that has it is named in the log at
+  the start (the lines are in 0423); a later release removes it.
 
 #### 0423 http client: outbounds, the ways a downloader takes in the order of what it knows of them
 `http-client-downloader` · since r26 · [patch](../patches/v1.14/0423-http-client-outbounds-the-ways-a-downloader-takes-in.patch)
@@ -1065,18 +1091,23 @@ small features are whole in this layer and follow the list.
   (AES-GCM first), and AES-GCM in software runs at about half the speed of ChaCha20-Poly1305. On an
   MT7621, XHTTP over TLS carried 1.8–2.0 MB/s with the fingerprint chrome and 3.25 MB/s with
   ChaCha20.
-- `utls.cipher_order`: `auto` (the default: by the CPU for TLS, the order of uTLS with REALITY),
+- `utls.cipher_order`: `auto` (the default: by the CPU; for REALITY since r34 while the fingerprint
+  fallback is on, since r35 always: 1001),
   `aes_first` (the order of uTLS whatever the CPU), `chacha20_first` (the other one whatever the
   CPU and the protocol). The hello is a genuine one of Chrome, and a rarer one: Chrome on a device
   without AES hardware.
 - With REALITY the cipher is the one the target site takes of the hello, and the server has to go
-  on with it: the REALITY servers of Xray-core 25.4.30 and older refuse the connection when the
-  target took ChaCha20-Poly1305. The gate (`lab/gate.sh`, its third pass): chrome with ChaCha20
-  first failed against 24.11.21 and 25.4.30 with the target they pass with in the order of uTLS
-  (Debian bookworm), and passed against 25.5.16 and later. So `auto` leaves REALITY as it was; the
-  authentication in the session ID is not touched.
-- `firefox` and `safari` have one order on every CPU; `360`, `qq`, `ios`, `android` stay as uTLS has
-  them. The option is in the list of options a link may set (`sb.tls.utls.cipher_order`).
+  on with it. The gate (`lab/gate.sh`, its third pass): chrome with ChaCha20 first failed against
+  24.11.21 and 25.4.30 with the target they pass with in the order of uTLS (Debian bookworm), and
+  passed against 25.5.16 and later. So `auto` left REALITY as it was. This entry took the cipher of
+  the target for the cause; the cause is the session ID, which those servers open with
+  ChaCha20-Poly1305 when the client puts it first (found for r35: 1001).
+- `safari` has one order on every CPU, and up to r34 `firefox` had (1001); `360`, `qq`, `ios`,
+  `android` stay as uTLS has them. The option is in the list of options a link may set
+  (`sb.tls.utls.cipher_order`).
+- **r35: 1001 replaces what the r34 part below says about REALITY**: the lists of candidates, their
+  names, the dials that keep AES-GCM first and the limits. The code of this patch by itself is still
+  what is written there.
 - r34: `edge159` (0915) is of the Chrome family and gets the same order. With the fingerprint
   fallback on, `auto` puts ChaCha20-Poly1305 first for REALITY too, in the hellos the fallback
   sends, which end with one the servers of 25.4.30 and older take (below).
@@ -1172,6 +1203,8 @@ small features are whole in this layer and follow the list.
   `StoreUDPResult`) and goes when the member fails a URL test.
 - r34: the UDP connections of a member found down for UDP that have received nothing since its
   test began are closed (below).
+- r35: the line about a member whose UDP does not get through says where the UDP of the group goes
+  (1010); it said "by the other outbounds" also when none was left.
 - r34: the silent UDP connections of a member whose UDP is down are closed:
   - The UDP test of the group (`udp_test`, 0905) passes over a member whose UDP does not get through
     in the choice for UDP, and leaves its TCP alone. The member keeps its URL test result, so
@@ -1476,11 +1509,11 @@ small features are whole in this layer and follow the list.
     ChaCha8 stream seeded from crypto/rand (`math/rand/v2`'s Shuffle is Fisher-Yates). 600 hellos of
     the built `chrome`: the server name first in 6.2 % (5.9 % expected), 0.97 extensions a hello at
     their place in the specification (1.00 expected).
-  - The hellos of Chrome 155 and Edge 159 also get BoringSSL's padding (RFC 7685) after the last
-    GREASE extension: BoringSSL pads a hello of 256 to 511 bytes to 512 (`ssl_add_clienthello_tlsext`).
-    The specification had none, and the hello of `edge159` without its X25519MLKEM768 key share, which
-    the fingerprint fallback sends first, was 506 bytes. The extension writes nothing outside that
-    window, so the hellos with the key share (over 1,200 bytes) are the same byte for byte.
+  - The hellos of Chrome 155 and Edge 159 also get BoringSSL's padding (RFC 7685) after the last GREASE
+    extension: BoringSSL pads a hello of 256 to 511 bytes to 512 (`ssl_add_clienthello_tlsext`). The
+    specification had none, and the hello of `edge159` without its X25519MLKEM768 key share, which the
+    fingerprint fallback sent first up to r34 (1013), was 506 bytes. The extension writes nothing outside
+    that window, so the hellos with the key share (over 1,200 bytes) are the same byte for byte.
   - Tests: `TestChromiumExtensionOrderUniform` counts the place of every extension in 34,000 hellos of
     `chrome` and 32,000 of `edge159` and allows six standard deviations a count; with
     `utls.ShuffleChromeTLSExtensions` in the specification (the control) it fails, the SCT extension
@@ -1513,8 +1546,327 @@ small features are whole in this layer and follow the list.
   server asked the rule's URL. The test of the rule's URL test group gave the same with both.
 - Limits: a member that no URL test group holds (a selector of one server, say) is still tested with
   the default URL. The result of a test by hand goes into the history of the member, as upstream: a
-  member tested with one group's `http://` URL and failing there is left by every URL test group
-  that holds it, as with an `https://` URL already.
+  member tested with one group's `http://` URL and failing there was left by every URL test group
+  that holds it, as with an `https://` URL already. Since r35 a failed one takes nothing away; the
+  group tests the member itself (1019).
+
+### Layer 10: new features since r35
+
+The beds of the tests are named, because none of them is a router: "container" is sing-box beside its
+servers in Docker containers, "VM" OpenWrt in an x86-64 virtual machine, "qemu" the mipsle program
+under qemu-user, which Go takes for a CPU without AES instructions. A figure of a router is of an
+earlier run and says so.
+
+#### 1001 common/tls: ChaCha20-Poly1305 first on a CPU without AES, and the hello every REALITY server takes is searched for
+`tls-chacha-first` · since r35 · [patch](../patches/v1.14/1001-common-tls-ChaCha20-Poly1305-first-on-a-CPU-without-.patch)
+- On a CPU without AES instructions (every MIPS and 32-bit ARM, arm64 without the crypto extensions)
+  `utls.cipher_order` `auto` puts ChaCha20-Poly1305 first with TLS and with REALITY, whether the
+  fingerprint fallback is on or not, and through a detour too: for `chrome`, `edge`, `edge159`,
+  `firefox` (its TLS 1.3 suites only, as Firefox's source does it on 32-bit ARM; read, not recorded) and
+  `randomized`. `random` is drawn from Chrome and Firefox there. `safari`, `ios`, `qq`, `360` and
+  `android` have one order. `randomized` follows `aes_first` and `chacha20_first` too.
+- Why r34 left REALITY at AES-GCM without the fallback: some servers refused the other order. A REALITY
+  server knows its client by the session ID, which is sealed with an AEAD. The servers of Xray-core
+  1.8.3 to 25.4.30 and of sing-box 1.12.0 to 1.12.9 open it with ChaCha20-Poly1305 when the hello puts
+  that first; all others, older and newer, open it with AES-GCM whatever the hello is
+  (`realitySessionIDSeal`; 17 releases in containers). So no hello with ChaCha20-Poly1305 first is
+  taken by every server, and a link does not say which server is behind it. The dial tries both.
+- The hellos in their order, REALITY on a CPU without AES (1013 changes the first row and the start of
+  the list of `safari`):
+
+  | Fingerprint | Hellos |
+  |---|---|
+  | `chrome`, `firefox`, `edge159`, `random`; fallback on | without the key share; with it; without it, the session ID sealed with ChaCha20-Poly1305; without it, AES-GCM first |
+  | `randomized`; fallback on | the same, with `firefox` in the second place |
+  | `edge` (Edge 85, no key share); fallback on | as it is; the session ID sealed with ChaCha20-Poly1305; `edge159`; AES-GCM first |
+  | all of these; fallback off | as configured; the session ID sealed with ChaCha20-Poly1305; AES-GCM first |
+  | `safari`; fallback on, no detour | without the key share; `firefox`; `firefox`, AES-GCM first; as configured |
+  | `ios`, `qq` (no key share); fallback on, no detour | as configured; `firefox`; `firefox`, AES-GCM first |
+
+  All of them have ChaCha20-Poly1305 first but those that say AES-GCM, and the hellos of `safari`, `ios`
+  and `qq` themselves. `chrome` and `edge` do not go on to `firefox` on such a CPU any more.
+- With the fallback off, or through a detour, only a refusal moves a dial on: no ClientHello is watched
+  and no dial waits for another. Kernel TLS, the credentials of the full gRPC and ShadowTLS have no
+  search behind them and keep AES-GCM first under `auto`.
+- The names of the hellos in the log and in the cache file: `… (ChaCha20-Poly1305 first)`,
+  `… (ChaCha20-Poly1305 first, session ID sealed with it)`, `… (AES-GCM first)`. A choice of r33 or r34
+  has a name without an order, which is no hello of such a list: the server is searched again, once.
+  AES-GCM first, where a hello with ChaCha20-Poly1305 has worked before, is used and not kept; the
+  others are tried again, once a day.
+- A REALITY server that begins to refuse the hello in use is searched again at once, on a CPU with AES
+  too. A server that closes the connection on a hello with the key share counts as one that refuses it
+  (Xray-core up to 1.8.3, sing-box up to 1.11). A dial goes on over at most 3 refused handshakes.
+- The error of a failed verification names what may be the cause: which servers refuse such a hello, or
+  a wrong `public_key`, `short_id` or `server_name`. It is `tls.ErrRealityVerification` for every
+  fingerprint, also when the handshake ended on the target's certificate; the connection of such a
+  handshake is closed now (left open since upstream 1.14.7).
+- The warning about `edge`, `ios` and `qq` with REALITY comes only where nothing goes on to another
+  hello (the fallback off, kernel TLS).
+- Tests: containers with 13 released servers, the order forced on x86, with and without the fallback
+  and a detour, 1032 cases against r34: 122 connect that did not, none is lost. The same as an MT7621
+  has it, `auto` under qemu, 8 servers, 320 cases: 14 and none. The servers stood still and the lines
+  lost nothing. With AES instructions the hellos of 792 cases (seed, fingerprint, order, TLS or REALITY)
+  are r34's byte for byte but for the 24 of `randomized` with `aes_first`.
+- What it is for: on an MT7621 router a REALITY download without flow came to 2.85 MB/s with
+  ChaCha20-Poly1305 and 1.84 MB/s with AES-128-GCM, at 469 and 714 s of engine CPU a GB (2026-12-19,
+  a program built for the comparison). r35 itself was measured on no router.
+- The price: refused handshakes before the first good one, once for each server and then remembered:
+  two with Xray-core 1.8.3 to 25.4.30 (`edge`, and with the fallback off: one), one since 26.9.8
+  (`edge`: two), else none.
+- Limits: on a CPU with AES one start in three draws a `randomized` with ChaCha20-Poly1305 first, which
+  the servers of 1.8.3 to 25.4.30 refuse with the fallback off or through a detour, as in r34. There
+  is no search through a detour on a CPU with AES.
+
+#### 1002 anytls: sing-box 1.15's AnyTLS, on SagerNet's sing-anytls
+`anytls-lib` · since r35 · [patch](../patches/v1.14/1002-anytls-sing-box-1.15-s-AnyTLS-on-SagerNet-s-sing-any.patch)
+- `protocol/anytls` of sing-box 1.15.0-beta.1 on `github.com/sagernet/sing-anytls`, in place of
+  `github.com/anytls/sing-anytls` v0.0.11. The options are the same.
+- A server chooses the padding of its clients. With v0.0.11 such a scheme could end the whole engine, or
+  take its memory, and it was enough that the server was tested: 22 of 78 runs in containers and 14 of
+  40 with the mipsle program under qemu ended so with r34, none with the new library.
+- A burst of large UDP packets no longer breaks the connection that carries UDP (container, 30 Mbit/s
+  into a line of 20: 5 of 5 broken with r34, 0 of 5 now).
+- `close.go`: the close of a stream whose write is stuck takes 5 s at most and then closes the session.
+  The new library gives a write of data no limit, and a group that leaves a member, or the memory
+  guard, closes its connections one after another.
+- What else is different: the sessions of a server that is only tested are closed at once, not after 30
+  to 60 s; the outbound closes its sessions itself when the interface changes; the request goes out with
+  the first data.
+- Tests: 40 pairs of clients and servers in containers (anytls-go 0.0.13, sing-box 1.14.10, mihomo
+  1.19.35, r34): all work. CPU a GB is r34's to within a few percent there. No VM, no router.
+
+#### 1003 anytls: a limit for the padding a server may ask for in a session
+`anytls-padding-limit` · since r35 · [patch](../patches/v1.14/1003-anytls-a-limit-for-the-padding-a-server-may-ask-for-.patch)
+- More than 1 MiB of padding in a session, or a write with padding that takes longer than 15 s, ends the
+  session with an error that says so. The default scheme makes 10 KB in a session. Without the limit a
+  server that is only tested can have a client send gigabytes.
+- Container: a hostile server that was only tested got 191 MB in 100 s, with the limit 3.4 MB.
+- Limits: a server whose own scheme asks for more than 1 MiB in a session no longer works. A scheme with
+  more than 65535 bytes for the handshake breaks the requests to its server only (the library writes
+  that length into 16 bits). On a bad line (600 ms, 10 % loss) 13 to 14.5 % of the connections fail at
+  the 3 s the library gives a server for its answer.
+
+#### 1004 ssh: a server that has fallen silent is left after 30 s, a limit for the opening of one connection
+`ssh-keepalive` · since r35 · [patch](../patches/v1.14/1004-ssh-a-server-that-has-fallen-silent-is-left-after-30.patch)
+- All connections of an SSH outbound are channels of one SSH connection, and nothing asked whether its
+  server was still there: when the way dropped it without a word they stood still for 951 to 956 s
+  (container, r34). Now, while a connection is open, 15 s of silence bring the question
+  `keepalive@openssh.com`, as OpenSSH's client sends it, and 15 s more without a sign of life end the
+  session; the next connection makes a new one. For the first connection after a rest: 15 s.
+- A server that is busy is not a dead one: OpenSSH and dropbear look names up in the thread that serves
+  the session. While the kernel says that its TCP confirms, the server gets 30 s more for each
+  connection that waits for it, 10 at most: up to 330 s. Behind a detour, and not on Linux, the kernel
+  cannot tell, and the limit is 45 s.
+- One connection through the server is given up after 20 s (r34 waited as long as the client did); the
+  time it waits behind others does not count. All who wait share one login.
+- A crash is gone that r34 and sing-box 1.14.10 have: a login that ended in the moment the last client
+  gave up stopped the engine (a nil pointer).
+- Tests: containers with OpenSSH 10.0 and dropbear. No other server, no router.
+- Limits: a server silent for more than 330 s because of its DNS loses its living connections (r34 let
+  them wait, 673 s in the run). Something that confirms TCP in the server's place, as an accelerator of
+  a mobile network does, puts the end of a dead server off, 45 to 330 s.
+
+#### 1005 ssh: a warning when host_key is not set, once for each key the server shows
+`ssh-host-key-warning` · since r35 · [patch](../patches/v1.14/1005-ssh-a-warning-when-host_key-is-not-set-once-for-each.patch)
+- Without `host_key` every server passes, and whoever stands on the way gets the password. The log says so
+  once for each key the server shows, with its type, its SHA-256 fingerprint and the line to put into
+  `host_key`; a second key is told as another than before. The connection is made as before.
+
+#### 1006 ssh: with host_key set the server is asked for the types of the keys in it
+`ssh-host-key-algorithms` · since r35 · [patch](../patches/v1.14/1006-ssh-with-host_key-set-the-server-is-asked-for-the-ty.patch)
+- A server with keys of several types shows the one the client asks for first, ECDSA by default. With
+  only its Ed25519 key in `host_key` the right server was refused. An empty `host_key_algorithms` is now
+  made from the types in `host_key`, in the default order (an RSA key: `rsa-sha2-256`, `rsa-sha2-512`,
+  `ssh-rsa`). A list that is set stays.
+
+#### 1007 ssh: ChaCha20-Poly1305 first on a CPU without AES instructions
+`ssh-cipher-order` · since r35 · [patch](../patches/v1.14/1007-ssh-ChaCha20-Poly1305-first-on-a-CPU-without-AES-ins.patch)
+- Without `cipher` the client asks for `chacha20-poly1305@openssh.com` first on such a CPU, and the server
+  takes the first it knows. x/crypto asks for AES-GCM on every CPU. A `cipher` list that is set stays.
+- Of the ciphers alone, on an MT7621 router with the x/crypto of 0002: 35 MB/s against 3.2 with
+  AES-128-GCM. The speed of an SSH server through such a router was not measured. In containers OpenSSH
+  10.0 took ChaCha20-Poly1305 of the mipsle program under qemu, and AES-GCM of a CPU with AES.
+
+#### 1008 urltest: a group none of whose outbounds answers stays on the one in use and looks for another
+`urltest-no-result` · since r35 · [patch](../patches/v1.14/1008-urltest-a-group-none-of-whose-outbounds-answers-stay.patch)
+- With the download check on (the default of the packages) and no fallback that answers, a group without a
+  single result sent every connection to the first of its list, while it named the one in use. Now the
+  connections stay with the member in use, TCP and UDP each with its own.
+- The search of `urltest_fallen.go` (0410, r31), one outbound at a time while connections come, runs in
+  such a group too, from the member in use on: not before the first round has ended, and not in a group
+  of one outbound. After an outage that a round ended, the next search begins anew.
+- Time from the return of a server to the first answer, 12 outages in containers, two and six servers: 0.8 to
+  47.8 s with r34 (median 14.8), 0.6 to 1.0 s now; up to 2.1 s in 5 more. On an OpenWrt VM with podkop-exp:
+  4.8 to 56.3 s, 0.1 to 0.8 s now.
+- The price: when the member in use stays dead and the first of the list returns, r34 was there at once,
+  and now it takes the search 0 to 7.1 s (16.5 and 21.8 s in two runs with servers that refuse). In an
+  outage a group makes about 13 tests a minute while connections come; it made 2.4. No router.
+
+#### 1009 sharelink: a VMess link that names no packet encoding gets XUDP
+`decode-link` · since r35 · [patch](../patches/v1.14/1009-sharelink-a-VMess-link-that-names-no-packet-encoding.patch)
+- `decode-link` writes `packet_encoding: "xudp"` for a VMess link, in the JSON form of v2rayN and in the
+  URL form, when the link names none. Xray and mihomo do the same. Without an encoding sing-box sends
+  the packets of a UDP socket to the first address the socket wrote to, so calls and games that use
+  several addresses did not work.
+- What a link names stays: `packetEncoding=none`, `xudp`, `packet`, `packetaddr`, and `sb.packet_encoding`,
+  an empty one too. An outbound written by hand is not touched.
+- Containers, one socket to four addresses: with Xray and sing-box servers all four answer, with r34's
+  outbound all four packets went to the first; V2Fly 5.53.0 and 4.45.2 behave as before.
+- Limit: it helps what goes by address. One socket that writes to two names through FakeIP still loses
+  the second at Xray and sing-box servers.
+
+#### 1010 urltest: the line about UDP that does not get through tells where the UDP of the group goes
+`urltest-udp` · since r35 · [patch](../patches/v1.14/1010-urltest-the-line-about-UDP-that-does-not-get-through.patch)
+- The warning of a failed `udp_test` said that the UDP of the group goes by the other outbounds, whether
+  there were any or not. It now names those it goes through, or says that no outbound is left whose UDP
+  gets through and names the one it goes on through. The choice is the same.
+
+#### 1011 tor: tor runs beside the engine and is started again when it ends
+`tor-restart` · since r35 · [patch](../patches/v1.14/1011-tor-tor-runs-beside-the-engine-and-is-started-again-.patch)
+- The start of the engine started tor and waited 2 s for it: a tor that was slow, missing or refused an
+  option stopped the start of everything, and one that ended later was not started again. Now the
+  engine starts without waiting. A tor that ends, or does not start, is started again after 5, 10, 20, 40
+  and then 60 s; one that was ready for a minute begins with 5 s again. Another start of the engine is
+  not needed after tor is installed.
+- While tor is not ready a connection waits for it, 5 s at most, and fails with the reason; it never goes
+  another way.
+- tor ends with the engine, also when the engine is killed.
+- `data_directory` is made if it is not there, with an empty `torrc`, and never removed; without the option
+  a temporary directory is used. The `torrc` options go to tor in one command, so options that need each
+  other work, and a percent sign in one arrives as it is. `RunAsDaemon` of a torrc file is overruled.
+- Tests: containers with tor 0.4.9.18. No router.
+
+#### 1012 tor: an outbound starts no other program than tor unless the configuration permits it
+`tor-restrict` · since r35 · [patch](../patches/v1.14/1012-tor-an-outbound-starts-no-other-program-than-tor-unl.patch)
+- An outbound may come from a subscription or from the owner of a server, and the options of a tor outbound
+  could start any program as the user of the engine, on a router root. Such an outbound is now refused
+  when the configuration is read: an `executable_path` whose file is not named `tor`; any `extra_args`; in
+  `torrc` a `ClientTransportPlugin` or `ServerTransportPlugin` that starts a program (one with the address
+  of a running proxy, `socks4` or `socks5`, stays), the options that let others control tor
+  (`ControlPort`, `ControlSocket`, `HashedControlPassword`, `CookieAuthentication`), a `Log` to a file, and
+  a key or a value that tor would read as more than one option.
+- **Bridges** that need a program of their own (obfs4) worked by `extra_args` and are refused with it.
+- `experimental.tor_unrestricted: true` permits all of it. It is an option of the configuration and not of
+  the outbound, and the error of a refused outbound names it. It holds for outbounds replaced while the
+  box runs (0314) too.
+- sing-box does not start with a configuration that has such an outbound, and `sing-box check` of r35 names
+  the reason.
+- What is not refused: `data_directory` of any name, `HiddenServiceDir` and other options by which tor
+  writes files. The patch promises that no other program is started, and no more.
+
+#### 1013 common/tls: the uTLS fingerprint fallback begins with the hello the browser sends, with its X25519MLKEM768 key share
+`tls-key-share-first` · since r35 · [patch](../patches/v1.14/1013-common-tls-the-uTLS-fingerprint-fallback-begins-with.patch)
+- With the fingerprint fallback on (0414), `chrome`, `firefox`, `edge159`, `safari` and `random` send the
+  hello of the browser itself first, with its X25519MLKEM768 key share, with TLS and REALITY and on every CPU.
+  Up to r34 the one without the key share went first, which no browser of today sends. With the fallback off,
+  and for `randomized`, `edge`, `ios` and `qq`, nothing changes.
+- The list: the fingerprint as it is; without the key share; `firefox` (not for `firefox` itself). With
+  REALITY on a CPU without AES: as it is; without the key share, the session ID sealed with ChaCha20-Poly1305;
+  the same sealed with AES-GCM; without the key share, AES-GCM first. There `safari` is as it is, without the
+  key share, `firefox`, and `firefox` with AES-GCM first.
+- Servers of Xray-core 26.9.8 and newer take the first handshake; with r34 they refused it and took the
+  second. Those of up to 25.4.30 whose cover site takes X25519MLKEM768 refuse one more than before, on a CPU
+  without AES up to two (containers with released servers, all of which are reached).
+- The names of the later hellos in the cache file end in ` after <the first>`. A choice that r33 or r34 kept
+  has none, so each server is searched once after the upgrade.
+- The block detector (0421): the configured name now means that the full hello is in use, the name with
+  ` without X25519MLKEM768` that the server or the path did not take it. `DetectRefused` is set for
+  `edge`, `ios`, `qq` and `randomized` only.
+- The price: the hello of Chrome has 1.97 kB with the key share and 0.75 kB without, two segments in place
+  of one, so each connection sends 1.2 kB more. On a path that drops every large hello the first dial to a
+  server took 1.70 s (container).
+- Why `randomized` is left out: with the key share 0 of 70 connections in bursts got through a Russian line
+  in October 2026. Bursts of the hellos of Chrome 155, Edge 159 and Firefox 162 passed four such lines on
+  2026-12-17 (0915). `safari` was not measured since October, and this patch itself on no censored
+  line: a test of bursts on a router decides whether it stays.
+
+#### 1014 naive: insecure_concurrency is 4 at most
+`naive-concurrency` · since r35 · [patch](../patches/v1.14/1014-naive-insecure_concurrency-is-4-at-most.patch)
+- Each connection of a NaiveProxy outbound is a network stack of its own, and the number comes from a link.
+  In containers 12 opened 12 connections for 12 requests, now 4. On an OpenWrt VM with 128 MB of memory
+  `insecure_concurrency: 300` and 300 connections took 30 MB and no request was answered; now it is 15 MB
+  and 26 of 26 are.
+- More than 4, the most the authors of NaiveProxy advise, is lowered to 4 with a warning in the log, and
+  `decode-link` writes 4 with a warning beside the link.
+
+#### 1015 naive: the receive windows by the memory the system can still give, and unread downloads let go
+`naive-windows` · since r35 · [patch](../patches/v1.14/1015-naive-the-receive-windows-by-the-memory-the-system-c.patch)
+- All downloads of a NaiveProxy outbound share one connection, and its server may send a window of each
+  before anybody reads. Chromium's windows are 128 MiB for the connection and 64 MiB for a download: on an
+  OpenWrt VM with 256 MB of memory two paused downloads took 149 MB, and with a third nothing else got
+  through, since the connection stands still once unread downloads hold half of its window.
+- The windows now go by the memory available when the outbound is made:
+
+  | Available | Connection | Download |
+  |---|---|---|
+  | up to 512 MiB | half of it, 8 to 64 MiB | a sixteenth of that, 1 to 4 MiB |
+  | 512 MiB to 1 GiB | an eighth, 64 to 128 MiB | 4 to 8 MiB |
+  | 1 GiB and more | 128 MiB | 8 MiB |
+
+  `insecure_concurrency` divides the memory; each connection keeps 8 MiB at least. The windows are in the log
+  at the start. `stream_receive_window` keeps its meaning (the window of the connection, a download gets half
+  of it) and is bounded by half of the memory available. Over QUIC the windows stay Chrome's, 15 and 6 MiB: an
+  observer can read them.
+- A watch (`unread_streams.go`): when the downloads nobody has read for 30 s can hold half of the window, the
+  one unread longest is closed, with a warning in the log; the player asks for the rest again. That is the
+  eighth or ninth, with 128 MB of memory the fourth or fifth. 10 s are enough once the connection stands
+  still. Over QUIC and with a window set by hand one is closed only then.
+- OpenWrt VMs, r34 against r35, requests beside paused downloads: 256 MB of memory, two paused, 149 and 14 MB;
+  three paused, 0 of 24 and 24 of 24 answered; 2 GB, seven paused, 143 MB and none, 80 MB and all. With
+  128 MB r34 was killed for want of memory in some runs, r35 in none, but ten players leave a request
+  waiting 4.3 s in the mean.
+- Speed on those VMs, against r34: one download on a line of 50 and 100 ms 5 to 27 % faster with 256 and 512
+  MB, 4 % slower with 640 MB at 50 ms, the same with 1 and 2 GB; without delay 13 % slower (512 MB). CPU a GB
+  of one download: 5 to 19 % more with 256 and 512 MB.
+- Limits: 300 open connections still fill a server that allows 250 on one. Several NaiveProxy outbounds
+  each take their part of the memory. No MIPS or ARM router was measured.
+
+#### 1016 urltest: a member in use that answers is not left for one with a result of another time
+`urltest-old-results` · since r35 · [patch](../patches/v1.14/1016-urltest-a-member-in-use-that-answers-is-not-left-for.patch)
+- A test of one member alone (a client of the Clash API, 1018) renews one delay among results that may be
+  hours old, and the group left the server in use for one nobody had tested since. A result older than that of
+  the member in use by more than an interval and 15 s is no longer set against it. A round of many members
+  that takes longer than that counts by its beginning.
+- 1016 to 1020 were tested by unit tests in containers.
+
+#### 1017 urltest: a member that passed a test outside the rounds rests from them no more
+`urltest-rest-ends` · since r35 · [patch](../patches/v1.14/1017-urltest-a-member-that-passed-a-test-outside-the-roun.patch)
+- A member that stays down is passed over by the rounds for up to 7 intervals (0410, r31). One that has a
+  result again, whoever tested it, is back in the next round.
+
+#### 1018 urltest: one member is tested out of turn, and a group tells whether its rounds run
+`urltest-test-member` · since r35 · [patch](../patches/v1.14/1018-urltest-one-member-is-tested-out-of-turn-and-a-group.patch)
+- For programs that embed sing-box and for the Clash API (1019), package `protocol/group/urltestgroup`:
+  `TestMember` has the group that holds an outbound test it once, with the URLs and limits of the group,
+  and write what it finds as a round does; `RoundsRun` tells whether the rounds run or the group rests, and
+  `(*URLTest).ExtraRound` asks a group at rest for a round, within a limit of its own; `NoteTest` tells
+  the tester of a connection made past it. The signatures are in [EMBEDDING.md](EMBEDDING.md).
+- Tests nobody waits for go one at a time in the process, so a page that asks for every dead server does
+  not hold up the rounds. A test out of turn makes one lookup of a server's name, not two: after two
+  without a reply the DNS client takes its server for silent.
+
+#### 1019 clash-api: after a failed delay test of a server its group tests it
+`clash-api-group-test` · since r35 · [patch](../patches/v1.14/1019-clash-api-after-a-failed-delay-test-of-a-server-its-.patch)
+- `GET /proxies/{name}/delay` tests with the URL of the client, which may be blocked where those of the group
+  are not. A failure took the result of the server away, and the groups left it, when the group tests
+  with one URL (podkop 0.7, plain sing-box); with several URLs it was dropped, so a server that had died
+  kept its delay for as long as nothing used the group.
+- Now a failed test of a server that has a result and is in a URL test group takes nothing away. In a
+  group at rest the group tests the server itself; while the rounds run, they do. A dashboard sees a
+  server that died N/A up to about 30 s later (from the limits, not measured).
+- No test follows when no DNS server replied to the lookup of the server's name (`*dialer.UnansweredError`,
+  `common/dialer`). The answer of the request itself is the same, and so is the test of a whole group.
+
+#### 1020 urltest: a group leaves its fallback at the first result, not at the end of the round
+`urltest-first-result` · since r35 · [patch](../patches/v1.14/1020-urltest-a-group-leaves-its-fallback-at-the-first-res.patch)
+- A round waits for the members that do not answer, up to 30 s for each, four at a time, and the group chose
+  at its end. In a container a group sent 46 requests past its servers, through a direct fallback, in the 45 s
+  after a server had answered again.
+- A group on a fallback, or on a member that was found down, now selects at the first result of one of its
+  outbounds or of a better fallback, and the groups above it do the same. The first result of a fallback
+  moves nothing: after an outage a direct fallback answers first, and it takes no connections before the
+  outbounds have had their test, at the end of the round. In the unit tests the change comes within 3 s;
+  the 45 s were not measured again.
 
 ## 1.12.25 — 2 patches
 
@@ -1537,7 +1889,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | Feature | Patches | Summary |
 |---|---|---|
 | `build-slim` | 0001 | `podkop_slim` and `podkop_full` sets of protocols |
-| `gomod` | 0002 | the copies of sing-vmess, quic-go, sing-quic, uTLS and x/crypto |
+| `gomod` | 0002 | the copies of sing-vmess, quic-go, sing-quic, uTLS, cronet-go (r35) and x/crypto |
 | `backport-certificate-sha256` | 0102 | `certificate_sha256` of sing-box 1.15 |
 | `dns-udp` | 0201, 0301 | a UDP socket per DNS query, resent at 1 s and 3 s |
 | `dns-nat` | 0202, 0302 | DNS of NAT sessions answered by a handler |
@@ -1546,7 +1898,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `box-memory` | 0205, 0305 | Go memory limit from the memory the system can give; `Box.StartWithoutClose` |
 | `xhttp` | 0206, 0306 | the XHTTP transport client; its receive window by the memory available |
 | `version` | 0207 | the `Features:` line of `sing-box version` |
-| `decode-link` | 0307 | `sing-box tools decode-link` |
+| `decode-link` | 0307, 1009 | `sing-box tools decode-link`; XUDP for a VMess link that names no packet encoding (r35) |
 | `ruletext` | 0208, 0309 | rule-set format `text` |
 | `dns-ipv6` | 0209, 0310 | `dns.ipv6_if_no_ipv4` |
 | `hysteria-utls` | 0210 | uTLS fingerprint dropped on QUIC protocols |
@@ -1590,8 +1942,8 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `dns-failure-answer` | 0901 | SERVFAIL for a failed DNS exchange; a silent server is not waited for |
 | `dns-address-only-set` | 0902 | a rule-set of addresses only in a DNS rule matches nothing |
 | `cachefile-start` | 0903 | a cache file that cannot be opened or written moves to the temporary directory; without any file the box still starts |
-| `utls-cipher-order` | 0904 | chrome and edge: the hello of the browser on this CPU; `utls.cipher_order`; with REALITY ChaCha20-Poly1305 first in the hellos of the fingerprint fallback (r34) |
-| `urltest-udp` | 0905 | a verdict of the UDP of each member; `udp_test`; the silent UDP connections of a member whose UDP is down closed (r34) |
+| `utls-cipher-order` | 0904 | chrome and edge: the hello of the browser on this CPU; `utls.cipher_order`; with REALITY ChaCha20-Poly1305 first in the hellos of the fingerprint fallback (r34; since r35 `tls-chacha-first`) |
+| `urltest-udp` | 0905, 1010 | a verdict of the UDP of each member; `udp_test`; the silent UDP connections of a member whose UDP is down closed (r34); a true log line (r35) |
 | `tproxy-writeback` | 0906 | the tproxy inbound keeps the sockets it writes UDP back through |
 | `grpc-read` | 0907 | the gRPC client delivers a stream across its messages |
 | `memory-guard` | 0909 | the connections idle longest closed when memory runs short |
@@ -1600,6 +1952,24 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `utls-hello-keys` | 0912 | a uTLS ClientHello without public-key work that is thrown away; random bytes as Firefox's GREASE ECH key (r34) |
 | `utls-browsers` | 0915 | `chrome` = Chrome 155, `firefox` = Firefox 162, `edge159` = Edge 159; Chrome's extension order drawn with equal chances, BoringSSL's padding |
 | `clashapi-delay-link` | 0920 | a Clash API delay test keeps the `http://` URL of a URL test group that holds the outbound |
+| `tls-chacha-first` | 1001 | ChaCha20-Poly1305 first on a CPU without AES, with TLS and REALITY; a search for the hello the REALITY server takes |
+| `anytls-lib` | 1002 | AnyTLS of sing-box 1.15 on SagerNet's sing-anytls |
+| `anytls-padding-limit` | 1003 | 1 MiB of padding in an AnyTLS session at most |
+| `ssh-keepalive` | 1004 | a silent SSH server left after 30 s; 20 s for the opening of one connection |
+| `ssh-host-key-warning` | 1005 | a warning with the key of the server when `host_key` is not set |
+| `ssh-host-key-algorithms` | 1006 | `host_key_algorithms` from the types in `host_key` |
+| `ssh-cipher-order` | 1007 | ChaCha20-Poly1305 first for SSH on a CPU without AES |
+| `urltest-no-result` | 1008 | a group without a single result stays on the member in use and searches |
+| `tor-restart` | 1011 | tor beside the engine, started again when it ends |
+| `tor-restrict` | 1012 | a tor outbound starts no other program; `experimental.tor_unrestricted` |
+| `tls-key-share-first` | 1013 | the fingerprint fallback begins with the browser's full hello |
+| `naive-concurrency` | 1014 | at most 4 connections of a NaiveProxy outbound |
+| `naive-windows` | 1015 | NaiveProxy's receive windows by the memory available; unread downloads closed |
+| `urltest-old-results` | 1016 | results of another time are not compared with the member in use |
+| `urltest-rest-ends` | 1017 | a member that passed any test is back in the rounds |
+| `urltest-test-member` | 1018 | one member tested out of turn; `RoundsRun`, `ExtraRound` |
+| `clash-api-group-test` | 1019 | a client's failed delay test takes no result away, the group tests |
+| `urltest-first-result` | 1020 | a group leaves its fallback at the first result |
 
 ## Retired numbers
 
@@ -1635,4 +2005,7 @@ from 0406 to 0212; the refusal of a loop to the inbound from 0406 and 0407 to 04
 sniffer of 0407 to 0601; the lists of the cache at the start of a remote rule-set and the deadline of
 its first download from 0422 to 0402; `tls.spoof` on REALITY and the configurations that may send a
 forged hello from 0401, 0414 and 0417 to 0413; the records of the block detector while the
-fingerprint fallback is off from 0401 and 0414 to 0421.
+fingerprint fallback is off from 0401 and 0414 to 0421; the call of `resolveFallbacks` from 0402 to
+0422; an import and upstream's `utls.UClient`, left beside ours, from 0417 to 0421 and 0401; two fields
+of a clone from 0421 to 0414; two indirect requirements of `go.mod` from 0002 to 0206 and 0415. 0912
+names the Firefox of uTLS until 0915 brings the one of Firefox 162.

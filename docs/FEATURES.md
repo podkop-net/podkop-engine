@@ -7,7 +7,8 @@ the environment of the init script, options of the sing-box JSON configuration a
 tools. Fixes and changes that need no configuration are in [CHANGELOG.md](../CHANGELOG.md), each
 patch is in [PATCHES.md](PATCHES.md).
 
-"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.10-r34`).
+"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.10-r35`, not
+released yet).
 The 1.13 line is no longer built (last release `v1.13.21-r18`); the 1.12 line has only the REALITY
 and uTLS patches. The 1.14 line had no r3 and r4: what they brought reached 1.14 in r5. sing-box
 without these patches refuses the JSON options below (for example `json: unknown field …`); a program that
@@ -179,8 +180,8 @@ Other Xray fields keep their names (`x_padding_*`, `session_*`, `seq_*`, `uplink
 over XHTTP needs [VLESS Encryption](#vless-encryption). No server side or Browser Dialer; [finalmask](#finalmask) is a dial option of the outbound. Without
 hardware AES the cipher matters most: MT7621 (r11, 50 MB) gave 1.9 MB/s with `utls` `chrome`
 (AES-GCM first), 3.26 MB/s without `utls` (ChaCha20), 3.75 MB/s without a proxy. Since r31 `chrome`
-and `edge` offer ChaCha20 first on such a CPU, with REALITY since r34 while the fingerprint fallback
-is on: [cipher order](#cipher-order-of-chrome-and-edge).
+and `edge` offer ChaCha20 first on such a CPU, since r35 `firefox` too and all of them with REALITY:
+[cipher order](#cipher-order-of-chrome-and-edge).
 
 ### VLESS Encryption
 
@@ -241,14 +242,15 @@ Since r34 the fingerprints send the hellos of the browsers of December 2026, rec
 | `firefox` | Firefox 162 (r33: the Firefox 148 of uTLS); its GREASE ECH key is random bytes, as Firefox sends it |
 | `edge` | Edge 85, as Xray-core means `fp=edge`: no X25519MLKEM768 key share, which some servers given with `fp=edge` refuse |
 | `safari` | Safari 26.3, as Xray-core |
-| `random` | one of Chrome 155, Firefox 162 and Safari 26.3, drawn at the start |
+| `random` | one of Chrome 155, Firefox 162 and Safari 26.3, drawn at the start; since r35 one of the first two on a CPU without AES hardware |
+| `randomized` | a hello of no browser, put together by uTLS at the start |
 
-`chrome` and `edge159` shuffle their extensions on every connection with every order equally
-likely, as Chrome does; the shuffle of uTLS, which Xray-core and stock sing-box use, puts the server
-name first in 11.0 % of its hellos against 5.9 % with Chrome. On a CPU without AES hardware they put
-ChaCha20-Poly1305 first: [cipher order](#cipher-order-of-chrome-and-edge). uTLS comes from a copy
-in which `firefox` completes with a server that picks its P-256 key share and `safari` with a server
-that sends its certificate's OCSP and SCT in BoringSSL's order (r34). Chrome offers ML-DSA
+`chrome` and `edge159` shuffle their extensions on every connection with every order equally likely, as
+Chrome does; the shuffle of uTLS, which Xray-core and stock sing-box use, puts the server name first in
+11.0 % of its hellos against 5.9 % with Chrome. On a CPU without AES hardware they, `edge`, `firefox` and
+`randomized` put ChaCha20-Poly1305 first: [cipher order](#cipher-order-of-chrome-and-edge). uTLS comes
+from a copy in which `firefox` completes with a server that picks its P-256 key share and `safari` with a
+server that sends its certificate's OCSP and SCT in BoringSSL's order (r34). Chrome offers ML-DSA
 signatures, which uTLS cannot verify: a server with only an ML-DSA certificate fails the handshake.
 
 ### uTLS fingerprint fallback
@@ -262,34 +264,47 @@ Off by default; on for the whole configuration with:
 A TLS or REALITY client with a uTLS fingerprint then watches its handshake. When the ClientHello is
 not acknowledged after two retransmissions (about a second on a 50 ms path, 5 s at most) and the
 server has sent nothing, it gives the connection up and connects again: with the same candidate
-once more if it is the first or has worked on this path, otherwise with the next one:
+once more if it is the first or has worked on this path, otherwise with the next one. The key share
+of the table is X25519MLKEM768, which makes the hello of a current browser two packets long:
 
-1. the configured fingerprint without the X25519MLKEM768 key share (`edge`, `ios`, `qq`, `360`,
-   `android` have none and go as they are);
-2. `firefox` with the key share;
-3. the configured fingerprint as it is.
+| `fingerprint` | Candidates, in their order |
+|---|---|
+| `chrome`, `firefox`, `edge159`, `safari`, `random` (since r35) | as it is, with the key share, as the browser sends it; without the key share; `firefox` |
+| `randomized` (up to r34 all but the next row) | without the key share; `firefox`; as it is |
+| `edge`, `ios`, `qq`, `360`, `android` (they have no key share) | as it is; `firefox` |
 
-Since r34, with REALITY on a CPU without AES hardware, a fingerprint of the Chrome family puts
-ChaCha20-Poly1305 first ([cipher order](#cipher-order-of-chrome-and-edge)) and has other candidates.
-`chrome` and `edge159`: the hello without the key share, ChaCha20-Poly1305 first (Xray-core 25.5.16
-to 26.9.7); the hello as it is, ChaCha20-Poly1305 first (26.9.8 and newer); `firefox` with the key
-share; the hello without the key share, AES-GCM first (25.4.30 and older, which refuse a connection
-whose target took ChaCha20-Poly1305). `edge`: its hello with ChaCha20-Poly1305 first, then AES-GCM
-first, then `firefox`. The ChaCha20-first candidates are named `… (ChaCha20-Poly1305 first)` in the
-log and in `cache.db`; a name without it is the AES-GCM-first hello, as r33 meant it.
+With REALITY on a CPU without AES hardware, where the hello puts ChaCha20-Poly1305 first ([cipher
+order](#cipher-order-of-chrome-and-edge)), the servers of some versions refuse it, and the candidates
+are, since r35:
+
+| `fingerprint` | Candidates, in their order |
+|---|---|
+| `chrome`, `firefox`, `edge159`, `random` | as it is; without the key share, for the older servers (session ID sealed with ChaCha20-Poly1305); without the key share; without it, AES-GCM first |
+| `randomized` | without the key share; `firefox`; without the key share, for the older servers; without it, AES-GCM first |
+| `edge` | as it is; for the older servers; `edge159`; AES-GCM first |
+| `safari`, `ios`, `qq` | as above, then `firefox` with AES-GCM first |
+
+The names in the log and in `cache.db` say the order: `… (ChaCha20-Poly1305 first)`,
+`… (ChaCha20-Poly1305 first, session ID sealed with it)`, `… (AES-GCM first)`. A choice kept by r33 or
+r34 on such a CPU has none, and the server is searched again, once.
+
+The full hello goes first since r35: up to r34 the fallback began without the key share, as no current
+browser does. A REALITY server since Xray-core 26.9.8 takes it at once. One of Xray-core 25.4.30 and
+older whose target takes X25519MLKEM768 refuses it: one handshake more (at most two on a CPU without AES
+hardware), once, since the choice is kept. A path that drops every large hello costs 1.7 s, once
+(container). The name of a later candidate in `cache.db` ends in ` after <the first>`, so a server chosen
+for by r33 or r34 is searched again, once.
 
 The first candidate answered is kept for the server for 24 hours, in `cache.db` when the cache file
-is on. A REALITY server since Xray-core 26.9.8 answers a ClientHello without the key share as a
-stranger's: that moves on at once. When no candidate is answered, the fallback rests 30 s (doubling,
-up to 10 minutes). `fingerprints` in the section is accepted and not used. Feature name
-`tls.utls-fallback`. Since r13; this order and `cache.db` since r17.
+is on. A REALITY server that answers a hello as a stranger's moves the fallback on at once. When no
+candidate is answered, the fallback rests 30 s (doubling, up to 10 minutes). `fingerprints` in the
+section is accepted and not used. Feature name `tls.utls-fallback`. Since r13; `cache.db` since r17.
 
 Limits: Linux; a TCP connection sing-box opens itself (not through a `detour` to a proxy outbound;
 not hysteria2, tuic, shadowtls; not with `tcp_fast_open`, kTLS or ECH from DNS); only a ClientHello
-dropped silently. After 24 hours the kept choice is checked with the first candidate only: a server
-that refuses it keeps its choice, even where a later candidate would suit it better (with REALITY
-without AES hardware, a server of Xray-core 26.9.8 or newer that once took `firefox`, with r33 or
-after a DPI episode, stays on `firefox` with AES-GCM in software). Other connections to a server wait up to 5 s while the first tries candidates. On
+dropped silently. After 24 hours one connection tries the first candidate again, with REALITY also
+those between it and the kept one when it is refused; if they do not get through, the kept one stays
+for another day. Other connections to a server wait up to 5 s while the first tries candidates. On
 a path that freezes bursts of `chrome` ClientHellos (r17, REALITY, Xray 26.6.27), of 20 requests at
 once 0 passed with `chrome` alone and 18–20 with the fallback.
 
@@ -308,26 +323,31 @@ of TLS 1.2, and takes it for the GREASE ECH extension. Since r31 the fingerprint
 `edge` do the same, by the CPU the engine runs on (`edge159` too, since r34). The hello is a genuine
 one of Chrome, and a rarer one than a desktop's: Chrome 159 and Edge 159 on an emulated x86-64 CPU
 without AES-NI sent exactly the hello of `chrome` and `edge159` with ChaCha20 first, field for field.
+Since r35 `firefox` puts it first among the TLS 1.3 suites, as Firefox's source has it for 32-bit ARM
+(read, not recorded), and `randomized` among all of its suites. `safari`, `ios` and `qq` have one order on
+every CPU.
 
-| `cipher_order` | The hello of `chrome`, `edge159` and `edge` |
+| `cipher_order` | The hello of `chrome`, `edge159`, `edge`, `firefox` and `randomized` |
 |---|---|
-| `auto` (the default) | for TLS as the browser on this CPU: ChaCha20 first without AES hardware; with REALITY the same in the hellos of the [fingerprint fallback](#utls-fingerprint-fallback) (since r34), and the hello of before r31 without the fallback or on a dial it does not follow |
-| `aes_first` | as on a CPU with AES hardware, whatever the CPU: the hello of before r31 |
-| `chacha20_first` | as on a CPU without AES hardware, whatever the CPU, with REALITY too, in every hello |
+| `auto` (the default) | by the CPU: ChaCha20 first without AES hardware, with TLS and (since r35 always) with REALITY |
+| `aes_first` | as on a CPU with AES hardware, whatever the CPU: for Chrome and Edge the hello of before r31 |
+| `chacha20_first` | as on a CPU without AES hardware, whatever the CPU |
 
-With REALITY the cipher is the one the target site takes of the hello, and the REALITY server has
-to go on with it. The servers of Xray-core 25.4.30 and older refuse the connection when the target
-took ChaCha20-Poly1305: in the release gate, chrome with ChaCha20 first failed against 24.11.21 and
-25.4.30, with a target they pass with in the order of before, and passed against 25.5.16 and
-later. Up to r33 `auto` therefore kept the hello of before for REALITY. Since r34, while the
-fingerprint fallback is on, `auto` puts ChaCha20 first for REALITY too on a CPU without AES
-hardware: the fallback can go on to a hello such a server takes, and its candidates end with one
-AES-GCM first. A dial the fallback does not follow (through a `detour` to a proxy outbound, kTLS,
-the credentials of gRPC) and a configuration without the fallback keep the hello of before under
-`auto`; `chacha20_first` is for servers known to be newer. On an MT7621 a REALITY download without
-flow came to 2.85 MB/s with ChaCha20-Poly1305 against 1.84 MB/s with AES-128-GCM, at 469 against 714
-s of engine CPU a GB. The other fingerprints are not touched: Firefox and Safari have one order on
-every CPU. A link may set the option: `sb.tls.utls.cipher_order`.
+With REALITY the cipher is the one the target site takes of the hello, and the REALITY server has to go on
+with it. The server knows its client by the session ID of the hello, which is sealed with a cipher too.
+The servers of Xray-core 1.8.3 to 25.4.30 and of sing-box 1.12.0 to 1.12.9 open it with ChaCha20-Poly1305
+when the hello puts that first; all others, older and newer, open it with AES-GCM whatever the hello is.
+Up to r34 the engine sealed it with AES-GCM alone, and those servers refused a hello with ChaCha20 first;
+`auto` therefore kept AES-GCM first with REALITY up to r33, and in r34 unless the fingerprint fallback was
+on. Since r35 the client tries both seals, and AES-GCM first at the end, also without the fallback and
+through a `detour`; it keeps what the server took. So a server costs up to two refused handshakes, once.
+With the fallback on, clients with ChaCha20 first reached the servers of all 13 releases of Xray-core and
+sing-box tried in containers. With kTLS and with the credentials of gRPC (a build with the full gRPC
+library) nothing goes on after a refusal, and `auto` keeps AES-GCM first for REALITY there.
+
+On an MT7621 a REALITY download without flow came to 2.85 MB/s with ChaCha20-Poly1305 against 1.84 MB/s
+with AES-128-GCM, at 469 against 714 s of engine CPU a GB. A link may set the option:
+`sb.tls.utls.cipher_order`.
 
 ### fragment and record_fragment with REALITY
 
@@ -392,6 +412,73 @@ with a certificate for another. With a pinned CA the names verify the chain to i
 r20). A connection it refuses is logged at debug, as one the `reject` action refuses; its own line
 `blocked connection to …` stays at info.
 
+### Tor
+
+An outbound of `podkop-engine-full`; the program `tor` is a package of its own. Since r35 sing-box starts
+without waiting for tor: a connection through the outbound waits up to 5 s for it, then fails with the
+reason, and never goes another way. A tor that ends or does not start is started again after 5 s, then after
+twice as long each time, up to a minute. tor ends with sing-box, also when sing-box is killed.
+
+The options of the outbound could start any program as the user of sing-box, root on a router, and an
+outbound may come from a subscription. Since r35 an outbound is refused when the configuration is read
+(sing-box does not start, `sing-box check` names it) if it has:
+
+- an `executable_path` to a program that is not named `tor`;
+- any `extra_args`;
+- in `torrc`: a `ClientTransportPlugin` or `ServerTransportPlugin` that starts a program (**bridges** such
+  as obfs4), what lets others control tor (`ControlPort`, `ControlSocket`, `HashedControlPassword`,
+  `CookieAuthentication`), or a `Log` to a file.
+
+A configuration whose outbounds you trust permits all of it:
+
+```json
+"experimental": { "tor_unrestricted": true }
+```
+
+No other program is started without the option, and that is all it promises: other options of `torrc` by
+which tor writes files are not refused.
+
+### SSH
+
+An outbound of `podkop-engine-full`. All its connections go through one SSH connection. Since r35:
+
+- A server that has fallen silent is left after 30 s, 15 s for the first connection after a rest, and the
+  next connection logs in again; up to r34 everything through it stood still for about 16 minutes
+  (container). A server that is only slow, looking up a name for example, is given up to 330 s; behind a
+  `detour` the limit is 45 s.
+- A connection through the server that is not open after 20 s is given up.
+- Without `host_key` any server is taken, and whoever stands on the way gets the password. The log now says
+  so once for each key, with the line to put into the configuration.
+- With `host_key` and without `host_key_algorithms` the server is asked for the types of the keys you
+  gave. Before, a server with several keys showed its ECDSA key and was refused when you had given another.
+- Without `cipher`, ChaCha20-Poly1305 is asked for first on a CPU without AES hardware.
+
+### NaiveProxy
+
+An outbound of `podkop-engine-full`, on some architectures. Its downloads share one connection to the
+server, which sends a part of each before anybody reads it. Since r35 that part follows the memory the
+system can give when the outbound is made (the log names it at the start):
+
+| Memory available | Window of the connection | Window of a download |
+|---|---|---|
+| up to 512 MiB | half of it, 8 to 64 MiB | 1 to 4 MiB |
+| 512 MiB to 1 GiB | an eighth of it | 4 to 8 MiB |
+| 1 GiB and more | 128 MiB | 8 MiB |
+
+Up to r34 it was 128 and 64 MiB on every device: on a VM with 256 MB of memory three paused downloads took
+146 MB, and nothing else got through; now they take 17 MB, and everything does. When paused downloads take
+up so much of the window that the others would stop, the one unread longest is closed, with a warning in
+the log; the player asks for the rest again. `stream_receive_window` sets the window of the connection by
+hand, half of the available memory at most. Over QUIC the windows are Chrome's, 15 and 6 MiB.
+`insecure_concurrency` is 4 at most, more is lowered with a warning: each connection is a network stack of
+its own.
+
+### AnyTLS
+
+An outbound of `podkop-engine-full`. An AnyTLS server tells its clients how much padding to send. Since r35
+a scheme can no longer end the engine or take its memory, and a session with more than 1 MiB of padding is
+closed with an error. The common scheme sends about 10 KB.
+
 ## URL test groups (urltest)
 
 Options this build adds to an outbound of type `urltest`:
@@ -423,6 +510,11 @@ up to the interval. Before the first round after a start or a hot swap ends, no 
 `outbounds` may be left out (since r20). A tag cannot be in both lists. The Clash API `/proxies`
 ends `all` with them and, since r21, lists them in `fallbacks`. Feature name `urltest.fallbacks`.
 
+Since r35 the group leaves a fallback at the first result of one of its `outbounds`, not at the end of the
+round, which waits up to 30 s for each member that is silent: in a container a group stayed 45 s longer
+on its fallback for that. A fallback that is the first to answer after an outage still waits until the
+`outbounds` have had their test.
+
 Since r31 a group that is on a fallback because none of its `outbounds` answers does not wait for
 those rounds while connections still come to it: it tests the outbounds one at a time, the one it
 used last first, and takes the first that answers at once (a round of all follows). Two tests begin
@@ -430,7 +522,11 @@ used last first, and takes the first that answers at once (a round of all follow
 the last test they stop. This is what cuts the time a rule refuses, or goes past the proxy, after
 an outage of the line that the system does not report (the link is up, the network behind it is
 not). The fallback itself stays: the engine cannot tell such an outage from servers that are all
-down.
+down. Since r35 a group without `fallbacks`, or with none that answers, searches the same way. While it
+finds nothing its connections stay with the member it used last; before, with the download check on, they
+all went to the first of the list. In containers the first answer after an outage came within 0.6 to 1.0 s
+of the server's return (r34: 0.8 to 47.8 s); where the member in use stays dead and another returns, the
+search takes its time, some seconds as a rule.
 
 Since r33 the group also closes the connections it left where they should not stay; a new choice
 moves only the connections made after it. The same rules hold for every kind of member (a server, a
@@ -511,9 +607,15 @@ default of a dashboard. Before, a test by hand of a member of a group with `http
 the default URL, and a member that reached the group's sites but not the default one was left until
 the next round.
 
+Since r35 such a test that fails takes nothing away from the member: the URL of a dashboard may be blocked
+where those of the group are not. The group tests the member itself, or its next round does, and only
+that counts. A server that really died loses its result up to about 30 s later.
+
 All groups share one tester (since r24): a test another group waits for is not repeated, and tests
 through the same first server start 2 s apart. At most 4 URL tests run at once in the process (since
-r20; the wait is not part of the timeout), and one loss probe.
+r20; the wait is not part of the timeout), and one loss probe. Since r35 a group does not leave the member it
+uses for a result of another that is older by more than an interval, and a member that has a result
+again is back in the next round.
 
 ### UDP of the members
 
@@ -540,7 +642,8 @@ way it judges TCP: the traffic gives a suspicion, a test decides.
 - A member that failed is passed over by the choice for UDP (and by the UDP of a balance) while
   another outbound's UDP gets through; TCP is untouched. It is tested again after a round, then 1,
   3 and 7 rounds later each time it fails, while the group carries UDP. When no outbound is left,
-  UDP goes by the choice for TCP.
+  UDP goes by the choice for TCP. The warning in the log names the outbounds the UDP goes on through
+  (since r35).
 - Since r34, once for each failed test, the UDP connections through the member that have received
   nothing since the test began (15 s before its verdict) are closed, and the device's next datagram
   goes by the choice for UDP. Before, only new UDP connections moved, and a flow kept open by a
@@ -692,8 +795,9 @@ Two options of an HTTP client, used by the remote rule-sets that name it:
 ] }
 ```
 
-- `fallback` (since r25, **deprecated since r35**: use `outbounds`; it still works, with a warning in the
-  log at the start, and a later release removes it): tags of clients of `http_clients`,
+- `fallback` (since r25, **deprecated since r35**: use `outbounds`, which also remembers the way that worked and
+  starts the next one beside a slow one; `fallback` still works, with a warning in the log at the start,
+  and a later release removes it): tags of clients of `http_clients`,
   `{ "tag": "lists", "fallback": ["via-proxy"] }`. A list that did not come through its own
   client (an error, a foreign answer, 30 s without data, not a list) is downloaded again through each
   fallback in turn, each with its own 30 s.
@@ -769,7 +873,9 @@ lines on stderr; 2 and one `error: …` line when the link cannot be used; 1 oth
 repeat the link. The outbound is built by the code of `sing-box check`, so what is printed this
 binary accepts. Schemes: `vless`, `trojan`, `ss`, `socks` (also `socks4`, `socks4a`, `socks5`, `socks5h`), `hysteria2`/`hy2`, `tuic`,
 `http`/`https`; in `podkop-engine-full` also `vmess`, `hysteria`, `anytls`, `naive+https`/`naive+quic`.
-Any other option: `sb.<path>` (`sb.tls.record_fragment=1`). Feature name `tools.decode-link`. Since
+Any other option: `sb.<path>` (`sb.tls.record_fragment=1`). Since r35 a `vmess` link that names no packet
+encoding gets `xudp`, as in Xray, so that one UDP socket can talk to several addresses (calls, games);
+`packetEncoding=none` in the link keeps the plain form. Feature name `tools.decode-link`. Since
 r11, all protocols since r13. Every parameter: [LINKS.md](LINKS.md) (in Russian).
 
 ### The Features line
@@ -785,7 +891,7 @@ The last line of `sing-box version` (since r11) names what this build adds that 
 script may depend on: `urltest.fallbacks` and `urltest.download_url` (the options since r10),
 `transport.xhttp`, `tools.decode-link`, since r13 `tls.utls-fallback`, and since r28
 `dialer.finalmask`, `tls.certificate_sha256` and `tls.certificate_server_name`. A name is never removed
-and never changes its meaning; podkop does not write an option whose name is missing. Options
+and never changes its meaning; podkop does not write an option whose name is missing. r35 adds no name. Options
 without a name are told by the version (`-pdk-rN`).
 
 Neither package has the API service. `podkop-engine` also has no `sing-box tools networkquality`,
@@ -799,6 +905,8 @@ In short; details in [CHANGELOG.md](../CHANGELOG.md) and [PATCHES.md](PATCHES.md
   the hellos of current browsers: `chrome` Chrome 155 to 159 (as Xray-core 26.11.9), `firefox`
   Firefox 162, `edge159` Edge 159, `safari` Safari 26.3; Chrome's extension order is drawn as Chrome
   draws it (r34).
+- A CPU without AES instructions: the fingerprints of Chrome, Edge and Firefox put ChaCha20-Poly1305 first,
+  with TLS and with REALITY (r35).
 - 32-bit MIPS: ChaCha20 and Poly1305 of x/crypto are faster (ChaCha20-Poly1305 on an MT7621: 35.1
   MB/s with the mipsle assembly against 13.4 with Go code); with ChaCha20 first for REALITY, r34
   moved REALITY, XHTTP and Hysteria2 on an MT7621 at 29–75 % less engine CPU a GB than r33.
@@ -811,4 +919,5 @@ In short; details in [CHANGELOG.md](../CHANGELOG.md) and [PATCHES.md](PATCHES.md
 - Lists in compact structures; less memory per connection; a panic in a sniffer costs one
   connection. A uTLS fingerprint on hysteria, hysteria2 or tuic is dropped with a warning.
 - REALITY: the fingerprints `android` and `360` are a configuration error, `edge`, `ios` and `qq` a
-  warning (Xray-core 26.9.8+ servers refuse them); a `short_id` over 16 hex digits is an error.
+  warning (Xray-core 26.9.8+ servers refuse them; since r35 only without the fingerprint fallback); a
+  `short_id` over 16 hex digits is an error.
