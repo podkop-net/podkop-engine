@@ -1833,18 +1833,39 @@ earlier run and says so.
   that takes longer than that counts by its beginning. A member in use that failed has no result and is
   left as before.
 - 1016 to 1019 were tested by unit tests in containers, and against r34 in a model of the group with a clock
-  of its own; no router.
+  of its own; no router. With real programs (containers, x86-64, ten groups on 12 servers, a direct fallback) the
+  groups came back after an outage as with r34. With 2 % of a processor core the last of them took 7.1 s, with r34
+  6.8 s (medians of 70 outages each, a difference chance can make). With whole processors and four servers that
+  stay silent it took 10.0 s with both (80 each); there r35 made 81.5 tests in five minutes and r34 79.1. The
+  model has no such difference in that scene, with 1017 or without it (2000 runs each).
 
 #### 1017 urltest: a member that passed a test outside the rounds rests from them no more
 `urltest-rest-ends` · since r35 · [patch](../patches/v1.14/1017-urltest-a-member-that-passed-a-test-outside-the-roun.patch)
 - A member that stays down is passed over by the rounds for up to 7 intervals (0410, r31). One that has a
   result again, whoever tested it, is back in the next round.
-- This is the one thing a group does otherwise than r34 after an outage: r34 counted the rounds of the outage
-  as failures of each server, and passed one that another group had found again over for up to 7 more. In
-  the model (17 scenes of a line that returns, 200 runs of each release) the connections fared the same. The
-  tests: 0.2 % more in walks of two hours, up to 2 % in the minutes after an outage, 6 % when a client then
-  tests every server; 1 % fewer in five minutes when many servers come back at once (ten groups on 30
-  servers, 1600 runs of each release).
+- This is the one thing a group does by itself otherwise than r34 after an outage: r34 counted the rounds of
+  the outage as failures of each server, and passed one that another group had found again over for up to 7
+  more.
+- Its price is tests of servers that work. In the model with five check URLs, r34 and r35, in the seven minutes
+  after an outage:
+
+  | After the outage | Tests, r34 | r35 | Runs of each |
+  |---|---|---|---|
+  | a quarter of the pairs of a server and a check URL get no answer, no fallback | 40.7 | 44.5 | 300 |
+  | the same, a direct fallback | 51.8 | 55.4 | 1500 |
+  | the same, a block fallback | 56.0 | 58.0 | 1000 |
+  | a tenth of the pairs, a direct fallback | 50.5 | 52.2 | 1500 |
+  | the servers in use die again within a minute, ten groups | 83.7 | 87.3 | 200 |
+  | half of the servers are dead, and a client tests every one within 30 s; no fallback | 28.4 | 34.8 | 300 |
+
+  Without the line of this patch the numbers are those of r34. In the first 30 s the tests are the same (within
+  0.5 a run), in walks of two hours 0.1 to 0.2 % more, and in five minutes 1 % fewer when 30 servers of ten
+  groups come back at once.
+- What connections notice of it: with check URLs that get no answer and a direct fallback, 16.35 connections of a
+  run went directly past a server that works, with r34 15.96, and 12.46 against 12.28 with a tenth of the pairs
+  (three groups, 1500 runs each). A group that has not found the servers itself tests them all before it
+  leaves its fallback; with r34 all of them rested, and the empty round ended at once. In the other scenes the
+  connections fared the same.
 
 #### 1018 urltest: one member is tested out of turn, and a group tells whether its rounds run
 `urltest-test-member` · since r35 · [patch](../patches/v1.14/1018-urltest-one-member-is-tested-out-of-turn-and-a-group.patch)
