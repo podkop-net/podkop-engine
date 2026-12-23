@@ -10,8 +10,10 @@ in the file with the fork's go.mod. Then change LIBRARY, CHROMIUM (const Version
 
 --git: a repository of NAIVEPROXY_URL that has the commit; without it the script fetches the one commit, and only
 the files it reads. --google: Google's LICENSE of the same version, if it is there already. --archive: a library of
-the module; the script stops when it has objects of a part that is not in PARTS. The objects are told by their names
-alone, so the parts of headers (icu, lss) and a name two parts have are not seen.
+the module; the script stops when it has objects of a part that is not in PARTS, or one that no source file of the
+tree has the name of. Not those the protobuf compilers write (GENERATED: Perfetto, QUICHE, Chromium's net and Protocol
+Buffers have them, look at the list with a new version). The objects are told by their names alone, so the parts of
+headers (icu, lss) and a name two parts have are not seen.
 """
 import argparse
 import hashlib
@@ -63,6 +65,7 @@ PARTS = (
     ("zlib", None, "third_party/zlib", "third_party/zlib/LICENSE"),
     ("Zstandard", None, "third_party/zstd", "third_party/zstd/src/LICENSE"),
 )
+GENERATED = (".pb.o", ".pbzero.o", ".gen.o")
 RULE = "=" * 78
 
 
@@ -117,13 +120,15 @@ def check(archive, files):
         return any(path.startswith(d + "/") for d in dirs if "third_party/" in d)
 
     objects = subprocess.run(["ar", "t", archive], check=True, capture_output=True, text=True).stdout.split()
-    lost = {}
+    lost, generated = {}, 0
     for o in objects:
         stem = o.removesuffix(".o")
         paths = sources.get(stem) or sources.get(re.sub(r"-(linux|elf|x86_64|armx?)$", "", stem)) or []
-        if paths and not any(known(p) for p in paths):
-            lost[o] = paths
-    print(f"{archive}: {len(objects)} objects, {len(lost)} of parts that are not listed", file=sys.stderr)
+        if not paths and o.endswith(GENERATED):
+            generated += 1
+        elif not any(known(p) for p in paths):
+            lost[o] = paths or ["no source file of this name"]
+    print(f"{archive}: {len(objects)} objects, {generated} of generated sources, {len(lost)} of parts that are not listed", file=sys.stderr)
     for o, paths in lost.items():
         print(f"  {o}: {' '.join(paths)}", file=sys.stderr)
     if lost or not objects:
