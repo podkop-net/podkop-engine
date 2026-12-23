@@ -33,7 +33,10 @@ What is waited for is the outbound in use: a server, a fallback that is a server
 interface. An interface, the VPN of a rule, is a direct outbound too, bound to it or with a mark; a plain one has no
 options and says so (dialer.DirectDialer). On block, with the direct fallback before it in the list, it is the
 server the group went through last: connections in an outage take a group from the server to the direct
-fallback and from there to block.
+fallback and from there to block. A group that has been on block since its first selection, as after a start before the
+uplink is there, or one that a hot swap made while its rule was on block, went through none: it waits for the
+first outbound of its list that carries the network. In a model with six silent servers before the one that works it went
+directly for 5.0 s before that, and for 7.0 s with a download test.
 
 What does not wait: a group that is on its direct fallback already, as in every version before. That is where
 connections in an outage take a group with nothing after the direct fallback, so for it nothing changes: until
@@ -65,14 +68,14 @@ Pdk-Layer: 10
  protocol/group/urltestgroup/urltest_one.go    |   2 +-
  protocol/group/urltestgroup/urltest_probe.go  |  19 +-
  .../urltestgroup/urltest_stranded_test.go     |   4 +
- protocol/group/urltestgroup/urltest_turn.go   | 281 ++++++++
- .../group/urltestgroup/urltest_turn_test.go   | 669 ++++++++++++++++++
- 13 files changed, 1075 insertions(+), 21 deletions(-)
+ protocol/group/urltestgroup/urltest_turn.go   | 289 ++++++++
+ .../group/urltestgroup/urltest_turn_test.go   | 694 ++++++++++++++++++
+ 13 files changed, 1108 insertions(+), 21 deletions(-)
  create mode 100644 protocol/group/urltestgroup/urltest_turn.go
  create mode 100644 protocol/group/urltestgroup/urltest_turn_test.go
 
 diff --git a/docs/configuration/outbound/urltest.md b/docs/configuration/outbound/urltest.md
-index 77fce58d0..2c8f2248b 100644
+index 77fce58d0..b902c9d35 100644
 --- a/docs/configuration/outbound/urltest.md
 +++ b/docs/configuration/outbound/urltest.md
 @@ -44,6 +44,13 @@ its test again, the group returns to it. The fallbacks follow the outbounds in t
@@ -81,8 +84,8 @@ index 77fce58d0..2c8f2248b 100644
  
 +After an outage of the line a `direct` fallback answers before any server can. A group that is still on an
 +outbound without a result, or on a `block` fallback after the `direct` one, does not use it until that
-+outbound, or the last one it used, has been tested too: when that test fails, or after 15 s at most, connections
-+go to the fallback (podkop-engine r35). A group that went to the `direct` fallback in the outage, as it does
++outbound, or the last one it used (the first of the list when it has used none yet), has been tested too: when that
++test fails, or after 15 s at most, connections go to the fallback (podkop-engine r35). A group that went to the `direct` fallback in the outage, as it does
 +when connections through its outbound fail then, stays there, and returns with the first outbound that
 +answers. Fallbacks of other types are not held back.
 +
@@ -90,7 +93,7 @@ index 77fce58d0..2c8f2248b 100644
  
  #### url
 diff --git a/docs/configuration/outbound/urltest.zh.md b/docs/configuration/outbound/urltest.zh.md
-index b26f1ab58..fc51cce06 100644
+index b26f1ab58..a15a88afa 100644
 --- a/docs/configuration/outbound/urltest.zh.md
 +++ b/docs/configuration/outbound/urltest.zh.md
 @@ -42,6 +42,12 @@
@@ -98,7 +101,7 @@ index b26f1ab58..fc51cce06 100644
  与其他出站一样，备用出站需先通过下载测试，该组才会切换到它。
  
 +线路中断并恢复后，`direct` 备用出站总是先于任何服务器作出响应。如果该组此时仍停留在没有测试结果的出站上，
-+或停留在列表中位于 `direct` 之后的 `block` 备用出站上，则在该出站（对 `block` 而言，是该组此前最后使用的出站）也完成测试之前，
++或停留在列表中位于 `direct` 之后的 `block` 备用出站上，则在该出站（对 `block` 而言，是该组此前最后使用的出站；如果该组尚未使用过任何出站，则是列表中的第一个）也完成测试之前，
 +不会使用 `direct` 备用出站：该测试失败后，或最多 15 秒后，连接才会转到它（podkop-engine r35）。
 +如果该组在中断期间已经转到 `direct` 备用出站（经由其出站的连接在中断期间失败时就会如此），则会留在那里，
 +直到第一个出站有响应时返回。其他类型的备用出站不受此限制。
@@ -522,10 +525,10 @@ index 96b2872b3..292f71520 100644
  	}
 diff --git a/protocol/group/urltestgroup/urltest_turn.go b/protocol/group/urltestgroup/urltest_turn.go
 new file mode 100644
-index 000000000..2c03a7268
+index 000000000..ae1026106
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_turn.go
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,289 @@
 +package urltestgroup
 +
 +import (
@@ -576,7 +579,9 @@ index 000000000..2c03a7268
 +// When it is block, which refuses, with a direct fallback before it in the list, the wait is for the server
 +// the group went through last. That is not always the member block took over from: a server that fails while
 +// the direct fallback still has its result of the last round is left for that one, and block follows when
-+// it is found down too. So it goes when connections come in the outage.
++// it is found down too. So it goes when connections come in the outage. A group that has been on block since its
++// first selection, as after a start before the uplink is there, or one a hot swap has made while its rule was on block,
++// went through no server yet: the wait is for the first outbound of the list then.
 +//
 +// Nothing changes for a group that goes directly already. After such an outage a group with nothing after its
 +// direct fallback does: its connections go past the servers until the first of them answers.
@@ -630,7 +635,8 @@ index 000000000..2c03a7268
 +
 +// waitedFor is the member a direct fallback has to wait for: in a round the one in use when it began, that
 +// was down then, until it has had its test; else the one in use for the network, or, when that is block, the
-+// server the group went through last. Nil when the connections go directly already.
++// server the group went through last, the first outbound when there was none. Nil when the connections go
++// directly already.
 +func (g *URLTestGroup) waitedFor(network string) adapter.Outbound {
 +	if g.fallen.waiting.Load() {
 +		if began := g.fallen.began.of(network).Load(); began != nil {
@@ -642,6 +648,11 @@ index 000000000..2c03a7268
 +	inUse := g.selectedFor(network)
 +	if inUse != nil && inUse.Type() == C.TypeBlock {
 +		inUse = g.fallen.server.of(network).Load()
++		if inUse == nil {
++			if first := slices.IndexFunc(g.outbounds, func(member adapter.Outbound) bool { return slices.Contains(member.Network(), network) }); first >= 0 {
++				inUse = g.outbounds[first]
++			}
++		}
 +	}
 +	if !throughServer(inUse, network) {
 +		return nil
@@ -809,10 +820,10 @@ index 000000000..2c03a7268
 +}
 diff --git a/protocol/group/urltestgroup/urltest_turn_test.go b/protocol/group/urltestgroup/urltest_turn_test.go
 new file mode 100644
-index 000000000..958dec3cb
+index 000000000..68513ad1b
 --- /dev/null
 +++ b/protocol/group/urltestgroup/urltest_turn_test.go
-@@ -0,0 +1,669 @@
+@@ -0,0 +1,694 @@
 +package urltestgroup
 +
 +import (
@@ -1186,6 +1197,31 @@ index 000000000..958dec3cb
 +		close(b)
 +		stand.waitOn(t, "last", time.Second)
 +		require.True(t, group.checking.Load())
++	})
++}
++
++// The group is on block since its first selection, as after a start before the uplink is there: it went through
++// no server yet, and the direct fallback waits for the first one of the list.
++func TestDirectFallbackWaitsOnBlockFromTheStart(t *testing.T) {
++	eachDownloadLink(t, func(t *testing.T, downloadLink string) {
++		stand := &turnStand{last: newTestMember(C.TypeDirect, "last", dialRefused)}
++		stand.fallenStand = newFallenStandWith(t, members(stand.last), "a", "b")
++		group := stand.group
++		group.downloadLink = downloadLink
++		stand.blockAfter()
++		group.CheckOutbounds(group.ctx, true)
++		stand.requireOn(t, "block")
++		stand.last.dial = dialWorking
++		release, a := make(chan struct{}), make(chan struct{})
++		stand.member["a"].dial, stand.member["b"].dial = dialSilent(a), dialSilent(release)
++		longRound(t, release, group)
++		stand.waitLast(t)
++		group.CheckOutbounds(group.ctx, false)
++		waitSettled(t, group)
++		stand.requireOn(t, "block")
++		close(a)
++		stand.waitOn(t, "last", time.Second)
++		require.True(t, group.checking.Load(), "only at the end of the round")
 +	})
 +}
 +

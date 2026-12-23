@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.10` plus the 96 patches of `patches/v1.14`: the commit
-`b53d7f2232f982e456f79963ab99cf79ffb2d824` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.10` plus the 99 patches of `patches/v1.14`: the commit
+`20fc8fdc287866db00132749e6169b469cfed2fc` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -24,7 +24,7 @@ The series was cut again after r34: 18 patches went into the patch of their feat
 sat in the patch of another feature moved home. That step changed no byte of what the series gives:
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
-library (cronet-go), and twenty-one new features came: 1001 to 1021.
+library (cronet-go), and twenty-four new features and corrections came: 1001 to 1024.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -38,7 +38,7 @@ library (cronet-go), and twenty-one new features came: 1001 to 1021.
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1021 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1008, 1010, 1016–1021); same form as 05 |
+| 10 | 1001–1024 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1008, 1010, 1016–1021, 1024); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -62,7 +62,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.10 — 96 patches
+## 1.14.10 — 99 patches
 
 ### Layer 00: build
 
@@ -714,7 +714,9 @@ small features are whole in this layer and follow the list.
   not left for one with a result of another time. 1017: a member that passed any test no longer rests
   from the rounds. 1018: a member tested out of turn. 1020: a group leaves its fallback at the first
   result that leads back, not at the end of the round. 1021: after an outage a direct fallback waits for the
-  test of the outbound in use. 1010 changes a log line of 0905.
+  test of the outbound in use. 1024: the search of `urltest_fallen.go` also runs in a group of one outbound
+  whose connections go to a fallback, and a member those connections wait for does not rest from the rounds.
+  1010 changes a log line of 0905.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -775,7 +777,8 @@ small features are whole in this layer and follow the list.
   that r33 or r34 stored on such a CPU names no candidate any more, so the server is searched again,
   once.
 - r35: a search of its own, smaller, runs with the option off as well: a REALITY client on a CPU
-  without AES hardware that puts ChaCha20-Poly1305 first (1001).
+  without AES hardware that puts ChaCha20-Poly1305 first (1001). A dial that began before the fallback
+  rests makes its connection again (1022).
 
 #### 0415 vless: VLESS Encryption of Xray for the outbound; a flow where it cannot work
 `vless` · since r13 (encryption since r14) · [patch](../patches/v1.14/0415-vless-VLESS-Encryption-of-Xray-for-the-outbound-a-fl.patch)
@@ -1703,7 +1706,7 @@ earlier run and says so.
   That of a direct fallback, which answers first when a line is back, waits since 1021.
 - The search of `urltest_fallen.go` (0410, r31), one outbound at a time while connections come, runs in
   such a group too, from the member in use on: not before the first round has ended, and not in a group
-  of one outbound. After an outage that a round ended, the next search begins anew.
+  of one outbound (but see 1024). After an outage that a round ended, the next search begins anew.
 - Time from the return of a server to the first answer, 12 outages in containers, two and six servers: 0.8 to
   47.8 s with r34 (median 14.8), 0.6 to 1.0 s now; up to 2.1 s in 5 more. On an OpenWrt VM with podkop-exp:
   4.8 to 56.3 s, 0.1 to 0.8 s now.
@@ -1788,8 +1791,13 @@ earlier run and says so.
   ` without X25519MLKEM768` that the server or the path did not take it. `DetectRefused` is set for
   `edge`, `ios`, `qq` and `randomized` only.
 - The price: the hello of Chrome has 1.97 kB with the key share and 0.75 kB without, two segments in place
-  of one, so each connection sends 1.2 kB more. On a path that drops every large hello the first dial to a
-  server took 1.70 s (container).
+  of one, so each connection sends 1.2 kB more. A connection takes about 15 % more CPU time of the client: 3.1 to
+  3.2 ms with r34 and 3.5 to 3.85 ms now (aarch64, a container). On a path that drops every large hello the first
+  dial to a server took 1.70 s (container).
+- The search moves on when nothing acknowledges the hello. A box that ends TCP itself, such as a relay in front of
+  the server, acknowledges it although a filter behind it drops the large ones. There only the limit of the handshake
+  tells, 15 s: in a container with such a relay the first answer of a group came after 29 s, once, where r34 had it at
+  once; the choice is kept after that.
 - Why `randomized` is left out: with the key share 0 of 70 connections in bursts got through a Russian line
   in October 2026. Bursts of the hellos of Chrome 155, Edge 159 and Firefox 162 passed four such lines on
   2026-12-17 (0915). `safari` was not measured since October, and this patch itself on no censored
@@ -1898,14 +1906,51 @@ earlier run and says so.
   the same.
 - Now it is taken only when the outbound in use has failed its test in the round. That is a server, a fallback
   that is one, or an interface: a direct outbound with options, as a VPN is one. A group on block after the direct
-  fallback waits for the server it went through last. The outbound in use and the direct fallbacks are tested
-  first and take none of the four places; the wait is 15 s at most, and does not last for the other servers.
-  Fallbacks that are servers, and block, do not wait.
+  fallback waits for the server it went through last, or for the first of its list when it went through none
+  yet. The outbound in use and the direct fallbacks are tested first and take none of the four places; the wait
+  is 15 s at most, and does not last for the other servers. Fallbacks that are servers, and block, do not wait.
 - Not covered: a group that went to its direct fallback in the outage, as it does when connections through its
   server fail then and nothing comes after that fallback. It stays there until the first server answers, as in r34.
 - The price: a group whose server is really dead, and in which nothing has answered for a while, reaches its
   direct fallback up to 15 s later. A direct fallback bound to an interface waits too. Unit tests only; the load on
   a slow router was not measured.
+
+#### 1022 common/tls: a dial that began before the fallback rests makes its connection again
+`tls-rest-dials` · since r35 · [patch](../patches/v1.14/1022-common-tls-a-dial-that-began-before-the-fallback-res.patch)
+- A burst of new connections fills the queue of a slow uplink, and a hello that waits there for more than two
+  retransmissions, about 0.9 s, is taken for dropped. The first that is answered after all puts the fallback
+  (0414) to rest for 30 s, and a dial that had begun before was then told not to connect again: it failed after
+  one connection. r34 has the same lines, but its hello was 0.75 kB and not 2 (1013).
+- Such a dial now goes on as one that begins in the rest does: it connects once more, and the dialer once more
+  after that.
+- Containers, 50 ms there and back, server Xray-core 26.3.27, 60 connections at once in six rounds, failed of 360
+  with r34, without 1022 and with it: on an uplink of 256 kbit/s 76, 47 and 0; of 512 kbit/s 0, 94 and 0; of 1
+  Mbit/s 0, 23 and 0. Beside an upload on 1 and 5 Mbit/s (20 and 40 at once) none failed in any of them.
+- Such a burst is slower than with r34 all the same: on 512 kbit/s the median is 4.0 s and not 1.2, on 256
+  kbit/s 9.2 s and not 2.2. Half of that is the size of the full hello (2.4 and 5.0 s with the fallback off), the
+  other half are the connections made again into the same queue. On 256 kbit/s with 10 % of the packets from the
+  server lost as well, 4 of 360 ran into the limit of 15 s, none with r34; it was 5 (r34) and 1 with the fallback off.
+
+#### 1023 tlsfragment: a connection keeps TCP_NODELAY after its ClientHello was cut
+`tls-fragment-nodelay` · since r35 · [patch](../patches/v1.14/1023-tlsfragment-a-connection-keeps-TCP_NODELAY-after-its.patch)
+- `fragment` and `record_fragment` (0417) turned TCP_NODELAY off after the hello, for as long as the connection
+  lived. Upstream does so too. Go turns it on for every connection, and now it stays on: a small write no longer
+  waits for the acknowledgment of the one before it.
+- Containers, 50 ms there and back, a small answer over a new connection: 158 ms without a cut; `record_fragment`
+  248 ms before, 158 now; `fragment` 302 and 209 ms.
+
+#### 1024 urltest: three ways in which a group stayed past a server that was back
+`urltest-sooner-back` · since r35 · [patch](../patches/v1.14/1024-urltest-three-ways-in-which-a-group-stayed-past-a-se.patch)
+- A group of one outbound and a fallback searches too (0410, 1008) while its connections go to the fallback:
+  with the download check on they do when a test of another group with the same server has failed, although the
+  choice of the group stays on its outbound. In a model an outage of 5 s had them go past the server for up to 58 s
+  after it with an interval of a minute, 173 s with one of three; now 2 to 5 s.
+- A member that stayed down does not rest from the rounds (0410, r31) while connections it could carry go to a
+  fallback: beside an outbound that carries TCP only, or one the download test has frozen. In the model 150 and 90 s
+  past a server that was back, now 30 s with an interval of a minute.
+- A group that waited for its turn at a server takes the result another group brought meanwhile and tests no
+  more. The last of ten groups on one server left its fallback after 30 s, now 22 s (model, with the download check).
+- r34 has all three. Unit tests and a model with a clock of its own; no stand.
 
 ## 1.12.25 — 2 patches
 
@@ -2010,6 +2055,9 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `clash-api-group-test` | 1019 | a client's failed delay test takes no result away, the group tests |
 | `urltest-first-result` | 1020 | a group leaves its fallback at the first result that leads back |
 | `urltest-direct-turn` | 1021 | after an outage a direct fallback waits for the test of the outbound in use |
+| `tls-rest-dials` | 1022 | a dial that began before the fingerprint fallback rests connects once more |
+| `tls-fragment-nodelay` | 1023 | TCP_NODELAY stays on after a cut ClientHello |
+| `urltest-sooner-back` | 1024 | three ways in which a group stayed past a server that was back |
 
 ## Retired numbers
 

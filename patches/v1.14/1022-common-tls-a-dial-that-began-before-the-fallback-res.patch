@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 12:36:46 +0300
+Subject: [PATCH] common/tls: a dial that began before the fallback rests makes
+ its connection again
+
+A burst of new connections fills the queue of a slow uplink. When a ClientHello waits there for longer than two
+retransmissions, about 0.9 s, the watch takes it for dropped and the dial connects again. The first of them that
+is answered then puts the search for a ClientHello to rest for 30 s, as what was lost was not lost for the
+ClientHello. A dial that had begun before the rest and found its own ClientHello unanswered a moment later was told
+not to connect again, as the search rests; and the dialer makes its one repeat only for an attempt that the search did not
+follow, which this one was not. So the connection failed after one attempt, "ClientHello unanswered with chrome".
+
+The lines are older than r35, but the ClientHello of r34 had 0.75 kB and the full one has 2 kB, so that far fewer of them
+fit into such a queue. A short loss with several dials under way does the same.
+
+Such a dial goes on as those of the rest do now: it connects once more, and the dialer once more after that.
+
+Containers, 50 ms there and back, 60 connections at once in six rounds, failed of 360 with r34, without this change
+and with it: on an uplink of 512 kbit/s 0, 94 and 0, on one of 256 kbit/s 76, 47 and 0. What is made again goes into the
+same queue: the median is 4.0 and 9.2 s, where it is 2.4 and 5.0 s without the watch.
+
+Checked: TestUTLSFallbackRestBegunByAnotherDial, for TLS and REALITY; it fails without the change.
+
+Pdk-Patch: 1022
+Pdk-Feature: tls-rest-dials
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ common/tls/utls_fallback.go      |  7 +++--
+ common/tls/utls_fallback_test.go | 45 ++++++++++++++++++++++++++++++++
+ 2 files changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/common/tls/utls_fallback.go b/common/tls/utls_fallback.go
+index 1926c394c..c1d54189d 100644
+--- a/common/tls/utls_fallback.go
++++ b/common/tls/utls_fallback.go
+@@ -963,8 +963,11 @@ func (d *utlsFallbackDial) unanswered(destination M.Socksaddr) (bool, error) {
+ 		return true, nil
+ 	}
+ 	if !d.watched || now.Before(path.restUntil) {
+-		// another dial has put the fallback to rest meanwhile
+-		return false, E.New("ClientHello unanswered with ", last)
++		// Another dial has put the fallback to rest meanwhile. One that began before goes on as those of
++		// the rest do, over a new connection, which the dialer makes once more itself (dial_fallback.go).
++		// It is the queue of a slow uplink that holds the ClientHellos of a burst back: the first of them
++		// to be answered begins the rest, and the others are no worse off for having begun earlier.
++		return d.watched && d.attempts < utlsFallbackAttempts, E.New("ClientHello unanswered with ", last)
+ 	}
+ 	// another dial may have moved on already
+ 	if path.position == d.position {
+diff --git a/common/tls/utls_fallback_test.go b/common/tls/utls_fallback_test.go
+index ba87e58e0..930f5b7e0 100644
+--- a/common/tls/utls_fallback_test.go
++++ b/common/tls/utls_fallback_test.go
+@@ -877,6 +877,51 @@ func TestUTLSFallbackAnsweredAgain(t *testing.T) {
+ 	warnings.take()
+ }
+ 
++// The ClientHellos of a burst wait in the queue of a slow uplink, or meet the same moment of loss. The first
++// that is answered after all puts the fallback to rest; the dials that began before make their connections
++// again, as those of the rest do, and do not fail after a single one.
++func TestUTLSFallbackRestBegunByAnotherDial(t *testing.T) {
++	setFallback(t, true)
++	quietLog(t)
++	for _, reality := range []bool{false, true} {
++		config, warnings := fallbackClient(t, "chrome", reality)
++		known := newDialOf(config)
++		attemptName(t, known, "192.0.2.10")
++		known.answered(0x1301)
++		first, second, third := newDialOf(config), newDialOf(config), newDialOf(config)
++		for _, dial := range []fingerprintDial{first, second, third} {
++			require.Equal(t, "chrome", attemptName(t, dial, "192.0.2.10"))
++		}
++		lost(t, first)
++		attemptName(t, first, "192.0.2.10")
++		first.answered(0x1301)
++		warnings.take()
++
++		again, _ := second.unanswered(fallbackServer)
++		require.True(t, again, "reality %v: the dial ends after one connection", reality)
++		name, watched := attemptWatched(t, second, "192.0.2.10")
++		require.Equal(t, "chrome", name)
++		require.False(t, watched, "the rest goes on")
++		second.answered(0x1301)
++		require.Empty(t, warnings.take())
++
++		// one that is not answered then either is left to the dialer, which makes one more
++		again, _ = third.unanswered(fallbackServer)
++		require.True(t, again)
++		attemptName(t, third, "192.0.2.10")
++		again, err := third.unanswered(fallbackServer)
++		require.False(t, again)
++		require.Error(t, err)
++
++		// a dial of the rest says nothing new: the dialer makes its connection again, once
++		fourth := newDialOf(config)
++		attemptName(t, fourth, "192.0.2.10")
++		again, err = fourth.unanswered(fallbackServer)
++		require.False(t, again)
++		require.Error(t, err)
++	}
++}
++
+ // When no candidate is answered, what drops the ClientHello does not choose by it, and the
+ // fallback rests on the configured fingerprint as it is; twice as long when the next rest
+ // begins soon after.
+-- 
+2.53.0
+

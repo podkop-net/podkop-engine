@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 23 Dec 2026 12:36:46 +0300
+Subject: [PATCH] tlsfragment: a connection keeps TCP_NODELAY after its
+ ClientHello was cut
+
+After the cut ClientHello the socket got SetNoDelay(false), with record_fragment as well as with fragment. That does not
+put back what was there before: Go sets TCP_NODELAY on every connection it makes. It turned Nagle's algorithm on
+for as long as the connection lived, and each small write waited for the acknowledgment of the one before it: a round
+trip more for the first request of a connection, and for whatever is written in small pieces later.
+
+Containers, 50 ms there and back, a small answer over a new connection, medians of 180: 158 ms without a cut; with
+record_fragment 248 ms before and 158 now; with fragment 302 and 209.
+
+Checked: TestFragmentKeepsNoDelay reads the option of the socket after the ClientHello, for the three ways to
+cut it; it fails without the change.
+
+Pdk-Patch: 1023
+Pdk-Feature: tls-fragment-nodelay
+Pdk-Zone: protocols
+Pdk-Layer: 10
+---
+ common/tlsfragment/conn.go                    |  9 +--
+ common/tlsfragment/conn_nodelay_linux_test.go | 75 +++++++++++++++++++
+ 2 files changed, 78 insertions(+), 6 deletions(-)
+ create mode 100644 common/tlsfragment/conn_nodelay_linux_test.go
+
+diff --git a/common/tlsfragment/conn.go b/common/tlsfragment/conn.go
+index fc21cc995..dac40e17f 100644
+--- a/common/tlsfragment/conn.go
++++ b/common/tlsfragment/conn.go
+@@ -183,12 +183,9 @@ func (c *Conn) writeClientHello(b []byte, prefixLen int, serverName *MyServerNam
+ 			return err
+ 		}
+ 	}
+-	if c.tcpConn != nil {
+-		err := c.tcpConn.SetNoDelay(false)
+-		if err != nil {
+-			return err
+-		}
+-	}
++	// The socket keeps TCP_NODELAY, which Go sets on every connection it makes (podkop-engine). Turned
++	// off here it stayed off for as long as the connection lived, record fragment alone too: each small
++	// write then waited for the acknowledgment of the one before it.
+ 	return nil
+ }
+ 
+diff --git a/common/tlsfragment/conn_nodelay_linux_test.go b/common/tlsfragment/conn_nodelay_linux_test.go
+new file mode 100644
+index 000000000..c918d545d
+--- /dev/null
++++ b/common/tlsfragment/conn_nodelay_linux_test.go
+@@ -0,0 +1,75 @@
++package tf_test
++
++import (
++	"context"
++	"crypto/tls"
++	"io"
++	"net"
++	"syscall"
++	"testing"
++	"time"
++
++	tf "github.com/sagernet/sing-box/common/tlsfragment"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The connection is as fast after a cut ClientHello as without one: TCP_NODELAY, which Go sets on every
++// connection it makes, stays on. Without it a small write waits for the acknowledgment of the one before
++// it, for as long as the connection lives.
++func TestFragmentKeepsNoDelay(t *testing.T) {
++	t.Parallel()
++	listener, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	go func() {
++		for {
++			server, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			go func() {
++				readClientHello(server)
++				server.Close()
++			}()
++		}
++	}()
++	noDelay := func(conn net.Conn) int {
++		rawConn, err := conn.(*net.TCPConn).SyscallConn()
++		require.NoError(t, err)
++		var (
++			value  int
++			optErr error
++		)
++		require.NoError(t, rawConn.Control(func(fd uintptr) {
++			value, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_NODELAY)
++		}))
++		require.NoError(t, optErr)
++		return value
++	}
++	for _, mode := range []struct{ splitPacket, splitRecord bool }{{false, true}, {true, false}, {true, true}} {
++		conn, err := net.Dial("tcp4", listener.Addr().String())
++		require.NoError(t, err)
++		require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
++		require.NotZero(t, noDelay(conn))
++		var after int
++		fragmented := tf.NewConn(conn, context.Background(), mode.splitPacket, mode.splitRecord, time.Millisecond)
++		tlsConn := tls.Client(&afterWrite{Conn: fragmented, do: func() { after = noDelay(conn) }}, &tls.Config{ServerName: "www.example.org", InsecureSkipVerify: true})
++		// the server ends the connection when it has the ClientHello
++		require.ErrorIs(t, tlsConn.Handshake(), io.EOF)
++		require.NotZero(t, after, "split packet %v, split record %v", mode.splitPacket, mode.splitRecord)
++		conn.Close()
++	}
++}
++
++// afterWrite does something after each write.
++type afterWrite struct {
++	net.Conn
++	do func()
++}
++
++func (c *afterWrite) Write(b []byte) (int, error) {
++	n, err := c.Conn.Write(b)
++	c.do()
++	return n, err
++}
+-- 
+2.53.0
+
