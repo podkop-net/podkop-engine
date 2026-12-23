@@ -157,7 +157,8 @@ How the program reaches them, which decides how a change shows up:
   without waiting for tor, and a tor that is missing or fails no longer fails `Start`: its connections
   fail with the reason.
 - **Groups**: an old result of another member no longer moves a group (1016), and a member that passed any
-  test is back in the next round (1017).
+  test is back in the next round (1017), the one thing a group by itself does otherwise after an outage. A program
+  that tests members of a group at rest during the outage changes more ([below](#a-test-of-one-member)).
 - **Clash API**: a failed delay test of a member takes its result away only when the group has tested it as
   well (1019, [Clash API](#clash-api)).
 - **REALITY on a CPU without AES hardware** (1001): a client has several hellos with the fallback off and
@@ -188,6 +189,11 @@ it returns `MemberNotFinished`, and the test goes on and writes what it finds.
 - It starts no rounds. `RoundsRun` tells whether the results are renewed or are those of the last use;
   `ExtraRound` runs one round of a group at rest, not sooner than an interval after the last, when a member
   turned silent in such a test, or with `repeat` while none of its outbounds has a result.
+- In an outage these tests and rounds take the results of a group at rest away. The first connection after the
+  return can then be refused with a block fallback, and the group can stay on a slower member for some minutes;
+  a group nobody tests keeps its results. [PATCHES.md](PATCHES.md), 1018, has the numbers.
+- Not for every member at once: with `force` each failure counts, so a short outage empties the group. The round of
+  the group (`GET /group/{name}/delay`) is the call for that.
 
 ## Options only the fork reads
 

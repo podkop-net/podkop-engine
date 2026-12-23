@@ -713,7 +713,8 @@ small features are whole in this layer and follow the list.
 - r35: patches of layer 10 change this group. 1016: the member in use is not left for one with a
   result of another time. 1017: a member that passed any test no longer rests from the rounds. 1018: a
   member tested out of turn. 1010 changes a log line of 0905. After an outage the group does by itself
-  what it did in r34, with one difference, 1017.
+  what it did in r34, with one difference, 1017. A program that tests members out of turn during the outage
+  makes another one (1018), and a client of the Clash API that does so (1019).
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -1877,6 +1878,28 @@ earlier run and says so.
 - Tests nobody waits for go one at a time in the process, so a page that asks for every dead server does
   not hold up the rounds. A test out of turn makes one lookup of a server's name, not two: after two
   without a reply the DNS client takes its server for silent.
+- **A group at rest that is tested during an outage loses its results.** Nothing tested it with r34, so it kept
+  them, and the first connection after the return went to its server. With 1018 the member tested loses its
+  result, and an extra round takes those of the others. In the model (12 servers, a block fallback; the member in
+  use tested once a minute, and extra rounds asked for while nothing has a result, as podkop-exp 0.8.29 does
+  while its page is open), runs of 200 with a refused connection; with r34 there was none:
+
+  | The line was away for | First connection within 5 s of the return | after 5 to 60 s | later |
+  |---|---|---|---|
+  | 3 to 30 s | 4 | 3 | 0 |
+  | 30 to 90 s | 123 | 48 | 0 |
+  | 90 to 600 s | 142 | 51 | 0 |
+
+  One connection was refused in each, and the next one, 2 s later, got through. With a direct fallback 1 of the
+  600 runs with the first connection within 5 s had connections past the servers, without a fallback none
+  failed. But a member that passes such a test is not followed by a round of all, as after the search of 0410: the
+  group can stay on a slower server until its other members are back in the rounds (another model, no fallback: in
+  69 of 200 runs, in 21 of them for all of the three minutes looked at). When the first server of the list was
+  dead as well, 1 to 3 connections failed in 66 of 200.
+- With `force` a failure counts at once, also in a short outage. A test of each of 12 members in an outage of 3 to
+  25 s left the group with nothing, and connections went directly past servers that work in 45 of 100 runs (53
+  with ten groups; in 1 and 2 with r34, which dropped the failure of a client's test). For all members the test of
+  the group is the right call; in an outage it does what it did in r34.
 
 #### 1019 clash-api: after a failed delay test of a server its group tests it
 `clash-api-group-test` · since r35 · [patch](../patches/v1.14/1019-clash-api-after-a-failed-delay-test-of-a-server-its-.patch)
