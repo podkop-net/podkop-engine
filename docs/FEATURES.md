@@ -7,8 +7,7 @@ the environment of the init script, options of the sing-box JSON configuration a
 tools. Fixes and changes that need no configuration are in [CHANGELOG.md](../CHANGELOG.md), each
 patch is in [PATCHES.md](PATCHES.md).
 
-"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.11-r35`, not
-released yet).
+"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.11-r35`).
 The 1.13 line is no longer built (last release `v1.13.21-r18`); the 1.12 line has only the REALITY
 and uTLS patches. The 1.14 line had no r3 and r4: what they brought reached 1.14 in r5. sing-box
 without these patches refuses the JSON options below (for example `json: unknown field …`); a program that
@@ -459,7 +458,7 @@ configuration, so do it only if you trust all of them.
   The init script gives sing-box `SING_BOX_TOR_UNRESTRICTED=1`. `sing-box check` in a shell does not get it
   and still warns.
 - In a configuration of your own: `"experimental": { "tor_unrestricted": true }`.
-- podkop-exp has a setting of its own (from 0.8.29 on, not released).
+- podkop-exp has a setting of its own (from 0.8.29 on).
 
 No other program is started without this permission, and that is all it promises: other options of `torrc` by
 which tor writes files are not refused.

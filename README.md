@@ -43,14 +43,14 @@ Who uses it:
   once.
 - **The other protocols, in `podkop-engine-full`:** NaiveProxy's windows follow the memory of the router, an
   SSH server that has fallen silent is left after 30 s, tor does not hold up the start and can start no
-  other program unless you permit it. Since r35 (not released) a Tor outbound with bridges (obfs4), `extra_args`,
+  other program unless you permit it. Since r35 a Tor outbound with bridges (obfs4), `extra_args`,
   a control port or a log file stays closed, and the other rules work. If you use one in podkop 0.7.24, permit it:
   `uci set sing-box.main.tor_unrestricted=1; uci commit sing-box; service podkop restart`
   ([more](docs/FEATURES.md#tor)).
 - **Outbounds replaced while sing-box runs**, so a changed subscription cuts no open connection
   (for programs that embed the engine, such as podkop-exp).
 - **FakeIP** answers from memory and saves in the background. A connection to a FakeIP address
-  without a record goes by the sniffed domain. Since r35 (not released) a connection that shows another
+  without a record goes by the sniffed domain. Since r35 a connection that shows another
   name than the one its address was given for is matched by both.
 - **Memory:** the Go memory limit follows the memory the system can still give. Idle TLS, QUIC
   and gRPC connections wait for data without holding a buffer. When the system runs short of

@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r35 (not released yet; fork `7b9db9969cfb`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r35 (fork `e3b4eb31bf4e`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -64,13 +64,13 @@ this form.
 | `urltest.LeastWindow`, `(*urltest.HistoryStorage).LoadURLTestLeast(tag string, now time.Time) (least uint16, loaded bool)` | 0910 | r31 | not used yet: the least delay of a member within the window, by which the group compares the member it uses |
 | `trafficcontrol.DetectFlowSample.BandEnds []DetectFlow`, `(*trafficcontrol.Manager).DetectFlowsOf(tag string) (DetectFlowSample, bool)`, `OnBandEnd(func(outbound string)) (remove func())`, `CloseThrough(group string, members []string, network string, silentSince time.Time) int` (r33; `CloseSilent(outbound string, since time.Time) int` until r32), `(*trafficcontrol.TrackerMetadata).LastDownload() time.Time`; `adapter.LocalEOFMarker` | 0421 | r31 | not used yet: the group of the fork reads them |
 | `urltest.DownloadResult.Elapsed`, `Tail` (`time.Duration`), `Rate() float64`, `Slow() bool`; `urltest.DownloadTestTail`, `DownloadTestHead`, `DownloadSlowRate` | 0410 | r31 | the results of the servers, since podkop-exp 0.8.28: how long a download test took, how long its body took from the request (`Tail`), and what the bytes after the first 20 KiB make over that time (a throttled server) |
-| `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | `LoadUDPResult`, from podkop-exp 0.8.29 on (not released): whether the UDP of a server gets through, as the group found it |
+| `urltest.UDPResult{At, Passed}`, `(*urltest.HistoryStorage).LoadUDPResult(tag string) (UDPResult, bool)`, `StoreUDPResult`; `urltest.UDPTest`, `ErrUDPNoAnswer` | 0905 | r31 | `LoadUDPResult`, from podkop-exp 0.8.29 on: whether the UDP of a server gets through, as the group found it |
 | `(*urltestgroup.URLTest).TestLinks() []string` | 0920 | r34 | not used: the URLs the group tests with (a copy); the Clash API keeps an `http://` one of them in a delay test of a member |
-| `urltestgroup.TestMember(ctx context.Context, manager adapter.OutboundManager, tag string, force bool) urltestgroup.MemberTest`, `MemberTest{Result MemberResult, Delay uint16}`; `MemberPassed`, `MemberFailed`, `MemberNotFinished`, `MemberNotTested`, `MemberNoGroup` | 1018 | r35 | from podkop-exp 0.8.29 on (not released): the URL test group that holds the outbound tests it once, with its own URLs and limits, and writes the result ([below](#a-test-of-one-member)) |
-| `urltestgroup.RoundsRun(manager adapter.OutboundManager, tag string) bool`, `(*urltestgroup.URLTest).ExtraRound(repeat bool) bool` | 1018 | r35 | from podkop-exp 0.8.29 on (not released): whether the rounds of a group run or it rests, and one round of a group at rest |
-| `urltestgroup.NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time)` | 1018 | r35 | from podkop-exp 0.8.29 on (not released): tells the tester of a connection to a server made past it, so that its next test keeps its distance |
-| `*dialer.UnansweredError{Err error}` (package `common/dialer`, `Unwrap`) | 1019 | r35 | from podkop-exp 0.8.29 on (not released): the error of a dial for whose destination's name no DNS server gave a reply. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and their errors do not carry it |
-| `tor.Restricted(options option.TorOutboundOptions) error` (package `protocol/tor`), `(*tor.Outbound).Refused() error` | 1012 | r35 | `Restricted`, from podkop-exp 0.8.29 on (not released): what of the options of a tor outbound sing-box does not permit, nil for nothing, so that the outbound is left out and its user is told ([below](#by-behaviour-since-r35)). It does not look at the setting, and the package brings the outbound itself into the program: podkop-exp imports it in the build with Tor only |
+| `urltestgroup.TestMember(ctx context.Context, manager adapter.OutboundManager, tag string, force bool) urltestgroup.MemberTest`, `MemberTest{Result MemberResult, Delay uint16}`; `MemberPassed`, `MemberFailed`, `MemberNotFinished`, `MemberNotTested`, `MemberNoGroup` | 1018 | r35 | from podkop-exp 0.8.29 on: the URL test group that holds the outbound tests it once, with its own URLs and limits, and writes the result ([below](#a-test-of-one-member)) |
+| `urltestgroup.RoundsRun(manager adapter.OutboundManager, tag string) bool`, `(*urltestgroup.URLTest).ExtraRound(repeat bool) bool` | 1018 | r35 | from podkop-exp 0.8.29 on: whether the rounds of a group run or it rests, and one round of a group at rest |
+| `urltestgroup.NoteTest(manager adapter.OutboundManager, detour adapter.Outbound, began time.Time)` | 1018 | r35 | from podkop-exp 0.8.29 on: tells the tester of a connection to a server made past it, so that its next test keeps its distance |
+| `*dialer.UnansweredError{Err error}` (package `common/dialer`, `Unwrap`) | 1019 | r35 | from podkop-exp 0.8.29 on: the error of a dial for whose destination's name no DNS server gave a reply. gRPC, XHTTP, multiplex, SSH and the QUIC protocols dial apart from their caller, and their errors do not carry it |
+| `tor.Restricted(options option.TorOutboundOptions) error` (package `protocol/tor`), `(*tor.Outbound).Refused() error` | 1012 | r35 | `Restricted`, from podkop-exp 0.8.29 on: what of the options of a tor outbound sing-box does not permit, nil for nothing, so that the outbound is left out and its user is told ([below](#by-behaviour-since-r35)). It does not look at the setting, and the package brings the outbound itself into the program: podkop-exp imports it in the build with Tor only |
 | `option.TorUnrestricted` (a `bool` type) | 1012 | r35 | in the context of the box, given by `box.New` from `experimental.tor_unrestricted`; an outbound made outside a box ([below](#by-behaviour-since-r35)) needs it there |
 | `option.NaiveMaxInsecureConcurrency` (4) | 1014 | r35 | not used: the most connections a NaiveProxy outbound opens |
 
@@ -234,7 +234,7 @@ by its `engine.Check`):
 | urltest `udp_test` | 0905 | r31 |
 | `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34 with the fingerprint fallback, since r35 always) | 0904, 1001 | r31 |
 | `tls.utls.fingerprint` `edge159` (from a link's `fp=edge159`) | 0915 | r34 |
-| `experimental.tor_unrestricted` (from podkop-exp 0.8.29 on, not released) | 1012 | r35 |
+| `experimental.tor_unrestricted` (from podkop-exp 0.8.29 on) | 1012 | r35 |
 | selector `interrupt_exist_connections` (upstream's option; a server chosen by hand takes the open connections) | — | podkop-exp 0.8.25 |
 
 Through the links it reads (and the Xray JSON it turns into links), podkop-exp also relies on the

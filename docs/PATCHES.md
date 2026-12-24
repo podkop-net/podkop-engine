@@ -3,7 +3,7 @@
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
 nothing else. The 1.14 line is `v1.14.11` plus the 102 patches of `patches/v1.14`: the commit
 `e3b4eb31bf4ec8dc91419bdad5f55b5b4d9c92c5` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
-`versions.env`; r35, not released yet). podkop-experimental pins the commit of a release in its
+`versions.env`; r35). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
