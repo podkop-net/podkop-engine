@@ -1,9 +1,9 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.11` plus the 102 patches of `patches/v1.14`: the commit
-`e3b4eb31bf4ec8dc91419bdad5f55b5b4d9c92c5` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
-`versions.env`; r35). podkop-experimental pins the commit of a release in its
+nothing else. The 1.14 line is `v1.14.11` plus the 104 patches of `patches/v1.14`: the commit
+`b36da02f0722ac5941e77211f68c8a300e571d12` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+`versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
@@ -25,7 +25,8 @@ sat in the patch of another feature moved home. That step changed no byte of wha
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
 library (cronet-go), and 27 new features and corrections came, from 1001 to 1032. No release has a
-patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out, and the next new patch is 1033.
+patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 and 1034 at the end and
+changes no other file, so the branch of the fork went on from the commit of r35. The next new patch is 1035.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -39,7 +40,7 @@ patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out, and the next n
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1032 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); same form as 05 |
+| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1034 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -63,7 +64,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.11 — 102 patches
+## 1.14.11 — 104 patches
 
 ### Layer 00: build
 
@@ -2070,6 +2071,38 @@ earlier run and says so.
 - The built engine in containers (x86-64, arm64, 32-bit ARM, mipsle under qemu), HTTP/2 and HTTP/1.1, nine kinds
   of answer: with the patch it lived through all of them with at most 4 MB more memory.
 
+#### 1033 route: the group that spreads the devices is told the address a connection comes from
+`balance-source` · since r36 · [patch](../patches/v1.14/1033-route-the-group-that-spreads-the-devices-is-told-the.patch)
+- A URL test in the mode `balance` (0410) gives each source address a member of its own. Since r31 the router asks
+  the group for the member when it routes a connection (0212), and the context it asked with had no address in it: the
+  inbounds hand over none, and the connection manager adds it only for the dial. The group took all devices for one and
+  gave them all one member, for TCP and UDP, through `tproxy`, `redirect`, `mixed` and `direct`. That member followed from
+  the names alone and need not be the fastest, `/proxies` counted one device, and when it failed the whole house moved at
+  once. r24 to r30 were right.
+- Both calls, for TCP and for UDP, now hand over the metadata of the connection.
+- Tests: a router asks a group that reads the address where the balance reads it; a whole box with a `mixed` inbound and
+  twelve devices, over TCP and UDP. Both fail without the change, and with only one of the two calls changed. The tests
+  of before handed the address in themselves.
+- The built engine in containers (aarch64), 24 devices with an IPv4 and an IPv6 address each, 4 connections in each of
+  eight ways (`tproxy` and `mixed`, TCP and UDP, both families): with r35 all of the 768 went to one of three servers,
+  with r36 each went to the server its address falls on. A server that refused moved the 7 devices it had and no other;
+  with r35 all 24 moved.
+- What a device is stays as it was: a source address. A device with several IPv6 addresses counts as several and can use
+  several members. A device keeps its member while it has a connection or a UDP flow open and for `balance_idle` after, so
+  one that is never silent stays on the member it moved to when its own had failed.
+
+#### 1034 urltest: the balance spreads the devices evenly over servers whose names differ at the end
+`balance-spread` · since r36 · [patch](../patches/v1.14/1034-urltest-the-balance-spreads-the-devices-evenly-over-.patch)
+- The member of a device is the one whose tag has the highest score with its address (rendezvous hashing, FNV-1a 64 over
+  both). FNV-1a multiplies once after the last byte, so tags that differ in their last character only have sums close to
+  each other, and the scores of a device went together: of the 253 addresses of 192.168.1.0/24 NL-1, NL-2 and NL-3
+  got 126, 64 and 63, and of DE-01 to DE-16 seven got none. When NL-2 went, all of its devices went to NL-3.
+- The sum now goes through the finalizer of SplitMix64: 86, 88 and 79. Over 256 networks of 192.168.0.0/16 and ten sets
+  of tags the counts are those of a fair draw (chi-square), as with SHA-256. Two members were split exactly in half by
+  accident; a fair draw gives the larger one 133 of 253 on average.
+- The formula decides which member a device has, so another one moves devices, once. This one came with 1033, when they
+  move anyway. The test holds the members of thirteen addresses, computed outside of Go.
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -2178,6 +2211,8 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `cachefile-check` | 1030 | a damaged or cut cache file is replaced at the start |
 | `srs-checksum` | 1031 | the checksum of a binary rule-set is compared |
 | `doh-answer-size` | 1032 | an answer over HTTPS or HTTP/3 of at most 65535 bytes |
+| `balance-source` | 1033 | the mode `balance` tells the devices apart when the router asks it for a member |
+| `balance-spread` | 1034 | the devices of a balance spread evenly over members whose tags differ at the end |
 
 ## Retired numbers
 

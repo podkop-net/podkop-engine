@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 22:06:49 +0300
+Subject: [PATCH] route: the group that spreads the devices is told the address
+ a connection comes from
+
+A URL test in the mode balance gives each device, that is each source address, a server of its own. Since r31 the
+router asks the group for the server of a connection when it routes it (resolveConnection), so that the records name
+the server the connection really uses. The context it asked with held no address: tproxy, redirect, mixed and direct
+hand the router a context without the metadata of the connection, and the connection manager puts them in only for
+the dial, when the server is chosen already. The balance then read an empty address, took all devices of the house for one
+and gave them all one server, over TCP and UDP. That server followed from the names alone and need not be the
+fastest, the status counted one device, and when it failed the whole house moved at once.
+
+The two calls, one for TCP and one for UDP, hand the metadata over now. Twelve devices behind tproxy and behind the
+mixed inbound, 4 requests each: with r30 48 of 48 went to the server the address falls on, with r31 to r35 12 of 48,
+all of them to one server, with this change 48 of 48.
+
+Tests: a router asks a group that reads the address where the balance reads it, for TCP and UDP of three
+devices, one of them with an IPv6 address; a whole box with a mixed inbound, whose twelve devices go over TCP and UDP to
+the member their address falls on. Both fail without the change, and both fail with only one of the two calls changed.
+The tests of the balance so far hand the address in themselves and did not see it.
+
+Pdk-Feature: balance-source
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1033
+---
+ protocol/group/urltestgroup/export_test.go    |   4 +
+ .../urltestgroup/urltest_balance_box_test.go  | 158 ++++++++++++++++++
+ route/choice.go                               |   3 +-
+ route/choice_source_test.go                   | 100 +++++++++++
+ route/route.go                                |   4 +-
+ 5 files changed, 266 insertions(+), 3 deletions(-)
+ create mode 100644 protocol/group/urltestgroup/export_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_balance_box_test.go
+ create mode 100644 route/choice_source_test.go
+
+diff --git a/protocol/group/urltestgroup/export_test.go b/protocol/group/urltestgroup/export_test.go
+new file mode 100644
+index 000000000..3127fc2cd
+--- /dev/null
++++ b/protocol/group/urltestgroup/export_test.go
+@@ -0,0 +1,4 @@
++package urltestgroup
++
++// Rendezvous is rendezvous for the tests that make a whole box, which this package cannot (urltest_box_test.go).
++var Rendezvous = rendezvous
+diff --git a/protocol/group/urltestgroup/urltest_balance_box_test.go b/protocol/group/urltestgroup/urltest_balance_box_test.go
+new file mode 100644
+index 000000000..ab45c0b7a
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_balance_box_test.go
+@@ -0,0 +1,158 @@
++package urltestgroup_test
++
++import (
++	"bufio"
++	"context"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/protocol/group/urltestgroup"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// memberTracker keeps, by network and source address, the last outbound of the chain of a connection.
++type memberTracker struct {
++	adapter.ConnectionTracker
++	access  sync.Mutex
++	members map[string]string
++}
++
++func (r *memberTracker) keep(network string, metadata adapter.InboundContext) {
++	r.access.Lock()
++	defer r.access.Unlock()
++	r.members[network+" "+metadata.Source.AddrString()] = metadata.OutboundChain[len(metadata.OutboundChain)-1].Tag()
++}
++
++func (r *memberTracker) member(network string, source string) string {
++	r.access.Lock()
++	defer r.access.Unlock()
++	return r.members[network+" "+source]
++}
++
++func (r *memberTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) net.Conn {
++	r.keep(N.NetworkTCP, metadata)
++	return conn
++}
++
++func (r *memberTracker) RoutedPacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) N.PacketConn {
++	r.keep(N.NetworkUDP, metadata)
++	return conn
++}
++
++// The balance of a box spreads the devices behind an inbound: the TCP and the UDP of each go by the
++// member its address falls on (rendezvous). The tests of the balance alone hand the address in
++// themselves (sourceContext) and pass while the router asks the group without it.
++func TestBoxBalancesByTheDevice(t *testing.T) {
++	loopback, err := net.Listen("tcp", "127.0.0.2:0")
++	if err != nil {
++		t.Skip("the loopback is no /8 here: ", err)
++	}
++	require.NoError(t, loopback.Close())
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.WriteHeader(http.StatusNoContent)
++	}))
++	t.Cleanup(server.Close)
++	packets, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	t.Cleanup(func() { packets.Close() })
++	free, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	proxy := free.Addr().String()
++	require.NoError(t, free.Close())
++	instance, err := newGroupBox(t, fmt.Sprintf(`{
++		"log": {"disabled": true},
++		"inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": %d}],
++		"outbounds": [
++			{"type": "urltest", "tag": "g", "outbounds": ["a", "b", "c"], "url": %q, "download_url": "", "tolerance": 5000, "mode": "balance", "loss_url": %q},
++			{"type": "direct", "tag": "a"},
++			{"type": "direct", "tag": "b"},
++			{"type": "direct", "tag": "c"}
++		],
++		"route": {"final": "g"}
++	}`, free.Addr().(*net.TCPAddr).Port, server.URL, server.URL))
++	require.NoError(t, err)
++	t.Cleanup(func() { instance.Close() })
++	tracker := &memberTracker{members: make(map[string]string)}
++	instance.Router().AppendTracker(tracker)
++	require.NoError(t, instance.Start())
++	var members []adapter.Outbound
++	for _, tag := range []string{"a", "b", "c"} {
++		member, loaded := instance.Outbound().Outbound(tag)
++		require.True(t, loaded)
++		members = append(members, member)
++	}
++	outbound, loaded := instance.Outbound().Outbound("g")
++	require.True(t, loaded)
++	group := outbound.(*urltestgroup.URLTest)
++
++	dial := func(source string) net.Conn {
++		dialer := net.Dialer{Timeout: 5 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(source)}}
++		conn, dialErr := dialer.Dial("tcp", proxy)
++		require.NoError(t, dialErr, source)
++		require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
++		return conn
++	}
++	connect := func(source string) {
++		conn := dial(source)
++		defer conn.Close()
++		target := server.Listener.Addr().String()
++		fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
++		response, readErr := http.ReadResponse(bufio.NewReader(conn), nil)
++		require.NoError(t, readErr)
++		require.Equal(t, http.StatusOK, response.StatusCode)
++	}
++	// a packet through the proxy: UDP ASSOCIATE of SOCKS5, then one datagram with the header of it
++	send := func(source string) {
++		conn := dial(source)
++		defer conn.Close()
++		_, writeErr := conn.Write([]byte{5, 1, 0})
++		require.NoError(t, writeErr)
++		_, readErr := io.ReadFull(conn, make([]byte, 2))
++		require.NoError(t, readErr)
++		_, writeErr = conn.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0})
++		require.NoError(t, writeErr)
++		reply := make([]byte, 10)
++		_, readErr = io.ReadFull(conn, reply)
++		require.NoError(t, readErr)
++		require.Equal(t, []byte{5, 0, 0, 1}, reply[:4])
++		device, listenErr := net.ListenPacket("udp", source+":0")
++		require.NoError(t, listenErr)
++		defer device.Close()
++		target := packets.LocalAddr().(*net.UDPAddr)
++		packet := append([]byte{0, 0, 0, 1}, target.IP.To4()...)
++		packet = append(binary.BigEndian.AppendUint16(packet, uint16(target.Port)), "device"...)
++		_, writeErr = device.WriteTo(packet, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(binary.BigEndian.Uint16(reply[8:]))})
++		require.NoError(t, writeErr)
++		require.Eventually(t, func() bool { return tracker.member(N.NetworkUDP, source) != "" }, 5*time.Second, 5*time.Millisecond, source)
++	}
++	// a device of no matter brings the group into use, until its balance has the three
++	require.Eventually(t, func() bool {
++		connect("127.0.0.200")
++		return len(group.Balance()) == 3
++	}, 10*time.Second, 50*time.Millisecond)
++
++	used := make(map[string]bool)
++	for i := 2; i < 14; i++ {
++		source := fmt.Sprint("127.0.0.", i)
++		member := urltestgroup.Rendezvous(source, members).Tag()
++		used[member] = true
++		connect(source)
++		// the inbound answers the CONNECT before the connection is routed
++		require.Eventually(t, func() bool { return tracker.member(N.NetworkTCP, source) != "" }, 5*time.Second, 5*time.Millisecond, source)
++		assert.Equal(t, member, tracker.member(N.NetworkTCP, source), "TCP of %s", source)
++		send(source)
++		assert.Equal(t, member, tracker.member(N.NetworkUDP, source), "UDP of %s", source)
++	}
++	require.Len(t, used, 3, "the twelve devices have to fall on all three")
++}
+diff --git a/route/choice.go b/route/choice.go
+index 64b324c6b..b7efe8c85 100644
+--- a/route/choice.go
++++ b/route/choice.go
+@@ -14,7 +14,8 @@ import (
+ // asked for the outbound of this one, where resolveOutbound takes what the group shows as
+ // selected: the chain, which the records of the connection are made of, then names the
+ // outbound the connection is dialed through. The context returned carries the choice to the
+-// dial through the group.
++// dial through the group. ctx holds the metadata of the connection (adapter.WithContext): a group
++// that balances chooses by its source address. The inbounds hand the router a context without it.
+ func resolveConnection(ctx context.Context, outbound adapter.Outbound, network string) (context.Context, []adapter.Outbound, error) {
+ 	chain := []adapter.Outbound{outbound}
+ 	for {
+diff --git a/route/choice_source_test.go b/route/choice_source_test.go
+new file mode 100644
+index 000000000..4a5941051
+--- /dev/null
++++ b/route/choice_source_test.go
+@@ -0,0 +1,100 @@
++package route
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// sourceURLTest is a URL test that spreads the devices, as the mode balance does: the member of a
++// connection is the one of its source address, read where the balance reads it, in the context
++// ChooseOutbound is called with. A connection whose address it does not find goes to shared.
++type sourceURLTest struct {
++	fakeURLTest
++	members map[netip.Addr]adapter.Outbound
++	shared  adapter.Outbound
++}
++
++func (g sourceURLTest) ChooseOutbound(ctx context.Context, network string) (context.Context, adapter.Outbound) {
++	if metadata := adapter.ContextFrom(ctx); metadata != nil {
++		if member, loaded := g.members[metadata.Source.Addr.Unmap()]; loaded {
++			return ctx, member
++		}
++	}
++	return ctx, g.shared
++}
++
++// chainRecorder is the connection manager of a router: it keeps the chain of each connection.
++type chainRecorder struct {
++	adapter.ConnectionManager
++	chains map[string][]adapter.Outbound
++}
++
++func (r *chainRecorder) NewConnection(ctx context.Context, this N.Dialer, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.chains[N.NetworkTCP+" "+metadata.Source.AddrString()] = metadata.OutboundChain
++	conn.Close()
++}
++
++func (r *chainRecorder) NewPacketConnection(ctx context.Context, this N.Dialer, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
++	r.chains[N.NetworkUDP+" "+metadata.Source.AddrString()] = metadata.OutboundChain
++	conn.Close()
++}
++
++// The router asks a group that chooses the outbound of each connection with the source address of
++// the connection in the context, for TCP and for UDP: without it a URL test in the mode balance takes
++// all devices of the LAN for one (balanceKey), and all of them share one server. The context an
++// inbound gives the router holds no address (tproxy, mixed, redirect, direct); the connection manager
++// puts it in for the dial, after the group has chosen.
++func TestRoutedConnectionChosenByItsSource(t *testing.T) {
++	first, second, shared := fakeOutbound{typ: "vless"}, fakeOutbound{typ: "trojan"}, fakeOutbound{typ: "shadowsocks"}
++	devices := map[string]adapter.Outbound{"192.168.1.2": first, "192.168.1.3": second, "fd00::2": second}
++	members := make(map[netip.Addr]adapter.Outbound)
++	for address, member := range devices {
++		members[netip.MustParseAddr(address)] = member
++	}
++	group := sourceURLTest{fakeURLTest{fakeGroup{fakeOutbound{typ: "urltest"}, shared}}, members, shared}
++	selector := fakeSelector{fakeGroup{fakeOutbound{typ: "selector"}, group}}
++	var _ adapter.OutboundChooser = group
++	for _, test := range []struct {
++		name   string
++		groups []adapter.Outbound
++	}{
++		{"URL test", []adapter.Outbound{group}},
++		{"URL test in a selector", []adapter.Outbound{selector, group}},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			router, output := newLoggedRouter(t)
++			router.dnsTransport = fakeDNSTransportManager{}
++			router.dns = fakeDNSRouter{}
++			router.outbound = finalOutboundManager{final: test.groups[0]}
++			recorder := &chainRecorder{chains: make(map[string][]adapter.Outbound)}
++			router.connection = recorder
++			for address := range devices {
++				metadata := adapter.InboundContext{
++					Inbound:     "tproxy-in",
++					Source:      M.SocksaddrFrom(netip.MustParseAddr(address), 40000),
++					Destination: M.ParseSocksaddr("203.0.113.5:443"),
++				}
++				conn, peer := net.Pipe()
++				router.RouteConnectionEx(context.Background(), conn, metadata, nil)
++				peer.Close()
++				router.RoutePacketConnectionEx(context.Background(), closedPacketConn{}, metadata, nil)
++			}
++			for address, member := range devices {
++				for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
++					chain := recorder.chains[network+" "+address]
++					require.Len(t, chain, len(test.groups)+1, output.String())
++					assert.Equal(t, member.Type(), chain[len(chain)-1].Type(), "%s of %s: not the server of this device", network, address)
++				}
++			}
++		})
++	}
++}
+diff --git a/route/route.go b/route/route.go
+index a44358fff..10f432dc0 100644
+--- a/route/route.go
++++ b/route/route.go
+@@ -151,7 +151,7 @@ func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata ad
+ 		selectedOutbound = r.outbound.Default()
+ 	}
+ 	// podkop-engine: the outbound of this connection, chosen once (choice.go)
+-	ctx, chain, err := resolveConnection(ctx, selectedOutbound, N.NetworkTCP)
++	ctx, chain, err := resolveConnection(adapter.WithContext(ctx, &metadata), selectedOutbound, N.NetworkTCP)
+ 	if err != nil {
+ 		buf.ReleaseMulti(buffers)
+ 		return err
+@@ -330,7 +330,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
+ 		selectedOutbound = r.outbound.Default()
+ 	}
+ 	// podkop-engine: the outbound of this connection, chosen once (choice.go)
+-	ctx, chain, err := resolveConnection(ctx, selectedOutbound, N.NetworkUDP)
++	ctx, chain, err := resolveConnection(adapter.WithContext(ctx, &metadata), selectedOutbound, N.NetworkUDP)
+ 	if err != nil {
+ 		N.ReleaseMultiPacketBuffer(packetBuffers)
+ 		return err
+-- 
+2.53.0
+

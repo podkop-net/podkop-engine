@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 22:09:24 +0300
+Subject: [PATCH] urltest: the balance spreads the devices evenly over servers
+ whose names differ at the end
+
+The server of a device is the one whose name has the highest score with the address of the device, FNV-1a 64 over
+both. FNV-1a multiplies once after the last byte, by 2^40 + 435. Names that differ in their last character only,
+NL-1, NL-2, NL-3, then have sums that differ by a small multiple of that, and the scores of a device do not compete
+fairly: of the 253 addresses of 192.168.1.0/24 the three got 126, 64 and 63, and in a balance of DE-01 to DE-16 seven
+servers got no device and one got 64. When NL-2 went, all of its devices went to NL-3. This has been so since the
+balance came.
+
+The sum goes through the finalizer of SplitMix64 now, two multiplications and three shifts. NL-1 to NL-3 get 86, 88 and
+79 of the 253 addresses, and over the 256 networks 192.168.0.0/24 to 192.168.255.0/24 and ten sets of names the counts are
+those of a fair draw, as with SHA-256 in place of the two (chi-square). Two servers were split exactly in half by
+accident and are split as a fair draw splits them now. What rendezvous hashing gives stays: a device has the same
+server after a restart, and only the devices of a server that comes or goes move.
+
+With another formula devices change their server, once. It comes in the release that tells the balance the address of
+a device again (1033), after which they move anyway: from the one server all had since r31.
+
+Tests: the spread of a /24 over 3 and 16 servers whose names differ at the end, within three standard deviations of a fair
+draw, also after each of the servers has gone, with no other device moved; the server of thirteen addresses, computed
+outside of Go, so that no change of the formula goes unseen. Both fail without the change.
+
+Pdk-Feature: balance-spread
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1034
+---
+ .../group/urltestgroup/urltest_balance.go     | 18 +++-
+ .../urltestgroup/urltest_balance_test.go      | 85 +++++++++++++++++++
+ 2 files changed, 101 insertions(+), 2 deletions(-)
+ create mode 100644 protocol/group/urltestgroup/urltest_balance_test.go
+
+diff --git a/protocol/group/urltestgroup/urltest_balance.go b/protocol/group/urltestgroup/urltest_balance.go
+index 1ea579bbb..a6cdbc078 100644
+--- a/protocol/group/urltestgroup/urltest_balance.go
++++ b/protocol/group/urltestgroup/urltest_balance.go
+@@ -254,7 +254,10 @@ func balanceKey(ctx context.Context) string {
+ 	return ""
+ }
+ 
+-// rendezvous is the member of the members the key falls on.
++// rendezvous is the member of the members the key falls on: the one whose tag has the highest
++// score with the key. It depends on nothing but the key and the tags, so a device has its member again
++// after a restart, and a member that comes or goes moves only its own devices. Another score moves
++// devices in every house, once: it is changed for a reason only.
+ func rendezvous(key string, members []adapter.Outbound) adapter.Outbound {
+ 	var (
+ 		best      adapter.Outbound
+@@ -265,13 +268,24 @@ func rendezvous(key string, members []adapter.Outbound) adapter.Outbound {
+ 		hash.Write([]byte(key))
+ 		hash.Write([]byte{0})
+ 		hash.Write([]byte(member.Tag()))
+-		if score := hash.Sum64(); best == nil || score > bestScore {
++		if score := mixed(hash.Sum64()); best == nil || score > bestScore {
+ 			best, bestScore = member, score
+ 		}
+ 	}
+ 	return best
+ }
+ 
++// mixed lets every bit of a sum change every bit of the score: it is the finalizer of SplitMix64.
++// FNV-1a multiplies once after the last byte, by 2^40 + 435, so tags that differ in their last
++// character only, as the servers of a source mostly do, have sums that differ by a small multiple of
++// that. The scores of a device then went together, and the devices were not spread evenly: of the 253
++// addresses of a home network NL-1, NL-2 and NL-3 got 126, 64 and 63, and of DE-01 to DE-16 some got none.
++func mixed(sum uint64) uint64 {
++	sum = (sum ^ sum>>30) * 0xbf58476d1ce4e5b9
++	sum = (sum ^ sum>>27) * 0x94d049bb133111eb
++	return sum ^ sum>>31
++}
++
+ // balanced chooses the member a connection of the network goes by, and returns what to
+ // call when the connection is closed; nil when the balance has no member for it.
+ func (g *URLTestGroup) balanced(ctx context.Context, network string) (adapter.Outbound, func()) {
+diff --git a/protocol/group/urltestgroup/urltest_balance_test.go b/protocol/group/urltestgroup/urltest_balance_test.go
+new file mode 100644
+index 000000000..33890ea4d
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_balance_test.go
+@@ -0,0 +1,85 @@
++package urltestgroup
++
++import (
++	"fmt"
++	"math"
++	"slices"
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	C "github.com/sagernet/sing-box/constant"
++
++	"github.com/stretchr/testify/require"
++)
++
++func taggedMembers(tags ...string) []adapter.Outbound {
++	var members []adapter.Outbound
++	for _, tag := range tags {
++		members = append(members, newTestMember(C.TypeSOCKS, tag, dialWorking))
++	}
++	return members
++}
++
++func numberedTags(format string, count int) []string {
++	var tags []string
++	for i := 1; i <= count; i++ {
++		tags = append(tags, fmt.Sprintf(format, i))
++	}
++	return tags
++}
++
++// The devices of a home network are spread evenly over servers whose names differ in the last
++// character only: each server gets its share of the 253 addresses, give or take three standard deviations
++// of a fair draw. When a server goes, its devices and no others move, and the rest shares them.
++func TestRendezvousSpreadsNumberedNames(t *testing.T) {
++	const devices = 253
++	for _, tags := range [][]string{
++		numberedTags("NL-%d", 3),
++		numberedTags("Germany %d", 3),
++		numberedTags("NL-%d", maxBalanceSize),
++		numberedTags("DE-%02d", maxBalanceSize),
++	} {
++		t.Run(fmt.Sprint(tags[0], " to ", len(tags)), func(t *testing.T) {
++			spread := func(members []adapter.Outbound) (map[string]string, map[string]int) {
++				given, counts := make(map[string]string), make(map[string]int)
++				for i := 2; i < 2+devices; i++ {
++					source := fmt.Sprint("192.168.1.", i)
++					given[source] = rendezvous(source, members).Tag()
++					counts[given[source]]++
++				}
++				share := 1 / float64(len(members))
++				allowed := 3 * math.Sqrt(devices*share*(1-share))
++				for _, member := range members {
++					require.InDelta(t, devices*share, counts[member.Tag()], allowed, "%s of %v", member.Tag(), counts)
++				}
++				return given, counts
++			}
++			members := taggedMembers(tags...)
++			given, _ := spread(members)
++			for i, gone := range members {
++				left, _ := spread(slices.Delete(slices.Clone(members), i, i+1))
++				for source, member := range given {
++					if member != gone.Tag() {
++						require.Equal(t, member, left[source], "%s moved when %s went", source, gone.Tag())
++					}
++				}
++			}
++		})
++	}
++}
++
++// The member an address falls on stays the same from one release to the next: another formula gives the
++// devices of every house another server, and the sites they are logged in to see another address. The
++// values are computed outside of Go; the order of the members does not matter.
++func TestRendezvousStays(t *testing.T) {
++	members := taggedMembers("NL-1", "NL-2", "NL-3")
++	for source, member := range map[string]string{
++		"192.168.1.2": "NL-2", "192.168.1.3": "NL-1", "192.168.1.4": "NL-1", "192.168.1.5": "NL-3",
++		"192.168.1.6": "NL-2", "192.168.1.7": "NL-2", "192.168.1.8": "NL-2", "192.168.1.9": "NL-2",
++		"192.168.1.10": "NL-2", "192.168.1.11": "NL-1", "192.168.1.12": "NL-2", "192.168.1.13": "NL-2",
++		"fd00::2": "NL-2",
++	} {
++		require.Equal(t, member, rendezvous(source, members).Tag(), source)
++		require.Equal(t, member, rendezvous(source, []adapter.Outbound{members[2], members[0], members[1]}).Tag(), source)
++	}
++}
+-- 
+2.53.0
+

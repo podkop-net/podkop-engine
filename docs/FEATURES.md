@@ -7,7 +7,8 @@ the environment of the init script, options of the sing-box JSON configuration a
 tools. Fixes and changes that need no configuration are in [CHANGELOG.md](../CHANGELOG.md), each
 patch is in [PATCHES.md](PATCHES.md).
 
-"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.11-r35`).
+"Since rN" names the podkop-engine release. Everything here is on the 1.14 line (`v1.14.11-r36`, not
+released yet).
 The 1.13 line is no longer built (last release `v1.13.21-r18`); the 1.12 line has only the REALITY
 and uTLS patches. The 1.14 line had no r3 and r4: what they brought reached 1.14 in r5. sing-box
 without these patches refuses the JSON options below (for example `json: unknown field …`); a program that
@@ -689,7 +690,10 @@ verdict is kept with the test results of the member (`urltest.UDPResult`).
   member pays much less at short RTTs: 1 % costs ×1.03 at 20 ms, ×1.44 at 100 ms).
 - `balance`: connections are spread by source address over at most `balance_size` best members
   (within `tolerance`, loss not above `loss_threshold`). A device stays on its member, leaves it at
-  once when it fails, and is spread again after `balance_idle` without connections.
+  once when it fails, and is spread again after `balance_idle` without connections. A device is a source
+  address: one with several IPv6 addresses counts as several. From r31 to r35 all devices got one and the
+  same member; since r36 each has its own again, and members whose tags differ only at the end (NL-1, NL-2)
+  get even shares.
 
 The probes run while the group carries connections (since r29): a group that is the fallback of
 another downloads nothing while the outbounds of that group answer. Its first choice goes by delay.
@@ -908,7 +912,7 @@ The last line of `sing-box version` (since r11) names what this build adds that 
 script may depend on: `urltest.fallbacks` and `urltest.download_url` (the options since r10),
 `transport.xhttp`, `tools.decode-link`, since r13 `tls.utls-fallback`, and since r28
 `dialer.finalmask`, `tls.certificate_sha256` and `tls.certificate_server_name`. A name is never removed
-and never changes its meaning; podkop does not write an option whose name is missing. r35 adds no name. Options
+and never changes its meaning; podkop does not write an option whose name is missing. r35 and r36 add no name. Options
 without a name are told by the version (`-pdk-rN`).
 
 Neither package has the API service. `podkop-engine` also has no `sing-box tools networkquality`,

@@ -8,6 +8,13 @@ previous release and what it means for a user; a line is named only where a chan
 line. What each patch does: [docs/PATCHES.md](docs/PATCHES.md); the options: [docs/FEATURES.md](docs/FEATURES.md);
 full notes and packages: [GitHub releases](https://github.com/podkop-net/podkop-engine/releases).
 
+## r36 — not released
+
+sing-box 1.14.11
+
+- **urltest:** **the mode `balance` spreads the devices of the house over the servers again. From r31 to r35 all of them used one and the same server.** It need not have been the fastest one, the status counted one device, and when that server failed all devices moved at once while the others had stood idle. The engine chose the server of a connection before it told the group which device the connection came from. Now each device has a server of its own again, the same one for its TCP and its UDP. In containers, 24 devices with IPv4 and IPv6 through the transparent and the `mixed` proxy: with r35 all of them on one of three servers; with r36 8, 9 and 7 devices on the three, and when one server stopped only its 7 devices moved. **After the update devices change their server, once:** about half of them with two servers, about two of three with three. A device that was silent for five minutes can get another server later too: with more than three servers when others have become the best, with two or three when one has become slower than the best by more than `tolerance`. So a site that ties a login to an address may ask to sign in again. The modes `fastest` (the default) and `loss` are not touched.
+- **urltest:** in the mode `balance` servers whose names differ only at the end, such as NL-1, NL-2 and NL-3, get even shares of the devices. Of the 253 addresses of a home network they got 126, 64 and 63, now 86, 88 and 79; of sixteen servers named like that seven got no device at all, and now each gets some. For this the formula that gives a device its server is another one, so a device can have another server than with r30 and before.
+
 ## r35 — 2026-12-24
 
 sing-box 1.14.11
