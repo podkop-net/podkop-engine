@@ -2,7 +2,8 @@
 # The patch numbers the docs name (docs/PATCHES.md, "Retired numbers"): a number is a file of patches/, or it went out and
 # the table says where to. Only the changelogs, which tell the past, and that table may name a retired one.
 #   scripts/check-numbers.sh
-# Also: PATCHES.md links every patch of 1.14 and no file that is not there; no retired number is a file again.
+# Also: PATCHES.md links every patch of 1.14 and no file that is not there; no retired number is a file again; the pages
+# name as many patches as there are files.
 set -eu
 cd "$(dirname "$0")/.."
 # the numbers of the series of r25 to r34, and no other four digits that begin with 0; a new number is from 1001 on, which
@@ -36,5 +37,17 @@ for link in $(grep -oE '\.\./patches/v[0-9.]+/[^)]*\.patch' $page | sort -u); do
   [ -f "docs/$link" ] || bad "$page: no file $link"
 done
 for n in $files; do grep -q "(\.\./patches/v1\.14/$n-" $page || bad "$page: no entry links the patch $n"; done
+# how many they are, in each place that says it: the page | a basic regular expression, the number in its group
+count=$(echo $files | wc -w)
+while IFS='|' read -r f text; do
+  said=$(sed -n "s@^.*$text.*\$@\1@p" "$f")
+  [ -n "$said" ] || { bad "$f: no \"$text\", which names the number of patches"; continue; }
+  [ "$said" = "$count" ] || bad "$f: $(echo $said) patches, but patches/v1.14 has $count"
+done << 'EOF'
+README.md|(sing-box 1\.14\.[0-9]*, \([0-9]*\) patches)
+README.ru.md|(sing-box 1\.14\.[0-9]*, \([0-9]*\) патч[^)]*)
+docs/PATCHES.md|plus the \([0-9]*\) patches of `patches/v1\.14`
+docs/PATCHES.md|## 1\.14\.[0-9]* — \([0-9]*\) patches
+EOF
 [ $status = 0 ] && echo "$(echo $files | wc -w) patches, $(echo $retired | wc -w) retired numbers; every number in the docs is known"
 exit $status
