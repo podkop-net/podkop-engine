@@ -693,7 +693,8 @@ verdict is kept with the test results of the member (`urltest.UDPResult`).
   once when it fails, and is spread again after `balance_idle` without connections. A device is a source
   address: one with several IPv6 addresses counts as several. From r31 to r35 all devices got one and the
   same member; since r36 each has its own again, and members whose tags differ only at the end (NL-1, NL-2)
-  get even shares.
+  get even shares. With `udp_test`, while the UDP of its member does not get through, the UDP of a device goes by
+  another member of the balance and its TCP stays (since r36 for a device in use too).
 
 The probes run while the group carries connections (since r29): a group that is the fallback of
 another downloads nothing while the outbounds of that group answer. Its first choice goes by delay.

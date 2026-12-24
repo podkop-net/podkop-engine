@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 22:50:22 +0300
+Subject: [PATCH] urltest: the UDP of a device in a balance goes past a server
+ whose UDP does not get through
+
+A device keeps the server it was given while it has connections, and kept it for UDP too when the UDP test
+(udp_test) had found that no UDP gets through that server. The balance leaves such a server out for UDP, but only a
+device that was given its server anew saw it: a device in use, which is most of them, went on without UDP. The silent flows
+were closed so that the next datagram would go by another server (0905), and it went by the same one again.
+
+With r31 to r35 this showed only when the one server all devices had was the one without UDP. Now that each
+device has a server of its own again (1033), one server in the balance that passes TCP only takes the UDP of its share of
+the house: calls, games and QUIC.
+
+A new UDP connection of such a device goes by another server of the balance now, always the same one while the servers
+stay, as it does when its server carries no UDP at all. Its TCP and the server it was given are not touched, and its
+UDP is back there once a test has passed. When the UDP of no server gets through, it goes with TCP as before.
+
+The built engine, 24 devices that ask over TCP and UDP once a second, the UDP of one of three servers cut: with r35, whose
+one server was another, no request failed; with 1033 and 1034 alone the 8 devices of that server had no UDP for the
+120 s of the run, 464 requests; with this change they had it again after 13 s, the time of the test.
+
+Pdk-Feature: balance-udp-down
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1035
+---
+ .../group/urltestgroup/urltest_balance.go     | 12 ++++-
+ .../urltestgroup/urltest_balance_test.go      | 52 +++++++++++++++++++
+ 2 files changed, 62 insertions(+), 2 deletions(-)
+
+diff --git a/protocol/group/urltestgroup/urltest_balance.go b/protocol/group/urltestgroup/urltest_balance.go
+index a6cdbc078..9759201ae 100644
+--- a/protocol/group/urltestgroup/urltest_balance.go
++++ b/protocol/group/urltestgroup/urltest_balance.go
+@@ -352,9 +352,10 @@ func (g *URLTestGroup) balanceChoose(ctx context.Context, network string) (adapt
+ 		(device.active > 0 || now.Sub(device.last) < g.loss.balanceIdle)
+ 	member := device.member
+ 	switch {
+-	case keep && slices.Contains(member.Network(), network):
++	case keep && slices.Contains(member.Network(), network) && !(network == N.NetworkUDP && g.udpPassedOver(member, members)):
+ 	case keep:
+-		// its member carries no UDP: this connection goes by another, the device keeps its own
++		// its member carries no UDP, or none gets through it: this connection goes by another, the
++		// device keeps its own
+ 		member = rendezvous(key, members)
+ 	default:
+ 		member = rendezvous(key, members)
+@@ -364,6 +365,13 @@ func (g *URLTestGroup) balanceChoose(ctx context.Context, network string) (adapt
+ 	return member, b, device
+ }
+ 
++// udpPassedOver tells whether the member a device keeps carries no UDP of it now: its UDP does not
++// get through (urltest_udp.go), and members, those of the balance for UDP, are without it, as they
++// are while the UDP of another gets through.
++func (g *URLTestGroup) udpPassedOver(member adapter.Outbound, members []adapter.Outbound) bool {
++	return len(g.udpServers) > 0 && !slices.Contains(members, member) && g.udpDown(group.RealTag(member, N.NetworkUDP))
++}
++
+ // hold counts a connection of the device, and returns what to call when it is closed.
+ func (b *balancer) hold(device *balanceDevice) func() {
+ 	b.access.Lock()
+diff --git a/protocol/group/urltestgroup/urltest_balance_test.go b/protocol/group/urltestgroup/urltest_balance_test.go
+index 33890ea4d..fa20af9c5 100644
+--- a/protocol/group/urltestgroup/urltest_balance_test.go
++++ b/protocol/group/urltestgroup/urltest_balance_test.go
+@@ -5,9 +5,13 @@ import (
+ 	"math"
+ 	"slices"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
+ 	C "github.com/sagernet/sing-box/constant"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
+ 
+ 	"github.com/stretchr/testify/require"
+ )
+@@ -83,3 +87,51 @@ func TestRendezvousStays(t *testing.T) {
+ 		require.Equal(t, member, rendezvous(source, []adapter.Outbound{members[2], members[0], members[1]}).Tag(), source)
+ 	}
+ }
++
++// A device keeps its member while it is busy, and its UDP goes by another while that of its member
++// does not get through. Before, the member was kept for UDP too: the devices on a server that passes
++// TCP only had no UDP for as long as they were in use.
++func TestBalanceUDPOfAMemberThatIsDown(t *testing.T) {
++	_, group := newModeGroup(t, modeBalance, taggedMembers("a", "b", "c"), map[string]uint16{"a": 100, "b": 110, "c": 120}, func(group *URLTestGroup) {
++		group.udpServers = []M.Socksaddr{M.ParseSocksaddr("192.0.2.53:53")}
++	})
++	group.loss.balanceIdle = time.Hour
++	goes := func(network string, source string) string {
++		member, _, _ := group.balanceChoose(sourceContext(source), network)
++		require.NotNil(t, member)
++		return member.Tag()
++	}
++	own := make(map[string]string)
++	for i := range 30 {
++		source := fmt.Sprint("10.2.0.", i+1)
++		own[source] = goes(N.NetworkTCP, source)
++	}
++	verdict := func(passed bool, tags ...string) {
++		for _, tag := range tags {
++			group.history.StoreUDPResult(tag, urltest.UDPResult{At: time.Now(), Passed: passed})
++		}
++		settle(t, group)
++	}
++	verdict(false, "c")
++	for source, member := range own {
++		require.Equal(t, member, goes(N.NetworkTCP, source), "TCP of %s", source)
++		udp := goes(N.NetworkUDP, source)
++		if member == "c" {
++			require.NotEqual(t, "c", udp, "UDP of %s", source)
++			require.Equal(t, udp, goes(N.NetworkUDP, source), "the next UDP of %s", source)
++		} else {
++			require.Equal(t, member, udp, "UDP of %s", source)
++		}
++		require.Equal(t, member, goes(N.NetworkTCP, source), "TCP of %s after its UDP", source)
++	}
++	// the UDP of none gets through: it goes with TCP, as in a group that does not balance
++	verdict(false, "a", "b")
++	for source, member := range own {
++		require.Equal(t, member, goes(N.NetworkUDP, source), "UDP of %s with no member left", source)
++	}
++	// it is back: so is the UDP of the devices
++	verdict(true, "a", "b", "c")
++	for source, member := range own {
++		require.Equal(t, member, goes(N.NetworkUDP, source), "UDP of %s when it is back", source)
++	}
++}
+-- 
+2.53.0
+

@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r36 (not released yet; fork `b36da02f0722`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r36 (not released yet; fork `837b71f36c87`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -132,7 +132,8 @@ How the program reaches them, which decides how a change shows up:
   has the devices of each member, and one group has connections through several members at a time, so what reads the
   connections of "the server in use" (`now`) sees a part of them. A device has another member than with r30 and before
   (1034). `adapter.OutboundChooser.ChooseOutbound` gets a context with the metadata of the connection
-  (`adapter.ContextFrom`).
+  (`adapter.ContextFrom`). With `udp_test` the UDP of a device can go by another member than its TCP, while the UDP
+  of its own does not get through (1035).
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
@@ -311,7 +312,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.11-pdk-r36`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.11-pdk-b36da02f0722`) and reads both up to `-pdk-`.
+(`1.14.11-pdk-837b71f36c87`) and reads both up to `-pdk-`.
 
 ## Clash API
 

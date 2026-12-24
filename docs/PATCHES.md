@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.11` plus the 104 patches of `patches/v1.14`: the commit
-`b36da02f0722ac5941e77211f68c8a300e571d12` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.11` plus the 105 patches of `patches/v1.14`: the commit
+`837b71f36c87ce0491301314e5b30b2c1748e2b0` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -25,8 +25,8 @@ sat in the patch of another feature moved home. That step changed no byte of wha
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
 library (cronet-go), and 27 new features and corrections came, from 1001 to 1032. No release has a
-patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 and 1034 at the end and
-changes no other file, so the branch of the fork went on from the commit of r35. The next new patch is 1035.
+patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 at the end and
+changes no other file, so the branch of the fork went on from the commit of r35. The next new patch is 1036.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -40,7 +40,7 @@ changes no other file, so the branch of the fork went on from the commit of r35.
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1034 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034); same form as 05 |
+| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1035 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034), their UDP past a server that passes none (1035); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -64,7 +64,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.11 — 104 patches
+## 1.14.11 — 105 patches
 
 ### Layer 00: build
 
@@ -2103,6 +2103,24 @@ earlier run and says so.
 - The formula decides which member a device has, so another one moves devices, once. This one came with 1033, when they
   move anyway. The test holds the members of thirteen addresses, computed outside of Go.
 
+#### 1035 urltest: the UDP of a device in a balance goes past a server whose UDP does not get through
+`balance-udp-down` · since r36 · [patch](../patches/v1.14/1035-urltest-the-UDP-of-a-device-in-a-balance-goes-past-a.patch)
+- With `udp_test` (0905) the balance leaves a member whose UDP does not get through out for UDP, but a device in use
+  keeps its member and kept it for UDP too: its silent flows were closed, and its next datagram went by the same member
+  again. With r31 to r35 this showed when the one member all devices had was such a server; with 1033 alone each such
+  server of the balance would have taken the UDP of its share of the house.
+- A new UDP connection of such a device goes by another member of the balance, the same one each time while the members
+  stay, as it does when its member carries no UDP at all. Its TCP stays, and its UDP is back once a test has passed. When
+  no member's UDP gets through, UDP goes with TCP as before.
+- The built engine in containers (aarch64), 24 devices, the UDP of one of three servers cut: r35, whose one server was
+  another, lost no request; with 1033 and 1034 alone 8 devices had no UDP for the 120 s of the run; with 1035 they had it
+  again after 11 to 26 s (seven runs), up to 15 s of it the test.
+- A UDP connection that has had an answer is not watched any more (0905): one that is cut later stays with its member until a
+  new UDP connection through that member gets no answer and starts the test. In the containers none of 8 and none of 7 such
+  connections had an answer again within 200 s, and all of them had one 20 s after a device began to open new ones. With r35,
+  whose one member was cut, all 24 stayed without an answer, also after that.
+
+
 ## 1.12.25 — 2 patches
 
 The first two patches of the original series, without trailers; on 1.14 both are in 0401.
@@ -2213,6 +2231,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `doh-answer-size` | 1032 | an answer over HTTPS or HTTP/3 of at most 65535 bytes |
 | `balance-source` | 1033 | the mode `balance` tells the devices apart when the router asks it for a member |
 | `balance-spread` | 1034 | the devices of a balance spread evenly over members whose tags differ at the end |
+| `balance-udp-down` | 1035 | the UDP of a device in a balance goes by another member while that of its own does not get through |
 
 ## Retired numbers
 
