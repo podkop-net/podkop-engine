@@ -75,9 +75,9 @@ git -C "$tmp" checkout -q FETCH_HEAD
 rm -rf feeds/packages/lang/golang
 cp -a "$tmp/lang/golang" feeds/packages/lang/golang
 rm -rf "$tmp"
-# The repairs this Go does not have yet (openwrt/golang-patches): into the folder of the version the
-# feed builds with, where OpenWrt applies them to Go's sources before it builds Go. A patch that does
-# not apply, because a later Go has the repair, ends the build with "Patch failed!".
+# Our changes of Go (openwrt/golang-patches): into the folder of the version the feed builds with,
+# where OpenWrt applies them to Go's sources before it builds Go. A patch that does not apply,
+# because a later Go has the repair in it, ends the build with "Patch failed!".
 go_dir=feeds/packages/lang/golang/golang$(sed -n 's/^GO_DEFAULT_VERSION:=//p' feeds/packages/lang/golang/golang-values.mk)
 [ -f "$go_dir/Makefile" ] || { echo "lang/golang: no $go_dir for the patches of Go" >&2; exit 1; }
 mkdir -p "$go_dir/patches"
