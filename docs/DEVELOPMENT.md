@@ -13,6 +13,7 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 | `openwrt/podkop-engine/Makefile` | the package; `BUILD_VARIANT` gives `podkop-engine` (tag `podkop_slim`) and `podkop-engine-full` (`podkop_full`) |
 | `openwrt/podkop-engine/files/` | `sing-box.init` and `sing-box.conf` (from OpenWrt's `net/sing-box`), `lists-recovered` (the hook run when the lists come after a start without them), `failsafe` and `podkop-engine.init` (the failsafe service), `podkop-engine.uci-defaults` (new options after an upgrade), `config.json` (a minimal config both packages accept) |
 | `openwrt/podkop-engine/naive.pkgarchs` | the pkgarchs for which sing-box publishes cronet (NaiveProxy in `podkop-engine-full`) |
+| `openwrt/golang-patches/` | repairs of Go that the pinned Go does not have yet; `scripts/sdk-build.sh` gives them to OpenWrt's `lang/golang`, which applies them to Go's sources before it builds Go |
 | `scripts/sdk-build.sh` | the build in an OpenWrt SDK image, one or several lines |
 | `scripts/gen-matrix.py` | pkgarch → SDK image, for CI |
 | `scripts/check-fork.sh` | the fork commit equals the upstream tag plus the patches, and each copy a `replace` of the fork's `go.mod` names with a `-pdk.N` version is based on the version the fork requires (`COPY_BASES` in `versions.env` where the name does not tell it); `test/go.mod` names the same copies |
@@ -25,7 +26,7 @@ series of patches is described in [PATCHES.md](PATCHES.md), the release steps in
 | `.github/workflows/fork.yml` | `check-fork.sh` and `check-numbers.sh`, on a push or pull request that changes the patches, `versions.env`, the docs and READMEs, one of the two scripts or `fork.yml`, and as the first job of `build.yml`; then the fork's own `go test` with the tags of the packages, of podkop-engine-full and the full tags, `-race`, and under qemu-user the big-endian MIPS test of `common/probesock` and x/crypto's ChaCha20 and Poly1305 tests for 32-bit MIPS in each form; NaiveProxy in a job of its own, with cgo and cronet's library for musl as in podkop-engine-full: the program, `protocol/naive` (also for 32 bits) and the outbound against the inbound |
 
 The same Go is used for every build: `lang/golang` of openwrt/packages, pinned in `versions.env`
-(Go 1.26.12). `.ipk` packages are built in the SDK of OpenWrt 24.10, `.apk` in the SDK of 25.12;
+(Go 1.26.12), with the repairs of `openwrt/golang-patches/` (one, for MIPS alone: golang/go#82913). `.ipk` packages are built in the SDK of OpenWrt 24.10, `.apk` in the SDK of 25.12;
 the `.apk` installs on snapshot too.
 
 ## Build one architecture
