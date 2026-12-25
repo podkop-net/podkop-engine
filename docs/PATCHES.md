@@ -2090,6 +2090,9 @@ earlier run and says so.
 - What a device is stays as it was: a source address. A device with several IPv6 addresses counts as several and can use
   several members. A device keeps its member while it has a connection or a UDP flow open and for `balance_idle` after, so
   one that is never silent stays on the member it moved to when its own had failed.
+- With several members in use the balance makes more download tests than r35 when devices drop their connections with a
+  reset after small answers: in containers, 24 devices that fetched 10 KB every 10 s and dropped the connection so, for
+  240 s, 101 tests against 3.
 
 #### 1034 urltest: the balance spreads the devices evenly over servers whose names differ at the end
 `balance-spread` · since r36 · [patch](../patches/v1.14/1034-urltest-the-balance-spreads-the-devices-evenly-over-.patch)
