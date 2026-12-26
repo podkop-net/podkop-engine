@@ -368,7 +368,8 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 - **AnyTLS** (1002) uses `github.com/sagernet/sing-anytls` since r35; `github.com/anytls/sing-anytls` leaves
   the requirements of the program with `go mod tidy`.
 - **Go** 1.26.12, the `lang/golang` of openwrt/packages (`versions.env`), with `openwrt/golang-patches/`:
-  a program for MIPS built without it has a runtime whose watchdog hardly sleeps (golang/go#82913), and one
-  that goes round every 20 us under load on a router with two processors or more.
+  a program built without them has a runtime whose watchdog goes round every 20 us and more under load,
+  which takes a tenth to a quarter of the processor time of a download on a router; one for MIPS has a
+  watchdog that hardly sleeps at all (golang/go#82913).
 - The versions of `sing`, `sing-tun`, `nftables` and `netlink` the program requires end up shared
   with the engine (minimal version selection takes the higher one); nothing checks them.

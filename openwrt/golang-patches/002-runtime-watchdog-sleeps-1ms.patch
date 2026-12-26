@@ -1,0 +1,77 @@
+runtime: the watchdog sleeps 1 ms at the least with two processors or more
+
+The runtime's watchdog (sysmon) sleeps between its looks, 20 us at first and up to 10 ms when it has found nothing to do
+for a while. In a program that carries traffic it finds something every few looks, or is woken from its deep sleep and
+starts anew at 20 us, so most of its rounds are short ones. Each costs two switches of threads and the timer of the
+kernel, on the same few processors that carry the traffic.
+
+With this change a round of the watchdog comes 1 ms after the last one at the earliest. What it does stays the same: it
+ends the turn of a goroutine after 10 ms, asks the network when nobody else has for 10 ms, wakes the collector, and takes
+the processor (P) from a goroutine that sits in a system call. Only the last one needs short pauses: a P is taken by the
+second look that finds it in the same call, and calls shorter than the pause would never be seen twice. Go's own rule for
+that is kept therefore: when the first look finds a P in a system call and other work waits for a P, the second look
+follows 20 us later, once.
+
+With one P (GOMAXPROCS=1) everything stays as it was: there nobody but the watchdog lets others run while a goroutine
+sits in a short system call. On 32-bit MIPS the second look comes after 1 ms too: a round costs about 50 us there, and
+that form is what was measured on such a router.
+
+--- a/src/runtime/proc.go
++++ b/src/runtime/proc.go
+@@ -6480,6 +6480,10 @@
+ // No threads on wasm yet, so no sysmon.
+ const haveSysmon = GOARCH != "wasm"
+ 
++// sysmonWaits says that retake has just seen a P in a system call for the first time while other work
++// waited for a P (podkop). Only sysmon's thread touches it.
++var sysmonWaits bool
++
+ // Always runs without a P, so write barriers are not allowed.
+ //
+ //go:nowritebarrierrec
+@@ -6493,6 +6497,7 @@
+ 	lasttrace := int64(0)
+ 	idle := 0 // how many cycles in succession we had not wokeup somebody
+ 	delay := uint32(0)
++	second := false // podkop: this round is the second look, see below
+ 
+ 	for {
+ 		if idle == 0 { // start with 20us sleep...
+@@ -6503,7 +6508,24 @@
+ 		if delay > 10*1000 { // up to 10ms
+ 			delay = 10 * 1000
+ 		}
+-		usleep(delay)
++		// podkop: a round costs two switches of threads, and under load most rounds of 20us find nothing
++		// to do. So 1ms at the least. But a P in a system call is taken away only by the second look that
++		// finds it there, and calls shorter than the sleep would never be seen twice: when other work waited
++		// for a P at the first look (sysmonWaits, set by retake), the second one comes 20us later. With one
++		// P it stays as it was: there nobody else lets others run while a goroutine sits in a system call.
++		pause := delay
++		if gomaxprocs > 1 {
++			if delay < 1000 {
++				delay = 1000
++			}
++			pause = delay
++			second = sysmonWaits && !second
++			if second {
++				pause = 20
++			}
++			sysmonWaits = false
++		}
++		usleep(pause)
+ 
+ 		// sysmon should not enter deep sleep if schedtrace is enabled so that
+ 		// it can print that information at the right time.
+@@ -6693,6 +6715,11 @@
+ 		if syst := int64(pp.syscalltick); !sysretake && int64(pd.syscalltick) != syst {
+ 			pd.syscalltick = uint32(syst)
+ 			pd.syscallwhen = now
++			// podkop: the same test as below, whether somebody waits for this P. Not on 32-bit MIPS, where a
++			// round costs most and the plain 1ms is what was measured.
++			if goarch.IsMips|goarch.IsMipsle == 0 && (!runqempty(pp) || sched.nmspinning.Load()+sched.npidle.Load() == 0) {
++				sysmonWaits = true
++			}
+ 			thread.resume()
+ 			goto done
+ 		}
