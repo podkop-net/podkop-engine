@@ -94,16 +94,36 @@ func answers(t *testing.T, slots, n, us int) (p50, p99, longest time.Duration) {
 	return took[len(took)/2], took[len(took)*99/100], took[len(took)-1]
 }
 
-// Calls that are shorter than the watchdog's pause, more goroutines in them than Go has P. Go ends the turn of a
-// goroutine that computes after 10 ms (forcePreemptNS); who waits for one that does nothing but system calls must not
-// wait longer than that.
+// More goroutines in calls that are shorter than the watchdog's pause of 1 ms than Go has P.
+//
+// Calls of 300 us: Go ends the turn of a goroutine that computes after 10 ms (forcePreemptNS); who waits for one that does
+// nothing but system calls must not wait longer than that. A pause of 1 ms whatever the others do breaks this rule.
+//
+// Calls of 50 us keep every P busy, and only the looks of the watchdog end the turns, so half of the answers show how
+// often it looks. With Go's own pauses and with the patch it is 0.2 ms on arm64 and 0.4 to 0.5 ms on amd64, and 1.7 and
+// 6.5 ms with a pause of 1 ms and one second look behind it (measured in December 2026). Under qemu's user mode
+// (mipsle) the calls take longer: 4.4 ms with the patch and with the usleep of 001 alone, 10 to 11 ms with that pause.
 func TestQuestionBesideShortCalls(t *testing.T) {
-	for _, c := range []struct{ slots, n, us int }{{4, 8, 300}, {2, 4, 300}} {
+	half := time.Millisecond
+	if os.Getenv("QEMU") != "" {
+		half = 7 * time.Millisecond
+	}
+	for _, c := range []struct {
+		slots, n, us int
+		half, most   time.Duration // what half and what 99 of 100 answers may take, 0: no limit
+	}{
+		{4, 8, 300, 0, 10 * time.Millisecond},
+		{2, 4, 300, 0, 10 * time.Millisecond},
+		{4, 8, 50, half, 0},
+	} {
 		t.Run(fmt.Sprintf("%dP_%dx%dus", c.slots, c.n, c.us), func(t *testing.T) {
 			p50, p99, longest := answers(t, c.slots, c.n, c.us)
 			t.Logf("half of the answers within %v, 99 of 100 within %v, all within %v", p50, p99, longest)
-			if p99 > 10*time.Millisecond {
-				t.Errorf("99 of 100 answers within %v, want 10ms at the most", p99)
+			if c.half > 0 && p50 > c.half {
+				t.Errorf("half of the answers within %v, want %v at the most", p50, c.half)
+			}
+			if c.most > 0 && p99 > c.most {
+				t.Errorf("99 of 100 answers within %v, want %v at the most", p99, c.most)
 			}
 		})
 	}

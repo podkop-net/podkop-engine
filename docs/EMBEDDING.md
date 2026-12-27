@@ -370,7 +370,7 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
 - **Go** 1.26.12, the `lang/golang` of openwrt/packages (`versions.env`), with `openwrt/golang-patches/`:
   a program built without them has a runtime whose watchdog goes round every 20 us and more under load,
   which takes a tenth to a quarter of the processor time of a download over TCP on a router whose line is
-  the limit, and little or nothing where the processor is; one for MIPS has a watchdog that hardly sleeps
-  at all (golang/go#82913).
+  the limit (where the processor is, the change leaves Go's pauses as they are); one for MIPS has a
+  watchdog that hardly sleeps at all (golang/go#82913).
 - The versions of `sing`, `sing-tun`, `nftables` and `netlink` the program requires end up shared
   with the engine (minimal version selection takes the higher one); nothing checks them.

@@ -1,83 +1,54 @@
-runtime: the watchdog sleeps 1 ms at the least with two processors or more
+runtime: the watchdog sleeps 1 ms at the least while a processor is idle
 
 The runtime's watchdog (sysmon) sleeps between its looks, 20 us at first and up to 10 ms when it has found nothing to do
 for a while. In a program that carries traffic it finds something every few looks, or is woken from its deep sleep and
 starts anew at 20 us, so most of its rounds are short ones. Each costs two switches of threads and the timer of the
 kernel, on the same few processors that carry the traffic.
 
-With this change a round of the watchdog comes 1 ms after the last one at the earliest. What it does stays the same: it
-ends the turn of a goroutine after 10 ms, asks the network when nobody else has for 10 ms, wakes the collector, and takes
-the processor (P) from a goroutine that sits in a system call. Only the last one needs short pauses: a P is taken by the
-second look that finds it in the same call, and calls shorter than the pause would never be seen twice. So when the first
-look finds a P in a system call and other work waits for a P, the second look follows 20 us later, once.
+While a processor of Go (a P) is idle, or a thread is looking for work, the short rounds are of no use: whoever becomes
+runnable gets a P without the watchdog. With this change a round comes 1 ms after the last one at the earliest in that
+state. That is soon enough for everything else it does: it ends the turn of a goroutine after 10 ms, asks the network
+when nobody else has for 10 ms, and wakes the collector.
 
-That keeps Go's rule for calls of about 0.1 ms and longer, not for shorter ones. Most of those are over before the second
-look; Go's own pauses find one now and then because they look thousands of times a second, and here a second look comes
-once in 1 ms at the most. Where all P sit in such calls and more goroutines want to run than there are P, others wait
-longer than with Go's own pauses.
+While every P is busy Go's own pauses hold, because there the watchdog is what lets others run. A goroutine that goes
+from one short system call to the next, as one that carries a transfer does, keeps its P until its 10 ms are over, or
+until two looks in a row find it in the same call and the watchdog takes the P. With Go's pauses that is after about
+half a millisecond. The fewer the looks, the longer the turns, and the longer everybody else waits. An earlier form of
+this change slept 1 ms here too and looked a second time 20 us after it had seen such a call; it took a P two fifths to
+an eighth as often as Go. On two busy processors half of the answers to a small question then came within 20 ms beside
+four downloads and 37 ms beside four uploads; with Go's own pauses it is 8 and 19 ms. A pause of 100 us with every P
+busy is later too (9 and 23 ms), one of 200 us as late as the earlier form.
 
-Threads of C are a second source of such P (cgo): a thread that has called back into Go keeps its P after that, marked as
-in a system call, until the watchdog takes it, and a goroutine that the callback has woken waits in the queue of that P
-unless another P takes it. The second look serves them too.
+Go's 20 us also hold behind a round that took a P (idle == 0): the thread that got it is only starting, and until it has
+found the waiting work it counts as one that looks for some.
+
+The state is read when the pause begins. If the last idle P goes into a system call while the pause lasts, whoever
+becomes runnable then may have to wait for its end, 1 ms at the most: beside goroutines in calls of 300 us half of the
+answers come within 0.2 to 0.5 ms, with Go's own pauses within 0.1.
+
+So the change saves processor time where the line is the limit and the processors have room, and none where they have
+not.
 
 With one P (GOMAXPROCS=1) everything stays as it was: there nobody but the watchdog lets others run while a goroutine
 sits in a short system call.
 
 --- a/src/runtime/proc.go
 +++ b/src/runtime/proc.go
-@@ -6480,6 +6480,10 @@
- // No threads on wasm yet, so no sysmon.
- const haveSysmon = GOARCH != "wasm"
- 
-+// sysmonWaits says that retake has just seen a P in a system call for the first time while other work
-+// waited for a P (podkop). Only sysmon's thread touches it.
-+var sysmonWaits bool
-+
- // Always runs without a P, so write barriers are not allowed.
- //
- //go:nowritebarrierrec
-@@ -6493,6 +6497,7 @@
- 	lasttrace := int64(0)
- 	idle := 0 // how many cycles in succession we had not wokeup somebody
- 	delay := uint32(0)
-+	second := false // podkop: this round is the second look, see below
- 
- 	for {
- 		if idle == 0 { // start with 20us sleep...
-@@ -6503,7 +6508,24 @@
+@@ -6503,7 +6503,16 @@
  		if delay > 10*1000 { // up to 10ms
  			delay = 10 * 1000
  		}
 -		usleep(delay)
-+		// podkop: a round costs two switches of threads, and under load most rounds of 20us find nothing
-+		// to do. So 1ms at the least. But a P in a system call is taken away only by the second look that
-+		// finds it there, and calls shorter than the sleep would never be seen twice: when other work waited
-+		// for a P at the first look (sysmonWaits, set by retake), the second one comes 20us later. With one
-+		// P it stays as it was: there nobody else lets others run while a goroutine sits in a system call.
++		// podkop: a round costs two switches of threads. While a P is idle or a thread looks for work, whoever
++		// becomes runnable gets a P without sysmon, and 1ms is soon enough for its other duties. When every P is
++		// busy Go's own pauses hold: goroutines that go from one system call to the next give up their P only
++		// when sysmon takes it, so its pauses are their turns. The same behind a round that took a P (idle == 0):
++		// the thread that got it is only starting. With one P they hold always.
 +		pause := delay
-+		if gomaxprocs > 1 {
-+			if delay < 1000 {
-+				delay = 1000
-+			}
-+			pause = delay
-+			second = sysmonWaits && !second
-+			if second {
-+				pause = 20
-+			}
-+			sysmonWaits = false
++		if gomaxprocs > 1 && idle > 0 && pause < 1000 && sched.npidle.Load()+sched.nmspinning.Load() > 0 {
++			pause = 1000
 +		}
 +		usleep(pause)
  
  		// sysmon should not enter deep sleep if schedtrace is enabled so that
  		// it can print that information at the right time.
-@@ -6693,6 +6715,10 @@
- 		if syst := int64(pp.syscalltick); !sysretake && int64(pd.syscalltick) != syst {
- 			pd.syscalltick = uint32(syst)
- 			pd.syscallwhen = now
-+			// podkop: the same test as below, whether somebody waits for this P.
-+			if !runqempty(pp) || sched.nmspinning.Load()+sched.npidle.Load() == 0 {
-+				sysmonWaits = true
-+			}
- 			thread.resume()
- 			goto done
- 		}
