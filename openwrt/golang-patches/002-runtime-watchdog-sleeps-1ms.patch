@@ -8,9 +8,17 @@ kernel, on the same few processors that carry the traffic.
 With this change a round of the watchdog comes 1 ms after the last one at the earliest. What it does stays the same: it
 ends the turn of a goroutine after 10 ms, asks the network when nobody else has for 10 ms, wakes the collector, and takes
 the processor (P) from a goroutine that sits in a system call. Only the last one needs short pauses: a P is taken by the
-second look that finds it in the same call, and calls shorter than the pause would never be seen twice. Go's own rule for
-that is kept therefore: when the first look finds a P in a system call and other work waits for a P, the second look
-follows 20 us later, once.
+second look that finds it in the same call, and calls shorter than the pause would never be seen twice. So when the first
+look finds a P in a system call and other work waits for a P, the second look follows 20 us later, once.
+
+That keeps Go's rule for calls of about 0.1 ms and longer, not for shorter ones. Most of those are over before the second
+look; Go's own pauses find one now and then because they look thousands of times a second, and here a second look comes
+once in 1 ms at the most. Where all P sit in such calls and more goroutines want to run than there are P, others wait
+longer than with Go's own pauses.
+
+Threads of C are a second source of such P (cgo): a thread that has called back into Go keeps its P after that, marked as
+in a system call, until the watchdog takes it, and a goroutine that the callback has woken waits in the queue of that P
+unless another P takes it. The second look serves them too.
 
 With one P (GOMAXPROCS=1) everything stays as it was: there nobody but the watchdog lets others run while a goroutine
 sits in a short system call.
