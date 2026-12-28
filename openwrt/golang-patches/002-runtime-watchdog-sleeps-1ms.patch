@@ -23,8 +23,11 @@ Go's 20 us also hold behind a round that took a P (idle == 0): the thread that g
 found the waiting work it counts as one that looks for some.
 
 The state is read when the pause begins. If the last idle P goes into a system call while the pause lasts, whoever
-becomes runnable then may have to wait for its end, 1 ms at the most: beside goroutines in calls of 300 us half of the
-answers come within 0.2 to 0.5 ms, with Go's own pauses within 0.1.
+becomes runnable then may have to wait for its end, and for one or two looks more, because a P is taken only when two
+looks find it in the same call. That shows beside more goroutines than P whose calls sleep for 0.1 to 1 ms, and beside
+such goroutines when a C thread calls into Go: half of the answers come within 0.05 to 0.55 ms and 9 of 10 within
+1.1 ms, with Go's own pauses within 0.15 and 0.45 ms. Beside calls that use the processor, as the writes of a transfer
+do, half of the answers are later by less than 0.1 ms on average and 9 of 10 are not (amd64).
 
 So the change saves processor time where the line is the limit and the processors have room, and none where they have
 not.
