@@ -2,11 +2,105 @@
 
 [Русский](BENCHMARKS.ru.md)
 
-podkop-engine against vanilla sing-box of the same version, and each release against the one
-before. The newest comparison (r28 against r27) comes first, then r27 against 1.14.4, then the
-earlier ones, which show what a patch did when it was made.
+podkop-engine against vanilla sing-box of the same version, and releases against the one
+before. The newest comparison, r36 against r35 on three routers, comes first. The comparisons of r28 against r27 and of
+r27 against sing-box 1.14.4 on two servers follow, then the earlier ones, which show what a patch did when it was made.
 
-How the newest one was measured: both binaries are built the same way (Go 1.26.8, static,
+## r36 against r35 on three routers (December 2026)
+
+The first figures of this page that come from routers:
+
+- **MT7621**, a Beeline SmartBox TURBO+: 32-bit MIPS, four hardware threads, no AES instructions.
+- **Filogic 820**, a Routerich AX3000: arm64 with AES. Its WAN port runs at 100 Mbit/s, so both releases fill the line and
+  the processor time is what differs.
+- **Filogic 830**, a GL.iNet GL-MT6000: arm64 with AES, a line of about 530 Mbit/s.
+
+A small program on the router itself makes the load through the `mixed` inbound, against test servers on the internet, so
+the way from a device in the LAN through `tproxy` is not in these figures. The target is **plain HTTP**: a site over
+HTTPS is the same work for the engine, but for Vision, which then lets the kernel move the data (it has a row of its own). podkop was
+stopped. r35 is the released code and r36 the code of this release, both with the tags of `podkop-engine`; Go's changed runtime
+(`openwrt/golang-patches/`) is part of r36. The two take turns in every pass, and the figures are medians. A "small question" is a
+request on a connection of its own, sent every tenth of a second while the transfer runs. "Processor" is the time that the
+engine takes for each MB it moves, over all processors together.
+
+### Hysteria2 with `io_mode` `one`
+
+29 December 2026, six passes on each router, server Hysteria 2.14.0. r36 has [`io_mode`](FEATURES.md#io_mode-of-hysteria2) set to
+`one`, which is not the default of the engine. r35 → r36:
+
+| Router, load | download, MB/s | upload, MB/s | answer to a small question, ms | nine of ten answers, ms | processor, ms a MB |
+|---|---|---|---|---|---|
+| MT7621, one download | 3.91 → 8.11 | — | 74 → 47 | 88 → 60 | 641 → 125 |
+| MT7621, four downloads | 3.32 → 7.71 | — | 84 → 47 | 108 → 59 | 799 → 123 |
+| MT7621, one upload and one download at once | 3.19 → 4.52 | 0.75 → 3.46 | 77 → 44 | 97 → 60 | 613 → 174 |
+| MT7621, four of each at once | 2.75 → 4.45 | 0.74 → 3.25 | 82 → 44 | 110 → 58 | 747 → 177 |
+| MT7621, one of each beside a call | 3.07 → 4.48 | 0.74 → 3.28 | 74 → 39 | 91 → 53 | 643 → 191 |
+| MT7621, one upload * | — | 4.00 → 5.79 | 32 → 28 | 38 → 31 | 481 → 286 |
+| Filogic 820, one download | 11.7 → 11.8 | — | 57 → 56 | 59 → 58 | 79.6 → 67.7 |
+| Filogic 820, one upload and one download at once | 11.6 → 11.5 | 9.1 → 11.4 | 62 → 69 | 76 → 83 | 49.4 → 34.2 |
+| Filogic 820, four of each at once | 11.4 → 11.6 | 9.8 → 11.6 | 67 → 70 | 122 → 82 | 50.3 → 32.1 |
+| Filogic 820, one of each beside a call | 11.6 → 11.6 | 9.1 → 11.3 | 62 → 67 | 67 → 76 | 50.2 → 34.6 |
+| Filogic 820, one upload * | — | 11.7 → 11.6 | 52 → 35 | 62 → 43 | 79.5 → 65.9 |
+| Filogic 820, four uploads * | — | 11.1 → 11.6 | 57 → 35 | 64 → 42 | 78.9 → 66.5 |
+| Filogic 830, one download | 55.1 → 63.9 | — | 36 → 36 | 106 → 75 | 27.1 → 13.3 |
+| Filogic 830, four downloads | 59.4 → 65.3 | — | 40 → 35 | 86 → 71 | 27.4 → 13.6 |
+| Filogic 830, one upload and one download at once | 41.3 → 47.3 | 17.5 → 34.9 | 42 → 31 | 121 → 39 | 28.2 → 14.6 |
+| Filogic 830, four of each at once | 43.1 → 45.7 | 18.7 → 30.9 | 38 → 32 | 102 → 38 | 28.5 → 15.2 |
+| Filogic 830, one of each beside a call | 42.4 → 46.6 | 16.4 → 33.2 | 31 → 30 | 39 → 36 | 28.6 → 15.3 |
+| Filogic 830, one upload * | — | 66.6 → 66.4 | 33 → 30 | 38 → 35 | 22.1 → 18.1 |
+
+A star marks the loads that ran with a build of r36 without its last correction of downloads (the window that follows what the
+processor can handle); the finished r36 has not run an upload alone on a router. Beside a call the third and fourth
+columns are the way of the call's packets there and back.
+
+What is worse than with r35:
+
+- **On the Filogic 820 with an upload and a download at once a small question waits 7 ms longer** (69 against 62). The packets
+  of a call beside them take 5 ms longer (67 against 62), and nine of ten are there and back within 76 in place of 67 ms. Fewer of
+  them are lost (1.4 against 3.3 %), and the upload runs at 11.4 in place of 9.1 MB/s, so the line is fuller.
+- On the same router an upload that begins beside a running download probably takes 0.1 to 0.3 s longer for its first 2 to 5 MB; over
+  all it is faster (7.2 against 6.2 MB/s).
+- On the Filogic 830 one single download in six was slower than r35's in the same pass (40.7 against 55.2 MB/s). An earlier
+  build showed the same now and then. The cause is not known.
+
+### The protocols over TCP
+
+28 December 2026, six passes on the MT7621 and seven on each of the others, servers Xray 26.11.9. The build was that of the day before; for
+these protocols its code is the one of r36 but for patch 1058, which does nothing on a router with several processors.
+Each cell has three pairs: the processor time in ms a MB, the speed in MB/s and the answer to the small question in ms. The figure is
+r35's, and × is what r36 made of it (the median of the quotients within a pass):
+
+| Load | MT7621 | Filogic 820 | Filogic 830 |
+|---|---|---|---|
+| REALITY, one download | 153.4 ×0.66, 9.2 ×0.98, 25 ×1.00 | 38.5 ×0.88, 11.7 ×1.00, 46 ×0.97 | 6.7 ×0.93, 66.2 ×0.96, 24 ×0.98 |
+| REALITY, four downloads | 150.9 ×0.73, 16.6 ×1.18, 35 ×0.85 | 43.2 ×0.95, 11.7 ×1.00, 51 ×1.04 | 10.3 ×1.00, 66.4 ×1.00, 24 ×1.02 |
+| REALITY, one upload | 109.1 ×0.72, 13.5 ×1.05, 25 ×0.99 | 7.0 ×0.94, 11.8 ×1.00, 44 ×0.97 | 3.7 ×0.97, 57.6 ×1.02, 24 ×1.03 |
+| REALITY, four uploads | 119.3 ×0.92, 23.4 ×1.09, 35 ×1.10 | 7.4 ×0.94, 11.8 ×1.00, 43 ×0.99 | 3.8 ×0.98, 66.2 ×1.00, 28 ×1.00 |
+| Vision, one download | 177.4 ×0.55, 6.6 ×1.37, 25 ×1.02 | 40.8 ×0.86, 11.7 ×1.00, 48 ×0.89 | 7.0 ×0.87, 63.8 ×1.01, 24 ×0.96 |
+| Vision, a download of a site over HTTPS | 48.1 ×0.65, 6.7 ×0.96, 24 ×0.98 | 47.6 ×0.64, 11.8 ×1.00, 48 ×0.92 | 2.8 ×0.96, 62.7 ×0.99, 24 ×0.97 |
+| WebSocket, one download | 205.2 ×0.54, 6.1 ×1.11, 25 ×1.00 | 48.8 ×0.84, 11.7 ×1.00, 47 ×1.01 | 9.3 ×0.70, 58.9 ×0.97, 24 ×0.93 |
+| WebSocket, one upload | 124.2 ×0.71, 11.8 ×1.05, 25 ×1.01 | 8.1 ×0.95, 11.7 ×1.00, 43 ×1.04 | 4.5 ×0.97, 49.3 ×1.07, 24 ×1.02 |
+| XHTTP, one download | 288.7 ×0.43, 6.8 ×1.12, 25 ×1.06 | 65.8 ×0.59, 11.7 ×1.00, 47 ×0.99 | 14.1 ×0.59, 64.6 ×1.00, 23 ×1.00 |
+| XHTTP, one upload | 243.7 ×0.64, 8.2 ×1.21, 26 ×1.02 | 36.9 ×0.90, 11.7 ×1.00, 43 ×1.01 | 13.8 ×0.88, 33.5 ×1.48, 23 ×1.00 |
+
+- **What costs less:** a router whose processor is the limit has the most of it. Where the line is the limit (the 820), the same speed
+  takes 5 to 41 % less of the processor. On the 830 four REALITY downloads and plain uploads cost what they did.
+- **The speed of one TCP connection** scattered by a factor of two to three from pass to pass on these lines. Only three gains held in
+  every pass: XHTTP uploads on the MT7621 (×1.21) and the 830 (×1.48), and four REALITY uploads on the MT7621 (×1.09).
+- **What is worse:** beside an XHTTP download on the MT7621 a small question takes 27 in place of 25 ms (in all six passes), and
+  beside four REALITY uploads there it leans the same way (38 against 35 ms in the median, five passes of six). One REALITY download
+  on the 830 leaned to be slower here (×0.96); in twelve more pairs on 29 December it was as fast as r35.
+
+### Not in these figures
+
+- `io_mode` `off`, `batch` and `loop` of r36 beside r35 on a router; TUIC; Trojan; Shadowsocks.
+- A router with one processor. In an emulated one (MIPS 24Kc) a small question beside a REALITY or XHTTP transfer comes back sooner
+  than with r35 ([PATCHES.md](PATCHES.md), 1058).
+- Real use over days, and traffic of devices through `tproxy`.
+
+## How the two comparisons on servers were measured
+
+r28 against r27, and in the same way r27 against sing-box 1.14.4: both binaries are built the same way (Go 1.26.8, static,
 `-trimpath`, the tags of the package; the engine adds `podkop_slim`, so the comparison includes
 what the slim set leaves out). Each test runs 5 rounds per binary, the two taking turns; the
 tables give medians. A difference is reported when the Mann–Whitney p is 0.008 (the smallest
@@ -47,7 +141,7 @@ over the internet (REALITY on Xray 26.9.9, hysteria2 on sing-box).
 Two hosts: **x86_64**, one core of an AMD Ryzen 9 7950X3D shared by sing-box and the load, AES;
 **arm64**, Neoverse, sing-box on one of 4 cores and the load on two others, AES. This is why the
 saturation figures of the two hosts differ. The load runs on the same host; proxy downloads go to a test server over the
-internet. Routers (MT7621, Filogic 820) are [not measured yet](#not-measured).
+internet.
 
 | Test | x86_64: vanilla → r27 | arm64: vanilla → r27 |
 |---|---|---|
@@ -183,6 +277,5 @@ X25519MLKEM768, got 43–100 % through. With the fingerprint fallback (r17) the 
 
 ## Not measured
 
-- Routers: MT7621 (no AES) and Filogic 820 runs of the same tests are prepared and are run by the
-  owner; their results will be added here.
+- Vanilla sing-box beside the engine on a router; DNS, lists and connections on a router.
 - Memory under heavy proxy traffic, days of uptime, IPv6.
