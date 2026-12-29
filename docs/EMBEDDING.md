@@ -192,10 +192,10 @@ How the program reaches them, which decides how a change shows up:
   used after `PostStart` only.
 - **sing-box 1.14.12**: the items `domain`, `domain_suffix`, `domain_keyword`, `domain_regex`, `adguard` and `preferred_by`
   take the name from the new `InboundContext.DomainForMatch()`, in small letters and without a dot at the end, so a program
-  need not cut the dot itself. The Clash API answers a WebSocket with 403 when the page that opens it (`Origin`) is neither
+  need not cut the dot itself; an entry that is itself written with the dot matches nothing any more. The Clash API answers a WebSocket with 403 when the page that opens it (`Origin`) is neither
   in `access_control_allow_origin` nor served by the API itself; without the option every page is allowed, and a request
   without `Origin` always is (0412). `client` in the metadata of a connection is `chromium` for the QUIC of a current
-  Chromium, which was `quic-go` before. The API of the package `urltestgroup` did not change.
+  Chromium, which was `quic-go` before, and `safari` for that of Safari. The API of the package `urltestgroup` did not change.
 - **Rules and FakeIP** (1026): the items that match names try the name a FakeIP address was given for beside the
   sniffed one. A program that calls the rules itself gets this with `InboundContext.FakeIP` and
   `Destination.Fqdn` set. `adapter.InboundListenAddress` is implemented by `tproxy` and `redirect` too (1028):

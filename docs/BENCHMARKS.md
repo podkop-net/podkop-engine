@@ -18,13 +18,12 @@ The first figures of this page that come from routers:
 A small program on the router itself makes the load through the `mixed` inbound, against test servers on the internet, so
 the way from a device in the LAN through `tproxy` is not in these figures. The target is **plain HTTP**: a site over
 HTTPS is the same work for the engine, but for Vision, which then lets the kernel move the data (it has a row of its own). podkop was
-stopped. r35 is the released code and r36 the code of this release, both with the tags of `podkop-engine`; Go's changed runtime
-(`openwrt/golang-patches/`) is part of r36. The r36 that was measured still stood on sing-box 1.14.11, as r35 does; the move to 1.14.12 came after
-it, and these figures were not measured again: what it changes ([CHANGELOG](../CHANGELOG.md), **upstream**) hardly touches
-such transfers. The two take
-turns in every pass, and the figures are medians. A "small question" is a
-request on a connection of its own, sent every tenth of a second while the transfer runs. "Processor" is the time that the
-engine takes for each MB it moves, over all processors together.
+stopped. r35 is the released code and r36 the code of this release as it was then, both with the tags of `podkop-engine`; Go's
+changed runtime (`openwrt/golang-patches/`, `001` and `002`) is part of r36. These figures were not measured again after what
+came later: the move from sing-box 1.14.11 to 1.14.12, which hardly touches such transfers ([CHANGELOG](../CHANGELOG.md),
+**upstream**), and Go's repair of a standstill (`003`, see below). The two take turns in every pass, and the figures are
+medians. A "small question" is a request on a connection of its own, sent every tenth of a second while the transfer runs.
+"Processor" is the time that the engine takes for each MB it moves, over all processors together.
 
 ### Hysteria2 with `io_mode` `one`
 
@@ -52,8 +51,8 @@ engine takes for each MB it moves, over all processors together.
 | Filogic 830, one of each beside a call | 42.4 → 46.6 | 16.4 → 33.2 | 31 → 30 | 39 → 36 | 28.6 → 15.3 |
 | Filogic 830, one upload * | — | 66.6 → 66.4 | 33 → 30 | 38 → 35 | 22.1 → 18.1 |
 
-A star marks the loads that ran with a build of r36 without its last correction of downloads (the window that follows what the
-processor can handle); the finished r36 has not run an upload alone on a router. Beside a call the third and fourth
+A star marks the loads that ran with a build of r36 without the window of a download that follows what the processor can
+handle; with it an upload alone has not run on a router. Beside a call the third and fourth
 columns are the way of the call's packets there and back.
 
 What is worse than with r35:
@@ -65,8 +64,8 @@ What is worse than with r35:
   all it is faster (7.2 against 6.2 MB/s).
 - On the Filogic 830 one single download in six was slower than r35's in the same pass (40.7 against 55.2 MB/s). An earlier
   build showed the same now and then. The cause is Go's garbage collector, which stopped such a connection
-  again and again, up to 1.1 s in a row (golang/go#82146). The program that was measured did not have Go's repair of it yet; the
-  packages of r36 have it (`openwrt/golang-patches/`, `003`), and this router has not run them.
+  again and again, up to 1.1 s in a row (golang/go#82146). The program that was measured did not have Go's repair of it yet. The
+  packages of r36 have it (`openwrt/golang-patches/`, `003`); where it was tried: [CHANGELOG](../CHANGELOG.md), **Go**.
 
 ### The protocols over TCP
 
