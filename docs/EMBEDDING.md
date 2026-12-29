@@ -387,7 +387,7 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   github.com/podkop-net/crypto v0.57.0-pdk.3` (0002)): a replace counts only in the main module, so
   the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
   With the line of r35 for quic-go (`pdk.3`), sing-quic (`pdk.6`) or uTLS (`pdk.2`) the program does not build with r36; with that of
-  sing-vmess (`v0.2.9-pdk.5`) it builds, and one Vision connection in 256 still breaks (1039).
+  sing-vmess (`v0.2.9-pdk.5`) it builds and keeps the two faults of Vision (1039).
   With the sing-vmess line of r34 (`v0.2.9-pdk.4`) the padding of Vision and of VMess is old memory of the
   program, sent to the server (changelog of r35).
   Without the uTLS line the program builds stock uTLS, whose `firefox` fails against a server that

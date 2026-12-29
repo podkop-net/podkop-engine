@@ -2136,11 +2136,11 @@ router and the day.
   one (Linux, with a socket below); before, it kept 18 KiB for its whole life after its first data. A TLS 1.2 server that
   asks for a new handshake is refused (1042). A read of all the records that are there (1040), a close without an alert
   (1044).
-- sing-vmess `v0.2.9-pdk.6`, for Vision: two faults that broke one connection in 256 are gone. One came when a server had
-  cut a record of the inner connection in two, the other when one write was so large (8171 bytes) that it made several
-  padded blocks; a site showed it as "bad record MAC". The padding of an upload ends at the end of a record of the inner
-  connection, as with Xray 26.12.22, so what follows it looks like a row of TLS records on the wire again. A connection
-  that waits holds no buffer, also before the first answer of the server.
+- sing-vmess `v0.2.9-pdk.6`, for Vision: two faults are gone, each of which broke one in 256 of the connections that it could
+  meet: those in which a server had cut a record of the inner connection in two, and those in which one write was so large
+  (8171 bytes) that it made several padded blocks; a site showed the latter as "bad record MAC". The padding of an upload ends
+  at the end of a record of the inner connection, as with Xray 26.12.22, so what follows it looks like a row of TLS records on
+  the wire again. A connection that waits holds no buffer, also before the first answer of the server.
 - quic-go `v0.61.0-sing-box-mod.16-pdk.4`: the work of a client connection on fewer goroutines (`Config.IOMode`, 1051 to
   1053) and the counts of what was thrown away on this side (1049). Only a connection that names a mode takes the new
   ways. In every mode a stream that was reset while a write waited no longer stays in its connection.
@@ -2348,7 +2348,10 @@ router and the day.
   would have been far behind r35 there (four downloads 104.8 / 154.2). One WebSocket download is the exception: half of
   the answers beside it come after 4.2 ms, with r35 after 3.5, nine of ten sooner than with r35.
 - With one slowed ARM64 processor a REALITY download is 2 to 8 % slower than without this patch (still about twice as fast as
-  with r35) and an XHTTP upload 6 %, REALITY uploads are 3 to 17 % faster. No router with one processor has run it.
+  with r35) and an XHTTP upload 6 %, REALITY uploads are 3 to 17 % faster. On one slowed x86
+  processor, with an earlier form of this patch, half of the answers beside one REALITY upload came about 2 ms later than with r35
+  (×1.22, in four of four rounds) and nine of ten sooner; at the full speed of that processor they were not later. No router with
+  one processor has run it.
 
 ## 1.12.25 — 2 patches
 
