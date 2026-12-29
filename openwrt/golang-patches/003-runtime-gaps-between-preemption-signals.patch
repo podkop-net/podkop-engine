@@ -20,6 +20,12 @@ What the change does: suspendG measures how long the thread takes from one "hand
 that did not stop the goroutine it waits four times as long as the shortest of these took, and 20 us, before it sends
 the next. So the thread has at least about half of its time for its work, whatever a signal costs.
 
+What it costs: the pause has no upper limit. Where more threads want to run than there are processors, an answer takes
+a turn of the scheduler, and the pause is four times that; up to 28 ms were seen. It matters only beside a loop that
+never checks its stack, because nothing but a signal at the right place stops such a loop. Every other goroutine stops
+at the next function that checks its stack, pause or not. On amd64, where the storm does not come by itself, half of
+the stops beside a loop of 4 KB copies took about 0.3 ms in place of 0.2; the collections were not longer for that.
+
 It also repairs a second fault (d4fc38b7b65e), which gets worse with every longer pause: a signal that was held back
 because the last one was too young was taken for one that is under way. Nobody sent it any more but the watchdog,
 which looks after a goroutine that has run for 10 ms. So a longer pause alone, in place of the 5 us, is no repair.
