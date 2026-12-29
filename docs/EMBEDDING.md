@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r36 (not released yet; fork `89059b42fa9c`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r36 (not released yet; fork `6bd278fb369e`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -354,7 +354,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.12-pdk-r36`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.12-pdk-89059b42fa9c`) and reads both up to `-pdk-`.
+(`1.14.12-pdk-6bd278fb369e`) and reads both up to `-pdk-`.
 
 ## Clash API
 

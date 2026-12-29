@@ -2,7 +2,7 @@
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
 nothing else. The 1.14 line is `v1.14.12` plus the 126 patches of `patches/v1.14`: the commit
-`89059b42fa9c40828228532cb18f83bb548fb036` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+`6bd278fb369e18cad97680f4e1b0670d9108db0b` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -2159,7 +2159,9 @@ router and the day.
   the wire again. A connection that waits holds no buffer, also before the first answer of the server.
 - quic-go `v0.61.0-sing-box-mod.16-pdk.4`: the work of a client connection on fewer goroutines (`Config.IOMode`, 1051 to
   1053) and the counts of what was thrown away on this side (1049). Only a connection that names a mode takes the new
-  ways. In every mode a stream that was reset while a write waited no longer stays in its connection.
+  ways. In every mode a stream that was reset while a write waited no longer stays in its connection. The window of a
+  download that the processor limits (1051) does not become narrow because small answers wait in the socket for a processor
+  that is busy with other work: the connection is behind only when no read found the socket empty meanwhile.
 - sing-quic `v0.7.2-pdk.7`: the clients of Hysteria2 with a mode, port hopping, Salamander and Gecko included, and three
   corrections of BBR. The corrections hold for all that sends with this BBR: Hysteria2 without a set speed, in every mode,
   as a client and as a server, and TUIC with `bbr`. Uploads in pieces that do not fill the line no longer make BBR forget how

@@ -32,9 +32,11 @@ own have come):
 What is worse with it was seen on the 820: with an upload and a download at once a question takes 7 ms longer and the
 packets of a call 5 ms, one in ten of them 9 ms, while fewer of them are lost; an upload that begins beside a download
 probably needs a few tenths of a second longer for its first 5 MB. On the 830 one single download in six was slower than with
-r35 (41 against 55 MB/s). The cause is in Go's runtime: its garbage collector signals the goroutine of the connection again and
-again while that sits in a system call (golang/go#40229), and everything in the connection stands still for as long, up to
-1.1 s.
+r35 (41 against 55 MB/s). The cause is in Go's runtime (golang/go#82146). Its garbage collector stops a goroutine
+that sits in a raw system call with a signal to the thread, and on that processor the next signal came before the thread was
+back from the last one, again and again: everything in the connection stood still, for up to 1.1 s. podkop-engine builds its
+packages with Go's own repair of that, which comes with Go 1.28 (openwrt/golang-patches/003); the program of this table did not
+have it yet. It stood on sing-box 1.14.11, before the series moved to 1.14.12.
 
 An unknown word is refused when the outbound is made. TUIC and DNS over QUIC do not set it. A link does not set it either
 (common/sharelink): it is about this host, not about the server.

@@ -21,7 +21,8 @@ HTTPS is the same work for the engine, but for Vision, which then lets the kerne
 stopped. r35 is the released code and r36 the code of this release as it was then, both with the tags of `podkop-engine`; Go's
 changed runtime (`openwrt/golang-patches/`, `001` and `002`) is part of r36. These figures were not measured again after what
 came later: the move from sing-box 1.14.11 to 1.14.12, which hardly touches such transfers ([CHANGELOG](../CHANGELOG.md),
-**upstream**), and Go's repair of a standstill (`003`, see below). The two take turns in every pass, and the figures are
+**upstream**), Go's repair of a standstill (`003`, see below), and a correction of the window that a download gets when
+the processor is the limit (1039). The two take turns in every pass, and the figures are
 medians. A "small question" is a request on a connection of its own, sent every tenth of a second while the transfer runs.
 "Processor" is the time that the engine takes for each MB it moves, over all processors together.
 
