@@ -205,7 +205,7 @@ on a small router with several cores that costs more than the work itself. Since
 moves an upload beside a download at 35 in place of 17.5 MB/s and answers a small question beside them after 31 in place of 42 ms;
 a Filogic 820 with a line of 100 Mbit/s spends 15 % less of its processor on a download. **On that router a small question beside an
 upload and a download at once waits longer, 69 in place of 62 ms**, and so do the packets of a call (67 against 62 ms, but
-fewer are lost). All the figures and what else is worse: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
+probably fewer are lost). All the figures and what else is worse: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
 
 - The data of a connection is the same in every mode. Above `off` a packet may leave up to 2.5 ms later, together with the next ones.
 - It works on Linux, with port hopping (`server_ports`) and `obfs` too. It has no effect with `realm`, with a `max_packet_size` of `obfs`

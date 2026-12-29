@@ -58,8 +58,9 @@ columns are the way of the call's packets there and back.
 What is worse than with r35:
 
 - **On the Filogic 820 with an upload and a download at once a small question waits 7 ms longer** (69 against 62). The packets
-  of a call beside them take 5 ms longer (67 against 62), and nine of ten are there and back within 76 in place of 67 ms. Fewer of
-  them are lost (1.4 against 3.3 %), and the upload runs at 11.4 in place of 9.1 MB/s, so the line is fuller.
+  of a call beside them take 5 ms longer (67 against 62), and nine of ten are there and back within 76 in place of 67 ms. Probably
+  fewer of them are lost (1.4 against 3.3 % in the median, fewer in five of six passes). The upload runs at 11.4 in place of
+  9.1 MB/s, so the line is fuller.
 - On the same router an upload that begins beside a running download probably takes 0.1 to 0.3 s longer for its first 2 to 5 MB; over
   all it is faster (7.2 against 6.2 MB/s).
 - On the Filogic 830 one single download in six was slower than r35's in the same pass (40.7 against 55.2 MB/s). An earlier
@@ -89,8 +90,9 @@ r35's, and × is what r36 made of it (the median of the quotients within a pass)
 
 - **What costs less:** a router whose processor is the limit has the most of it. Where the line is the limit (the 820), the same speed
   takes 5 to 41 % less of the processor. On the 830 four REALITY downloads and plain uploads cost what they did.
-- **The speed of one TCP connection** scattered by a factor of two to three from pass to pass on these lines. Only three gains held in
-  every pass: XHTTP uploads on the MT7621 (×1.21) and the 830 (×1.48), and four REALITY uploads on the MT7621 (×1.09).
+- **The speed of one TCP connection** scattered by a factor of up to two or three from pass to pass on the lines of the MT7621 and the
+  830. Only three gains held in every pass: XHTTP uploads on the MT7621 (×1.21) and the 830 (×1.48), and four REALITY uploads
+  on the MT7621 (×1.09).
 - **What is worse:** beside an XHTTP download on the MT7621 a small question takes 27 in place of 25 ms (in all six passes), and
   beside four REALITY uploads there it leans the same way (38 against 35 ms in the median, five passes of six). One REALITY download
   on the 830 leaned to be slower here (×0.96); in twelve more pairs on 29 December it was as fast as r35.
