@@ -1,0 +1,138 @@
+runtime: gaps between the signals that stop a goroutine
+
+Three commits of Go's main branch (merged in October and November 2026, for Go 1.28) in one file, carried to
+Go 1.26.12: 480af5e85a54 (CL 842745) and d4fc38b7b65e (CL 842725) by Quim Muntal and 36c7718e5b97 (CL 850985) by
+Rhys Hiltner, golang/go#82146. No release has them: Go 1.26.12 and 1.27.5 have the fault, and so have the heads of
+their release branches (29 December 2026).
+
+Before the garbage collector reads the stack of a goroutine it stops that goroutine. If the goroutine computes, or sits
+in a system call of which the runtime knows nothing (RawSyscall), suspendG sends a signal to its thread. The handler
+looks whether the goroutine can be stopped where the signal met it. If not, the thread goes on and suspendG sends the
+next signal, as soon as it sees that the last one was handled and 5 us have passed since it was sent. But the handler
+says "handled" before it is back in the program. Where the way back takes longer than the sender needs to see that, the
+next signal is there already, and the kernel goes into the handler again before the program has done one instruction.
+The thread does nothing else then, until chance ends it.
+
+That is no rare processor. On the four Cortex-A53 of a Filogic 830 one signal takes about 6.5 us. A Hysteria2 download
+that ran in one goroutine stood still there for up to 1.1 s in a row; 5 % of the time of all single downloads was lost.
+
+What the change does: suspendG measures how long the thread takes from one "handled" to the next. After four signals
+that did not stop the goroutine it waits four times as long as the shortest of these took, and 20 us, before it sends
+the next. So the thread has at least about half of its time for its work, whatever a signal costs.
+
+It also repairs a second fault (d4fc38b7b65e), which gets worse with every longer pause: a signal that was held back
+because the last one was too young was taken for one that is under way. Nobody sent it any more but the watchdog,
+which looks after a goroutine that has run for 10 ms. So a longer pause alone, in place of the 5 us, is no repair.
+
+Not taken: 12c76d447f57, which changes the order of two steps for Windows. That is the only difference between suspendG
+here and in Go's main branch.
+
+This file goes away with the first Go that has the commits: OpenWrt's step that applies it then fails with
+"Patch failed!", because the lines it takes out are not there any more.
+
+--- a/src/runtime/preempt.go
++++ b/src/runtime/preempt.go
+@@ -114,6 +114,19 @@
+ 	// See https://golang.org/cl/21503 for justification of the yield delay.
+ 	const yieldDelay = 10 * 1000
+ 	var nextYield int64
++
++	// Sending signals in a loop risks live-lock. The target M acknowledges the
++	// signal from inside its signal handler, before returning to the OS and
++	// subsequently making progress on gp. A fast sender can notice the
++	// acknowledgement and queue up a new signal before the OS's
++	// end-of-signal-handler path finishes, causing the OS to immediately
++	// re-enter the signal handler. Measure the round-trip time so we can, on
++	// occasion, pause for several times that long so gp can make forward
++	// progress. See https://go.dev/issue/82146.
++	const groupAcks = 4 // acknowledgements per group
++	var acks int        // acknowledgements seen in this group
++	var lastAck int64   // when we saw the latest one
++	var minAckRTT int64 // shortest time between them
+ 
+ 	// Drive the goroutine to a preemption point.
+ 	stopped := false
+@@ -191,10 +204,16 @@
+ 			return suspendGState{g: gp, stopped: stopped}
+ 
+ 		case _Grunning:
+-			// Optimization: if there is already a pending preemption request
+-			// (from the previous loop iteration), don't bother with the atomics.
+-			if gp.preemptStop && gp.preempt && gp.stackguard0 == stackPreempt && asyncM == gp.m && asyncM.preemptGen.Load() == asyncGen {
+-				break
++			// Avoid taking the scan bit while a preemption request is pending
++			// or its retry deadline has not expired. The synchronous request
++			// must still be set so the target can stop while we wait.
++			if gp.preemptStop && gp.preempt && gp.stackguard0 == stackPreempt {
++				if asyncM != nil && asyncM == gp.m && asyncM.preemptGen.Load() == asyncGen {
++					break
++				}
++				if nextPreemptM != 0 && nanotime() < nextPreemptM {
++					break
++				}
+ 			}
+ 
+ 			// Temporarily block state transitions.
+@@ -211,6 +230,7 @@
+ 			asyncM2 := gp.m
+ 			asyncGen2 := asyncM2.preemptGen.Load()
+ 			needAsync := asyncM != asyncM2 || asyncGen != asyncGen2
++			acked := asyncM == asyncM2 && asyncGen != asyncGen2
+ 			asyncM = asyncM2
+ 			asyncGen = asyncGen2
+ 
+@@ -222,15 +242,52 @@
+ 			// don't want to catch the G just spinning on
+ 			// its status.
+ 			if preemptMSupported && debug.asyncpreemptoff == 0 && needAsync {
++				now := nanotime()
++
++				// When we need to signal more than once, measure the interval
++				// between the acknowledgements from gp's M. If we've sent
++				// several in a row without gp reaching a safe point, use the
++				// intervals to estimate the full time cost for gp's M (on its
++				// current processor) to enter, run, and exit the signal
++				// handler. Then, delay the next signal by several times that so
++				// the thread can make real progress and avoid live-lock.
++				if !acked {
++					acks = 0
++				} else {
++					acks++
++					if d := now - lastAck; acks == 2 || (acks > 2 && d < minAckRTT) {
++						minAckRTT = d
++					}
++					lastAck = now
++					if acks == groupAcks {
++						// Aim to bound gp's signal-handling overhead at 50%.
++						// The cost for gp's M to handle a signal may exceed our
++						// estimate by one sampling interval; add that back in.
++						//
++						// We don't set a cap on minAckRTT, or the resulting
++						// total delay. If a the program is exhibiting very slow
++						// acks, we don't have evidence to defend sending more
++						// signals at a fast cadence.
++						nextPreemptM = now + groupAcks*(minAckRTT+yieldDelay/2)
++						acks = 0
++					}
++				}
++
+ 				// Rate limit preemptM calls. This is
+ 				// particularly important on Windows
+ 				// where preemptM is actually
+ 				// synchronous and the spin loop here
+ 				// can lead to live-lock.
+-				now := nanotime()
+ 				if now >= nextPreemptM {
+-					nextPreemptM = now + yieldDelay/2
+ 					preemptM(asyncM)
++					// Start the delay after preemptM returns. On Windows,
++					// the call can take longer than the delay, so using now
++					// could immediately suspend the target again.
++					nextPreemptM = nanotime() + yieldDelay/2
++				} else {
++					// No request was sent. Don't let the pending-request
++					// check above suppress retries after the delay expires.
++					asyncM = nil
+ 				}
+ 			}
+ 		}

@@ -106,7 +106,7 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 - `sing-box version` prints `1.14.12-pdk-r36` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch
   `podkop-engine-1.14` of [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
-- Built with Go 1.26.12 from openwrt/packages, with two changes of its runtime (`openwrt/golang-patches/`), `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
+- Built with Go 1.26.12 from openwrt/packages, with three changes of its runtime (`openwrt/golang-patches/`), `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
   SDK of 25.12, for every architecture OpenWrt builds sing-box for.
 
 ## Compatibility with servers

@@ -409,6 +409,8 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   a program built without them has a runtime whose watchdog goes round every 20 us and more under load,
   which takes a tenth to a quarter of the processor time of a download over TCP on a router whose line is
   the limit (where the processor is, the change leaves Go's pauses as they are); one for MIPS has a
-  watchdog that hardly sleeps at all (golang/go#82913).
+  watchdog that hardly sleeps at all (golang/go#82913). Where a signal to a thread takes longer than about
+  5 us, as on a Cortex-A53, its garbage collector can hold up a goroutine that computes or sits in a raw system
+  call for up to a second or more (golang/go#82146); a Hysteria2 outbound with `io_mode` `one` is such a goroutine.
 - The versions of `sing`, `sing-tun`, `nftables` and `netlink` the program requires end up shared
   with the engine (minimal version selection takes the higher one); nothing checks them.

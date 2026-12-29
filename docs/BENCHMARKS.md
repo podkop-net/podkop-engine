@@ -64,8 +64,9 @@ What is worse than with r35:
 - On the same router an upload that begins beside a running download probably takes 0.1 to 0.3 s longer for its first 2 to 5 MB; over
   all it is faster (7.2 against 6.2 MB/s).
 - On the Filogic 830 one single download in six was slower than r35's in the same pass (40.7 against 55.2 MB/s). An earlier
-  build showed the same now and then. The cause is Go's garbage collector, which can stop such a connection
-  again and again, up to 1.1 s in a row (golang/go#40229).
+  build showed the same now and then. The cause is Go's garbage collector, which stopped such a connection
+  again and again, up to 1.1 s in a row (golang/go#82146). The program that was measured did not have Go's repair of it yet; the
+  packages of r36 have it (`openwrt/golang-patches/`, `003`), and this router has not run them.
 
 ### The protocols over TCP
 

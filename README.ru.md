@@ -106,7 +106,7 @@ sing-box из OpenWrt — в [docs/INSTALL.ru.md](docs/INSTALL.ru.md).
 - `sing-box version` печатает `1.14.12-pdk-r36` и строку `Features:` — что добавляет эта сборка.
 - Форк — это тег upstream плюс [патчи](docs/PATCHES.md) и ничего больше: ветка
   `podkop-engine-1.14` в [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
-- Собирается Go 1.26.12 из openwrt/packages с двумя изменениями среды выполнения (`openwrt/golang-patches/`): `.ipk` — в SDK OpenWrt 24.10, `.apk` — в SDK 25.12,
+- Собирается Go 1.26.12 из openwrt/packages с тремя изменениями среды выполнения (`openwrt/golang-patches/`): `.ipk` — в SDK OpenWrt 24.10, `.apk` — в SDK 25.12,
   под все архитектуры, для которых sing-box есть в репозитории OpenWrt.
 
 ## Совместимость с серверами
