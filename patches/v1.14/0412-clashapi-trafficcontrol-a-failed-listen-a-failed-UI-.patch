@@ -21,6 +21,10 @@ this patch's unpack into a staging directory keeps its own check of the paths.
 An archive of a single file at its root, refused before, is now unpacked as it
 is, as upstream does.
 
+Since r36 (sing-box 1.14.12) upstream refuses a WebSocket to a page that access_control_allow_origin does not name.
+server_origin_test.go holds what a router needs beside that: the dashboard the API serves itself, a dashboard at another
+address that is named, programs that send no Origin, and every page as long as the option is not set.
+
 Pdk-Feature: clashapi
 Pdk-Zone: other
 Pdk-Layer: 04
@@ -32,12 +36,14 @@ Pdk-Patch: 0412
  .../trafficcontrol/tracker_metadata_test.go   |  36 ++++++
  experimental/clashapi/server.go               |  95 +++++++++++----
  experimental/clashapi/server_listen_test.go   |  69 +++++++++++
+ experimental/clashapi/server_origin_test.go   | 113 ++++++++++++++++++
  experimental/clashapi/server_resources.go     |  96 +++++++++++----
  .../clashapi/server_resources_test.go         | 113 ++++++++++++++++++
- 8 files changed, 428 insertions(+), 47 deletions(-)
+ 9 files changed, 541 insertions(+), 47 deletions(-)
  create mode 100644 common/trafficcontrol/manager_race_test.go
  create mode 100644 common/trafficcontrol/tracker_metadata_test.go
  create mode 100644 experimental/clashapi/server_listen_test.go
+ create mode 100644 experimental/clashapi/server_origin_test.go
  create mode 100644 experimental/clashapi/server_resources_test.go
 
 diff --git a/common/trafficcontrol/manager.go b/common/trafficcontrol/manager.go
@@ -192,10 +198,10 @@ index 000000000..7deeb8c27
 +	require.Len(t, original.NamedDNSResponses, 1)
 +}
 diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
-index a8c99af36..5a4be4b30 100644
+index 49afaf9ef..428638430 100644
 --- a/experimental/clashapi/server.go
 +++ b/experimental/clashapi/server.go
-@@ -9,6 +9,7 @@ import (
+@@ -10,6 +10,7 @@ import (
  	"os"
  	"runtime"
  	"strings"
@@ -203,7 +209,7 @@ index a8c99af36..5a4be4b30 100644
  	"syscall"
  	"time"
  
-@@ -21,6 +22,7 @@ import (
+@@ -22,6 +23,7 @@ import (
  	"github.com/sagernet/sing-box/experimental/clashmode"
  	"github.com/sagernet/sing-box/log"
  	"github.com/sagernet/sing-box/option"
@@ -211,7 +217,7 @@ index a8c99af36..5a4be4b30 100644
  	E "github.com/sagernet/sing/common/exceptions"
  	"github.com/sagernet/sing/common/json"
  	M "github.com/sagernet/sing/common/metadata"
-@@ -49,6 +51,8 @@ type Server struct {
+@@ -50,6 +52,8 @@ type Server struct {
  	endpoint       adapter.EndpointManager
  	logger         log.Logger
  	httpServer     *http.Server
@@ -220,7 +226,7 @@ index a8c99af36..5a4be4b30 100644
  	trafficManager *trafficcontrol.Manager
  	urlTestHistory *urltest.HistoryStorage
  	clashMode      *clashmode.Manager
-@@ -86,6 +90,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
+@@ -87,6 +91,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
  			Addr:    options.ExternalController,
  			Handler: chiRouter,
  		},
@@ -228,7 +234,7 @@ index a8c99af36..5a4be4b30 100644
  		trafficManager:           trafficManager,
  		urlTestHistory:           urlTestHistory,
  		clashMode:                clashMode,
-@@ -154,33 +159,81 @@ func (s *Server) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+@@ -155,33 +160,81 @@ func (s *Server) Start(stage adapter.StartStage, scope *adapter.Scope) error {
  	}
  	if s.externalController {
  		s.checkAndDownloadExternalUI()
@@ -328,9 +334,9 @@ index a8c99af36..5a4be4b30 100644
 +	)
 +}
 +
- func authentication(serverSecret string) func(next http.Handler) http.Handler {
- 	return func(next http.Handler) http.Handler {
- 		fn := func(w http.ResponseWriter, r *http.Request) {
+ func webSocketOrigin(next http.Handler) http.Handler {
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		origin := r.Header.Get("Origin")
 diff --git a/experimental/clashapi/server_listen_test.go b/experimental/clashapi/server_listen_test.go
 new file mode 100644
 index 000000000..a11a44f8b
@@ -405,6 +411,125 @@ index 000000000..a11a44f8b
 +	time.Sleep(200 * time.Millisecond)
 +	_, err = net.DialTimeout("tcp", address, 200*time.Millisecond)
 +	require.Error(t, err)
++}
+diff --git a/experimental/clashapi/server_origin_test.go b/experimental/clashapi/server_origin_test.go
+new file mode 100644
+index 000000000..226f3969b
+--- /dev/null
++++ b/experimental/clashapi/server_origin_test.go
+@@ -0,0 +1,113 @@
++package clashapi
++
++import (
++	"bufio"
++	"context"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/common/trafficcontrol"
++	"github.com/sagernet/sing-box/common/urltest"
++	"github.com/sagernet/sing-box/experimental/clashmode"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++// newOriginTestServer serves the API as it is configured with the pages that access_control_allow_origin
++// allows, and returns its address.
++func newOriginTestServer(t *testing.T, secret string, allowed ...string) string {
++	t.Helper()
++	logFactory := log.NewDefaultFactory(context.Background(), log.Formatter{}, io.Discard, "", nil, true)
++	require.NoError(t, logFactory.Start()) // it is what /logs subscribes to
++	t.Cleanup(func() { logFactory.Close() })
++	ctx, cancel := context.WithCancel(service.ContextWithDefaultRegistry(context.Background()))
++	t.Cleanup(cancel)
++	ctx = service.ContextWithPtr(ctx, trafficcontrol.NewManager())
++	ctx = service.ContextWithPtr(ctx, urltest.NewHistoryStorage())
++	ctx = service.ContextWithPtr(ctx, clashmode.NewManager(ctx, logFactory.Logger(), "", nil))
++	created, err := NewServer(ctx, logFactory, option.ClashAPIOptions{
++		ExternalController: "127.0.0.1:9090", Secret: secret, AccessControlAllowOrigin: allowed,
++	})
++	require.NoError(t, err)
++	site := httptest.NewServer(created.(*Server).httpServer.Handler)
++	t.Cleanup(site.Close)
++	return site.Listener.Addr().String()
++}
++
++// webSocketStatus is the answer to a request for a WebSocket at path, from a page of origin ("": a
++// program, which sends no Origin) that reached the API under the name host ("": its address).
++func webSocketStatus(t *testing.T, address, path, origin, host string) int {
++	t.Helper()
++	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
++	require.NoError(t, err)
++	defer conn.Close()
++	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
++	request, err := http.NewRequest(http.MethodGet, "http://"+address+path, nil)
++	require.NoError(t, err)
++	request.Host = host
++	request.Header.Set("Connection", "Upgrade")
++	request.Header.Set("Upgrade", "websocket")
++	request.Header.Set("Sec-WebSocket-Version", "13")
++	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
++	if origin != "" {
++		request.Header.Set("Origin", origin)
++	}
++	require.NoError(t, request.Write(conn))
++	response, err := http.ReadResponse(bufio.NewReader(conn), request)
++	require.NoError(t, err)
++	return response.StatusCode
++}
++
++// Since sing-box 1.14.12 a WebSocket is refused to a page that access_control_allow_origin does not
++// name. What a router needs goes on: the dashboard the API serves itself, a dashboard at another
++// address that is named, and programs, which send no Origin. Without the option every page is
++// allowed, as before.
++func TestWebSocketOrigins(t *testing.T) {
++	const (
++		opened  = http.StatusSwitchingProtocols
++		refused = http.StatusForbidden
++		router  = "192.168.1.1:9090"
++	)
++	for _, testCase := range []struct {
++		name    string
++		allowed []string
++		origin  string
++		host    string
++		status  int
++	}{
++		{"no list, another page", nil, "http://other.example", router, opened},
++		{"no list, a page of the router at another port", nil, "http://192.168.1.1", router, opened},
++		{"no list, a program", nil, "", router, opened},
++		{"list, the page of the API itself", []string{"https://dash.example"}, "http://" + router, router, opened},
++		{"list, the page of the API itself by its name in capitals", []string{"https://dash.example"}, "http://openwrt.lan:9090", "OpenWrt.lan:9090", opened},
++		{"list, the page that is named", []string{"https://dash.example"}, "https://dash.example", router, opened},
++		{"list, a program", []string{"https://dash.example"}, "", router, opened},
++		{"list, another page", []string{"https://dash.example"}, "http://other.example", router, refused},
++		{"list, a page of the router at another port", []string{"https://dash.example"}, "http://192.168.1.1", router, refused},
++		{"list, a file or a sandboxed frame", []string{"https://dash.example"}, "null", router, refused},
++	} {
++		t.Run(testCase.name, func(t *testing.T) {
++			t.Parallel()
++			address := newOriginTestServer(t, "", testCase.allowed...)
++			for _, path := range []string{"/connections", "/traffic", "/logs", "/memory"} {
++				require.Equal(t, testCase.status, webSocketStatus(t, address, path, testCase.origin, testCase.host), path)
++			}
++		})
++	}
++}
++
++// The secret is asked for as before, of the pages that are allowed.
++func TestWebSocketOriginAndSecret(t *testing.T) {
++	t.Parallel()
++	address := newOriginTestServer(t, "word", "https://dash.example")
++	require.Equal(t, http.StatusSwitchingProtocols, webSocketStatus(t, address, "/traffic?token=word", "https://dash.example", ""))
++	require.Equal(t, http.StatusUnauthorized, webSocketStatus(t, address, "/traffic?token=other", "https://dash.example", ""))
++	require.Equal(t, http.StatusForbidden, webSocketStatus(t, address, "/traffic?token=word", "http://other.example", ""))
 +}
 diff --git a/experimental/clashapi/server_resources.go b/experimental/clashapi/server_resources.go
 index 4eee50967..8b6e4aac6 100644

@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r36 (not released yet; fork `f02aa603c250`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r36 (not released yet; fork `89059b42fa9c`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -190,6 +190,12 @@ How the program reaches them, which decides how a change shows up:
   does (1026). A WebSocket transport with TLS and without a `Host` header sends the server name of TLS, and without
   a server name the address without its port. A `wireguard` endpoint in user space (not in the packages) can be
   used after `PostStart` only.
+- **sing-box 1.14.12**: the items `domain`, `domain_suffix`, `domain_keyword`, `domain_regex`, `adguard` and `preferred_by`
+  take the name from the new `InboundContext.DomainForMatch()`, in small letters and without a dot at the end, so a program
+  need not cut the dot itself. The Clash API answers a WebSocket with 403 when the page that opens it (`Origin`) is neither
+  in `access_control_allow_origin` nor served by the API itself; without the option every page is allowed, and a request
+  without `Origin` always is (0412). `client` in the metadata of a connection is `chromium` for the QUIC of a current
+  Chromium, which was `quic-go` before. The API of the package `urltestgroup` did not change.
 - **Rules and FakeIP** (1026): the items that match names try the name a FakeIP address was given for beside the
   sniffed one. A program that calls the rules itself gets this with `InboundContext.FakeIP` and
   `Destination.Fqdn` set. `adapter.InboundListenAddress` is implemented by `tproxy` and `redirect` too (1028):
@@ -338,9 +344,9 @@ inbound connection`).
 
 ### The version
 
-The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.11-pdk-r36`); podkop-exp
+The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.12-pdk-r36`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.11-pdk-f02aa603c250`) and reads both up to `-pdk-`.
+(`1.14.12-pdk-89059b42fa9c`) and reads both up to `-pdk-`.
 
 ## Clash API
 

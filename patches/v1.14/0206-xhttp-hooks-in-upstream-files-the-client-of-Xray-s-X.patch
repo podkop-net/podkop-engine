@@ -29,7 +29,7 @@ index c3089a6cf..1811df5f2 100644
 +	V2RayTransportTypeXHTTP       = "xhttp"
  )
 diff --git a/go.mod b/go.mod
-index 1f295fea1..7fab4d74f 100644
+index 57aa0d7ad..689b2ba72 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -18,6 +18,7 @@ require (

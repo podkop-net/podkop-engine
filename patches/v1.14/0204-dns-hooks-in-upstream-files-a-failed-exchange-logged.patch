@@ -17,7 +17,7 @@ Pdk-Patch: 0204
  2 files changed, 10 insertions(+), 6 deletions(-)
 
 diff --git a/dns/client.go b/dns/client.go
-index 9883918f8..c35070deb 100644
+index e3e4aa34f..b74a6e05f 100644
 --- a/dns/client.go
 +++ b/dns/client.go
 @@ -51,6 +51,8 @@ type Client struct {
@@ -30,7 +30,7 @@ index 9883918f8..c35070deb 100644
  
  type ClientOptions struct {
 diff --git a/dns/router.go b/dns/router.go
-index 94855fd56..552ee5b00 100644
+index 17bc17e1d..7f36a4364 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -1189,10 +1189,12 @@ func (r *Router) exchangeLegacy(ctx context.Context, exchangeCtx *dnsExchangeCon

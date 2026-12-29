@@ -41,7 +41,7 @@ Pdk-Patch: 0901
  create mode 100644 dns/client_silent_test.go
 
 diff --git a/dns/client.go b/dns/client.go
-index bea3d2fcb..1d59dbe39 100644
+index 48aed85ec..4e6e10207 100644
 --- a/dns/client.go
 +++ b/dns/client.go
 @@ -53,6 +53,7 @@ type Client struct {
@@ -52,7 +52,7 @@ index bea3d2fcb..1d59dbe39 100644
  	ipv6IfNoIPv4      bool
  }
  
-@@ -767,7 +768,7 @@ func stripDNSPadding(response *dns.Msg) {
+@@ -766,7 +767,7 @@ func stripDNSPadding(response *dns.Msg) {
  }
  
  func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg) (*dns.Msg, error) {
@@ -61,7 +61,7 @@ index bea3d2fcb..1d59dbe39 100644
  	if err == nil {
  		stripDNSPadding(response)
  		return response, nil
-@@ -779,7 +780,7 @@ func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNST
+@@ -778,7 +779,7 @@ func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNST
  }
  
  func (c *Client) exchangeToTransportAsync(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg, callback func(response *dns.Msg, err error)) {
@@ -539,7 +539,7 @@ index 000000000..fabb146a7
 +	require.Nil(t, response)
 +}
 diff --git a/dns/router.go b/dns/router.go
-index b82e0c929..cb42231b2 100644
+index 01c9dd719..1e76c7c88 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -1438,6 +1438,9 @@ func (r *Router) ResetNetwork() {

@@ -209,7 +209,7 @@ Pdk-Patch: 0002
  5 files changed, 337 insertions(+), 110 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index 6caaa93f1..1f295fea1 100644
+index fe45ab413..57aa0d7ad 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -65,14 +65,14 @@ require (
@@ -269,7 +269,7 @@ index 6caaa93f1..1f295fea1 100644
 +// stream and of the connection apart. The modules cronet-go/all and cronet-go/lib/... stay upstream's
 +replace github.com/sagernet/cronet-go => github.com/podkop-net/cronet-go v0.0.0-pdk.1
 diff --git a/go.sum b/go.sum
-index ddc88d651..4df45ce93 100644
+index 733a887ff..6730b52dd 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -10,6 +10,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
@@ -329,20 +329,20 @@ index ddc88d651..4df45ce93 100644
  github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023 h1:Hn8xVqhz6g7LEUs4S6QC1cPNJcUshg7NdasGRK/oMXY=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023/go.mod h1:PWX7WygD8jpwfqfaGNySXpJYTn0SOwjBI1BKHHC2+Bw=
--github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615 h1:0KixdVXWP+7Wl69fhq7v4TOlLE1jNDSv2j3RplGmFhs=
--github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
+-github.com/sagernet/sing-quic v0.7.2-0.20261225235405-bde8d2c8158b h1:tJaGIL/obg0kOItbqwfjVXH/JuGxjYiWUPRLumV3l6I=
+-github.com/sagernet/sing-quic v0.7.2-0.20261225235405-bde8d2c8158b/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
  github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87 h1:PQ78t8uEfzCGGBoAxv3gBSUHEdwufMLsE/U4N41jT80=
  github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
  github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261222105445-5a07ac6276e6 h1:W6D0Jt9Js9nuW6cj7WQE1KesI+gvtIGmDKXrrASfilk=
-@@ -334,8 +338,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 h1:0+lAvCD5BJj
- github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
+@@ -334,8 +338,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261226025414-09853d2cb194 h1:YEuZDiZOlHI
+ github.com/sagernet/sing-tun v0.9.7-0.20261226025414-09853d2cb194/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327 h1:A0+z9xyu+HzyWeM561ya15r4kiD4FiS6tJ44Tmgv+2U=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327/go.mod h1:ADAZZU85MnM91XNhd2TdZRTaIbA7RjTZuQ1KCHcUbNg=
 -github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f h1:e59a6JvRAh9QEIvZvRmDu2TEzF592huCMvLmizFZ3so=
 -github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1 h1:XkJcivBC9V4wBjiGXIXZ229aZCU1hzcbp6kSkkyQ478=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1/go.mod h1:NjhsCEWedJm7eFLyhuBgIEzwfhRmytrUoiLluxs5Sk8=
- github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261213132550-c303525bc0f0 h1:j3Wywdu40Ix4S6fJxyxww6ohq/cxKsAsvs6xWHzwcfU=
+ github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261224081547-4fb5ace8dccd h1:9XrCPKD4tQ6E60AKjnXSMnRhn4KnWJ4ND60piQVLuMo=
 @@ -416,18 +418,6 @@ go4.org/mem v0.0.0-20240501181205-ae6ca9944745 h1:Tl++JLUCe4sxGu8cTpDzRLd3tN7US4
  go4.org/mem v0.0.0-20240501181205-ae6ca9944745/go.mod h1:reUoABIJ9ikfM5sgtSF3Wushcza7+WeD01VB9Lirh3g=
  go4.org/netipx v0.0.0-20231129151722-fdeea329fbba h1:0b9z3AuHCjxk0x/opv64kcgZLBseWJUpBw5I82+2U4M=
@@ -616,7 +616,7 @@ index d2ac0a626..2ecbfbe1a 100644
  	if err != nil {
  		return nil, err
 diff --git a/test/go.mod b/test/go.mod
-index 2d37bc730..75640240f 100644
+index d2edf9628..63ca821eb 100644
 --- a/test/go.mod
 +++ b/test/go.mod
 @@ -6,6 +6,20 @@ require github.com/sagernet/sing-box v0.0.0
@@ -664,7 +664,7 @@ index 2d37bc730..75640240f 100644
  	golang.zx2c4.com/wireguard/windows v0.5.3 // indirect
  	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
 diff --git a/test/go.sum b/test/go.sum
-index 728593968..10a7930b2 100644
+index 70e8ce5e3..590dac319 100644
 --- a/test/go.sum
 +++ b/test/go.sum
 @@ -6,6 +6,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
@@ -724,20 +724,20 @@ index 728593968..10a7930b2 100644
  github.com/sagernet/sing-openconnect v0.1.1-0.20261219010209-89c742e08215/go.mod h1:4AKZLVcvY3r54UaK2Gbnm7aN8pOwdLz+y4EP0QFZ5Eg=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023 h1:Hn8xVqhz6g7LEUs4S6QC1cPNJcUshg7NdasGRK/oMXY=
  github.com/sagernet/sing-openvpn v0.1.1-0.20261215040643-541f0c235023/go.mod h1:PWX7WygD8jpwfqfaGNySXpJYTn0SOwjBI1BKHHC2+Bw=
--github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615 h1:0KixdVXWP+7Wl69fhq7v4TOlLE1jNDSv2j3RplGmFhs=
--github.com/sagernet/sing-quic v0.7.2-0.20261222105445-4e091c605615/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
+-github.com/sagernet/sing-quic v0.7.2-0.20261225235405-bde8d2c8158b h1:tJaGIL/obg0kOItbqwfjVXH/JuGxjYiWUPRLumV3l6I=
+-github.com/sagernet/sing-quic v0.7.2-0.20261225235405-bde8d2c8158b/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
  github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87 h1:PQ78t8uEfzCGGBoAxv3gBSUHEdwufMLsE/U4N41jT80=
  github.com/sagernet/sing-shadowsocks v0.2.9-0.20261222105445-c2a6315dad87/go.mod h1:lo7TWEMDcN5/h5B8S0ew+r78ZODn6SwVaFhvB6H+PTI=
  github.com/sagernet/sing-shadowsocks2 v0.2.2-0.20261222105445-5a07ac6276e6 h1:W6D0Jt9Js9nuW6cj7WQE1KesI+gvtIGmDKXrrASfilk=
-@@ -343,8 +347,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096 h1:0+lAvCD5BJj
- github.com/sagernet/sing-tun v0.9.7-0.20261215065133-72d5a0b1f096/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
+@@ -343,8 +347,6 @@ github.com/sagernet/sing-tun v0.9.7-0.20261226025414-09853d2cb194 h1:YEuZDiZOlHI
+ github.com/sagernet/sing-tun v0.9.7-0.20261226025414-09853d2cb194/go.mod h1:oJMkxLEjgoJ/o9ngJiozzn7Ol/w2Vk20lEKxXtHj+08=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327 h1:A0+z9xyu+HzyWeM561ya15r4kiD4FiS6tJ44Tmgv+2U=
  github.com/sagernet/sing-usbip v0.0.0-20261215065319-9b98aa2e5327/go.mod h1:ADAZZU85MnM91XNhd2TdZRTaIbA7RjTZuQ1KCHcUbNg=
 -github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f h1:e59a6JvRAh9QEIvZvRmDu2TEzF592huCMvLmizFZ3so=
 -github.com/sagernet/sing-vmess v0.2.9-0.20261222105445-389585b06e6f/go.mod h1:P11scgTxMxVVQ8dlM27yNm3Cro40mD0+gHbnqrNGDuY=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1 h1:XkJcivBC9V4wBjiGXIXZ229aZCU1hzcbp6kSkkyQ478=
  github.com/sagernet/smux v1.5.50-sing-box-mod.1/go.mod h1:NjhsCEWedJm7eFLyhuBgIEzwfhRmytrUoiLluxs5Sk8=
- github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261213132550-c303525bc0f0 h1:j3Wywdu40Ix4S6fJxyxww6ohq/cxKsAsvs6xWHzwcfU=
+ github.com/sagernet/tailscale v1.102.1-sing-box-1.14-mod.5.0.20261224081547-4fb5ace8dccd h1:9XrCPKD4tQ6E60AKjnXSMnRhn4KnWJ4ND60piQVLuMo=
 @@ -433,18 +435,6 @@ go4.org/mem v0.0.0-20240501181205-ae6ca9944745 h1:Tl++JLUCe4sxGu8cTpDzRLd3tN7US4
  go4.org/mem v0.0.0-20240501181205-ae6ca9944745/go.mod h1:reUoABIJ9ikfM5sgtSF3Wushcza7+WeD01VB9Lirh3g=
  go4.org/netipx v0.0.0-20231129151722-fdeea329fbba h1:0b9z3AuHCjxk0x/opv64kcgZLBseWJUpBw5I82+2U4M=

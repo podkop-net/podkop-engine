@@ -93,6 +93,12 @@ Since r35, docs: urltest: the Chinese page has fallbacks and download_url
 The English page has had both since they came; the Chinese one had neither the fields nor their
 place in the structure. Only the page changes.
 
+Since r36 (sing-box 1.14.12) upstream's group begins its interval anew at the end of a round, because every other
+scheduled round found the results too fresh and was left out. This group had its own cure from the start (the first commit
+above) and keeps it: its rounds stay on the beat of the interval, by which they are numbered. urltest_rounds_test.go counts
+the tests of 20 intervals: one a member and an interval, none left out and none doubled, for one group and for two that
+have the same members.
+
 Pdk-Feature: urltest
 Pdk-Zone: groups
 Pdk-Layer: 04
@@ -150,6 +156,7 @@ Pdk-Patch: 0410
  protocol/group/urltestgroup/urltest_rest.go   |   94 ++
  .../group/urltestgroup/urltest_rest_test.go   |  387 ++++++
  .../urltestgroup/urltest_review2_test.go      |  245 ++++
+ .../group/urltestgroup/urltest_rounds_test.go |  118 ++
  .../group/urltestgroup/urltest_stalled.go     |  229 ++++
  .../urltestgroup/urltest_stalled_test.go      |  195 +++
  .../urltestgroup/urltest_started_test.go      |   29 +
@@ -157,7 +164,7 @@ Pdk-Patch: 0410
  protocol/group/urltestgroup/urltest_use.go    |   59 +
  .../group/urltestgroup/urltest_use_test.go    |  325 +++++
  route/network.go                              |    9 +
- 59 files changed, 12867 insertions(+), 30 deletions(-)
+ 60 files changed, 12985 insertions(+), 30 deletions(-)
  create mode 100644 common/urltest/download.go
  create mode 100644 common/urltest/download_test.go
  create mode 100644 common/urltest/history_detail.go
@@ -200,6 +207,7 @@ Pdk-Patch: 0410
  create mode 100644 protocol/group/urltestgroup/urltest_rest.go
  create mode 100644 protocol/group/urltestgroup/urltest_rest_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_review2_test.go
+ create mode 100644 protocol/group/urltestgroup/urltest_rounds_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_stalled.go
  create mode 100644 protocol/group/urltestgroup/urltest_stalled_test.go
  create mode 100644 protocol/group/urltestgroup/urltest_started_test.go
@@ -12622,6 +12630,130 @@ index 000000000..abeb0048a
 +	require.Eventually(t, func() bool { return requests.Load() >= 1 }, 5*time.Second, 5*time.Millisecond, "no round where no member has a result")
 +	// the member has passed: the report is refuted, and the rounds go on by the ticker
 +	require.Eventually(t, func() bool { return requests.Load() >= 3 }, 5*time.Second, 10*time.Millisecond)
++}
+diff --git a/protocol/group/urltestgroup/urltest_rounds_test.go b/protocol/group/urltestgroup/urltest_rounds_test.go
+new file mode 100644
+index 000000000..278cdba95
+--- /dev/null
++++ b/protocol/group/urltestgroup/urltest_rounds_test.go
+@@ -0,0 +1,118 @@
++package urltestgroup
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"sync"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/urltest"
++	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
++	M "github.com/sagernet/sing/common/metadata"
++	"github.com/sagernet/sing/service"
++	"github.com/sagernet/sing/service/pause"
++
++	"github.com/stretchr/testify/require"
++)
++
++// roundMember is a server that answers a URL test after a while, in memory, and keeps when it was asked.
++type roundMember struct {
++	*testMember
++	access sync.Mutex
++	asked  []time.Duration
++}
++
++func newRoundMember(tag string, began time.Time, after time.Duration) *roundMember {
++	member := &roundMember{}
++	member.testMember = newTestMember(C.TypeVLESS, tag, func(context.Context, string, M.Socksaddr) (net.Conn, error) {
++		member.access.Lock()
++		member.asked = append(member.asked, time.Since(began))
++		member.access.Unlock()
++		near, far := net.Pipe()
++		go func() {
++			defer far.Close()
++			request, err := http.ReadRequest(bufio.NewReader(far))
++			if err != nil {
++				return
++			}
++			request.Body.Close()
++			time.Sleep(after)
++			io.WriteString(far, "HTTP/1.1 204 No Content\r\n\r\n")
++		}()
++		return near, nil
++	})
++	return member
++}
++
++// newRoundGroup is a group in use that tests its members with one URL every interval.
++func newRoundGroup(t *testing.T, history *urltest.HistoryStorage, interval time.Duration, members ...adapter.Outbound) *URLTestGroup {
++	t.Helper()
++	ctx := pause.WithDefaultManager(service.ContextWithPtr(service.ContextWithDefaultRegistry(context.Background()), history))
++	group, err := NewURLTestGroup(ctx, nil, log.NewNOPFactory().Logger(), members, nil, "http://test.example/", "", interval, 50, 24*time.Hour, false)
++	require.NoError(t, err)
++	return group
++}
++
++// A group in use tests every member once an interval: no scheduled round passes over a member
++// because its result is of the round before, however long its test took, and no member is tested
++// twice in an interval, also when two groups have it. sing-box until 1.14.11 left out every other
++// round, because the result of a round is younger than the interval by the time the test took when
++// the next one comes; since 1.14.12 it begins the interval anew at the end of a round. This group
++// keeps the beat of its rounds, by which they are numbered (roundPlan), and takes a result for fresh
++// only for the interval less the limit of a test.
++func TestRoundsNeitherSkippedNorDoubled(t *testing.T) {
++	const (
++		interval = time.Minute
++		rounds   = 20
++	)
++	for _, testCase := range []struct {
++		name   string
++		groups int
++	}{{"one group", 1}, {"two groups with the same members", 2}} {
++		t.Run(testCase.name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				// what these variables hold was made outside of this test's clock
++				savedSlots, savedProbes := probeSlots, probes
++				probeSlots, probes = make(chan struct{}, cap(savedSlots)), newProber(savedProbes.spacing)
++				defer func() { probeSlots, probes = savedSlots, savedProbes }()
++
++				began := time.Now()
++				var (
++					members   []*roundMember
++					outbounds []adapter.Outbound
++				)
++				for _, after := range []time.Duration{0, 300 * time.Millisecond, 5 * time.Second, C.TCPTimeout - time.Second} {
++					member := newRoundMember(fmt.Sprint("after ", after), began, after)
++					members, outbounds = append(members, member), append(outbounds, member)
++				}
++				history := urltest.NewHistoryStorage()
++				for range testCase.groups {
++					group := newRoundGroup(t, history, interval, outbounds...)
++					defer group.Close()
++					group.PostStart()
++					group.Touch()
++					time.Sleep(20 * time.Second) // the second group beats 20 s after the first
++				}
++				time.Sleep(rounds*interval + interval/2 - time.Since(began))
++				for _, member := range members {
++					member.access.Lock()
++					asked := member.asked
++					member.access.Unlock()
++					// the round at the start and one an interval
++					require.Len(t, asked, rounds+1, "%s was asked at %v", member.Tag(), asked)
++					for i := 1; i < len(asked); i++ {
++						require.InDelta(t, interval.Seconds(), (asked[i] - asked[i-1]).Seconds(), C.TCPTimeout.Seconds(), "%s was asked at %v", member.Tag(), asked)
++					}
++				}
++			})
++		})
++	}
 +}
 diff --git a/protocol/group/urltestgroup/urltest_stalled.go b/protocol/group/urltestgroup/urltest_stalled.go
 new file mode 100644

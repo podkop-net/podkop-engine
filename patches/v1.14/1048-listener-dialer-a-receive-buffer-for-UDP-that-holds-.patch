@@ -8,7 +8,7 @@ outbounds receive with, had the kernel's default, 212992 bytes, the same on
 OpenWrt 24.10 and 25.12. The kernel charges a packet with all the memory it
 takes: on an OpenWrt machine the default held 39 datagrams of 1200 bytes. A
 burst of 64 lost 40 % of them, an even stream of 10000 a second (96 Mbit/s)
-0.2 to 4 %, and since the listener is one socket for all clients, a client that
+0.2 to 9 %, and since the listener is one socket for all clients, a client that
 sends fast took the small packets of the others with it: half and more of them.
 
 They get 2 MiB now, with SO_RCVBUFFORCE, which passes over net.core.rmem_max;

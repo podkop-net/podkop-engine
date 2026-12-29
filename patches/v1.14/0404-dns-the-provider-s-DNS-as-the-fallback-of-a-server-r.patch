@@ -51,10 +51,10 @@ Pdk-Patch: 0404
  create mode 100644 dns/client_fallback_test.go
 
 diff --git a/dns/client.go b/dns/client.go
-index 8d725404b..844c457a7 100644
+index 3c4ec39a7..f95b615eb 100644
 --- a/dns/client.go
 +++ b/dns/client.go
-@@ -765,7 +765,7 @@ func stripDNSPadding(response *dns.Msg) {
+@@ -764,7 +764,7 @@ func stripDNSPadding(response *dns.Msg) {
  }
  
  func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNSTransport, message *dns.Msg) (*dns.Msg, error) {
@@ -63,7 +63,7 @@ index 8d725404b..844c457a7 100644
  	if err == nil {
  		stripDNSPadding(response)
  		return response, nil
-@@ -773,11 +773,11 @@ func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNST
+@@ -772,11 +772,11 @@ func (c *Client) exchangeToTransport(ctx context.Context, transport adapter.DNST
  	if rcodeError, ok := errors.AsType[RcodeError](err); ok {
  		return FixedResponseStatus(message, int(rcodeError)), nil
  	}
@@ -77,7 +77,7 @@ index 8d725404b..844c457a7 100644
  		if err == nil {
  			stripDNSPadding(response)
  			callback(response, nil)
-@@ -787,7 +787,7 @@ func (c *Client) exchangeToTransportAsync(ctx context.Context, transport adapter
+@@ -786,7 +786,7 @@ func (c *Client) exchangeToTransportAsync(ctx context.Context, transport adapter
  			callback(FixedResponseStatus(message, int(rcodeError)), nil)
  			return
  		}
@@ -2402,7 +2402,7 @@ index 000000000..311ca7e16
 +	}
 +}
 diff --git a/dns/router.go b/dns/router.go
-index c848097d8..5323449a7 100644
+index 43421349d..11813efbe 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -51,6 +51,10 @@ type Router struct {

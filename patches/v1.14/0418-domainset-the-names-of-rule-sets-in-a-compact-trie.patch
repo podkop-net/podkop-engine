@@ -33,9 +33,9 @@ Pdk-Patch: 0418
  common/srs/binary.go               |  23 +-
  option/rule_set.go                 |   7 +-
  route/rule/rule_headless.go        |   4 +
- route/rule/rule_item_domain.go     |  42 +-
+ route/rule/rule_item_domain.go     |  43 +-
  route/rule/rule_set_local.go       |   2 +
- 14 files changed, 2504 insertions(+), 34 deletions(-)
+ 14 files changed, 2504 insertions(+), 35 deletions(-)
  create mode 100644 common/domainset/addresses_test.go
  create mode 100644 common/domainset/collector.go
  create mode 100644 common/domainset/domainset.go
@@ -2700,11 +2700,14 @@ index b131a5ea6..a40183881 100644
  	if len(options.DomainKeyword) > 0 {
  		item := NewDomainKeywordItem(options.DomainKeyword)
 diff --git a/route/rule/rule_item_domain.go b/route/rule/rule_item_domain.go
-index 7e6484ea8..b241c1898 100644
+index db3885e40..95e7cbf23 100644
 --- a/route/rule/rule_item_domain.go
 +++ b/route/rule/rule_item_domain.go
-@@ -5,6 +5,8 @@ import (
- 	"strings"
+@@ -2,9 +2,10 @@ package rule
+ 
+ import (
+ 	"slices"
+-	"strings"
  
  	"github.com/sagernet/sing-box/adapter"
 +	"github.com/sagernet/sing-box/common/domainset"
@@ -2712,7 +2715,7 @@ index 7e6484ea8..b241c1898 100644
  	"github.com/sagernet/sing/common/domain"
  	E "github.com/sagernet/sing/common/exceptions"
  )
-@@ -12,7 +14,7 @@ import (
+@@ -12,7 +13,7 @@ import (
  var _ RuleItem = (*DomainItem)(nil)
  
  type DomainItem struct {
@@ -2721,7 +2724,7 @@ index 7e6484ea8..b241c1898 100644
  	description string
  }
  
-@@ -23,31 +25,15 @@ func NewDomainItem(domains []string, domainSuffixes []string) (*DomainItem, erro
+@@ -23,31 +24,15 @@ func NewDomainItem(domains []string, domainSuffixes []string) (*DomainItem, erro
  	if slices.Contains(domainSuffixes, "") {
  		return nil, E.New("domain_suffix: empty item is not allowed")
  	}
@@ -2760,7 +2763,7 @@ index 7e6484ea8..b241c1898 100644
  	}, nil
  }
  
-@@ -58,6 +44,14 @@ func NewRawDomainItem(matcher *domain.Matcher) *DomainItem {
+@@ -58,6 +43,14 @@ func NewRawDomainItem(matcher *domain.Matcher) *DomainItem {
  	}
  }
  
@@ -2773,8 +2776,8 @@ index 7e6484ea8..b241c1898 100644
 +}
 +
  func (r *DomainItem) Match(metadata *adapter.InboundContext) bool {
- 	var domainHost string
- 	if metadata.Domain != "" {
+ 	domainHost := metadata.DomainForMatch()
+ 	if domainHost == "" {
 diff --git a/route/rule/rule_set_local.go b/route/rule/rule_set_local.go
 index 2b737762b..144bc5a3c 100644
 --- a/route/rule/rule_set_local.go

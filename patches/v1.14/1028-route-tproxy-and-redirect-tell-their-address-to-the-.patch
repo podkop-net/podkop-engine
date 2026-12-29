@@ -38,10 +38,10 @@ Pdk-Patch: 1028
  create mode 100644 protocol/redirect/listen_address_test.go
 
 diff --git a/adapter/inbound.go b/adapter/inbound.go
-index cbaff82c2..33c45d65e 100644
+index e87e82a7e..b80021398 100644
 --- a/adapter/inbound.go
 +++ b/adapter/inbound.go
-@@ -23,9 +23,10 @@ type Inbound interface {
+@@ -24,9 +24,10 @@ type Inbound interface {
  }
  
  // InboundListenAddress is implemented by an inbound that gives a connection its own listen

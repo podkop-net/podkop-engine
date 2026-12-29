@@ -4,9 +4,9 @@ Date: Tue, 29 Dec 2026 11:10:31 +0300
 Subject: [PATCH] go.mod: the copies of uTLS, sing-vmess, quic-go and sing-quic
  for r36
 
-The patches from 1040 on need what these versions add, so they come first. The replace lines are those of 0002; the
-versions of the originals that they stand on did not change. What comes with the copies themselves, without a patch here
-that says so:
+The patches from 1040 on need what these versions add, so they come first. The replace lines are those of 0002. sing-quic
+stands on bde8d2c8158b, the version sing-box 1.14.12 takes (until this patch the copy is the one of 1.14.11); the versions
+of the other originals did not change. What comes with the copies themselves, without a patch here that says so:
 
 uTLS v1.9.0-alpha.1-pdk.3:
   - A connection takes the buffer for the records of TLS for the moment of a read and waits without one. It kept 18 KiB
@@ -14,9 +14,9 @@ uTLS v1.9.0-alpha.1-pdk.3:
   - A TLS 1.2 server that asks for a new handshake is refused (1042 has the test).
 
 sing-vmess v0.2.9-pdk.6, mostly for Vision:
-  - Two faults that broke one connection in 256 are gone. One came when a server had cut a record of the inner connection
-    in two; the other when one write was so large, 8171 bytes, that it made several padded blocks, and showed as "bad
-    record MAC" at the site.
+  - Two faults are gone, each of which broke one in 256 of the connections that it could meet: those in which a server had
+    cut a record of the inner connection in two, and those in which one write was so large, 8171 bytes, that it made
+    several padded blocks; the latter showed as "bad record MAC" at the site.
   - The padding of an upload ends at the end of a record of the inner connection, as with Xray 26.12.22. What follows it
     looks like a row of TLS records on the wire again.
   - A connection that waits holds no buffer, also before the first answer of the server.
@@ -34,6 +34,11 @@ as a client and as a server, and TUIC with "bbr".
   - An upload keeps less of a queue in front of the line, so a small question beside it is answered sooner. On an emulated
     line of 100 Mbit/s with 30 ms half of the answers came after 33 ms with it and after 52 without (r35 41); on a
     Filogic 820 router with its port at 100 Mbit/s after 35 ms, with r35 after 52. Both with io_mode one.
+Of upstream's repair of BBR in 1.14.12 (bde8d2c) it has the product of a bandwidth and a time that no longer overflows.
+Upstream's pacer also saves 4 ms of sending now, 2 ms before; this copy keeps the 2 ms, because its pacer saves up to 16 ms
+more after a turn that was busy with received packets.
+What is worse than in r35, in a model of the line: if the line becomes four times slower right after a row of small
+uploads, an upload loses 38 % in the next two seconds, with r35 10 %.
 
 test/go.mod names the same copies.
 
@@ -49,7 +54,7 @@ Pdk-Patch: 1039
  4 files changed, 32 insertions(+), 27 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index ffc6262e2..f41011058 100644
+index 6a1d0975b..bd3c9eae8 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -192,20 +192,25 @@ require (
@@ -86,7 +91,7 @@ index ffc6262e2..f41011058 100644
  // 32-bit MIPS only: Poly1305 on 26-bit limbs (one 32 x 32 -> 64-bit multiply per product) and a
  // ChaCha20 quarter round the compiler inlines, and on mipsle the assembly of both from Go CL 585755
 diff --git a/go.sum b/go.sum
-index 15ff9f0ad..f4339bbca 100644
+index c0ae67cdb..83cc3992b 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -10,8 +10,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
@@ -112,7 +117,7 @@ index 15ff9f0ad..f4339bbca 100644
 -github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4 h1:m7MgriBjJErc6bGxlYxHb+Nf4EC0Cup1oRFBCuf8GZs=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.7 h1:9xUxCwXzFEYw5rzOslhn2dIXmAkXA3/kH1XIH7rO7Rk=
++github.com/podkop-net/sing-quic v0.7.2-pdk.7 h1:SLa6tn25YOY2p+ehB+yYgXNGE1gfYB15xHCwPqw33xE=
 +github.com/podkop-net/sing-quic v0.7.2-pdk.7/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3 h1:V3HAyaES4lqACEOeftkCy5Ua3f8nwrXXGKbGT08X3Fc=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
@@ -120,7 +125,7 @@ index 15ff9f0ad..f4339bbca 100644
  github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
  github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
 diff --git a/test/go.mod b/test/go.mod
-index 65b68f522..bbc74c27a 100644
+index c3270e18e..3c238469d 100644
 --- a/test/go.mod
 +++ b/test/go.mod
 @@ -8,13 +8,13 @@ replace github.com/sagernet/sing-box => ../
@@ -142,7 +147,7 @@ index 65b68f522..bbc74c27a 100644
  replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3
  
 diff --git a/test/go.sum b/test/go.sum
-index c9daacb48..7a29275d6 100644
+index 2d3e3ba47..fcc89f3c5 100644
 --- a/test/go.sum
 +++ b/test/go.sum
 @@ -6,8 +6,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
@@ -168,7 +173,7 @@ index c9daacb48..7a29275d6 100644
 -github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4 h1:m7MgriBjJErc6bGxlYxHb+Nf4EC0Cup1oRFBCuf8GZs=
 +github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
-+github.com/podkop-net/sing-quic v0.7.2-pdk.7 h1:9xUxCwXzFEYw5rzOslhn2dIXmAkXA3/kH1XIH7rO7Rk=
++github.com/podkop-net/sing-quic v0.7.2-pdk.7 h1:SLa6tn25YOY2p+ehB+yYgXNGE1gfYB15xHCwPqw33xE=
 +github.com/podkop-net/sing-quic v0.7.2-pdk.7/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3 h1:V3HAyaES4lqACEOeftkCy5Ua3f8nwrXXGKbGT08X3Fc=
 +github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=

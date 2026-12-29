@@ -143,7 +143,7 @@ index d78b0bf59..00466bb2c 100644
 +	require.Empty(t, metadata.Protocol)
 +}
 diff --git a/common/sniff/quic.go b/common/sniff/quic.go
-index e3ecfcf45..a820ac845 100644
+index 3ce6a1865..7fc206a9e 100644
 --- a/common/sniff/quic.go
 +++ b/common/sniff/quic.go
 @@ -293,6 +293,14 @@ func QUICClientHello(ctx context.Context, metadata *adapter.InboundContext, pack

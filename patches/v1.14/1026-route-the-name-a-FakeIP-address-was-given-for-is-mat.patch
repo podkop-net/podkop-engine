@@ -9,12 +9,13 @@ A client asks for a name, gets a FakeIP address and connects to it. The items of
 shows in its first bytes and took the name the address was given for only when it shows none. When the two
 differ and the shown one is in no rule, the connection went out by `final`: with the usual list of names for a
 proxy, directly, to the real address of the listed site. Such clients are proxy programs whose server has a
-listed name and whose hello shows another one, an HTTP proxy that is reached by its name, a name with a dot
-at the end, and a site behind the outer name of ECH.
+listed name and whose hello shows another one, an HTTP proxy that is reached by its name, and a site behind
+the outer name of ECH.
 
 The items now try the shown name first and then the name the address was given for. The order of the rules
 decides as before: a rule further up that has the shown name keeps the connection, and an inverted rule is
-not met when either name is in its list.
+not met when either name is in its list. Both are compared in small letters and without a dot at the end, as
+sing-box compares the shown one since 1.14.12.
 
 Nothing changes for a connection to any other address (a comparison of one byte in an item that did not
 match), for a client that shows the name it asked for or none, for a connection a rule has given another
@@ -31,11 +32,11 @@ Pdk-Patch: 1026
 ---
  dns/fakeip_connection_test.go              |  49 +++++++++
  route/rule/rule_item_domain.go             |   6 +-
- route/rule/rule_item_domain_fakeip.go      |  32 ++++++
- route/rule/rule_item_domain_fakeip_test.go | 111 +++++++++++++++++++++
+ route/rule/rule_item_domain_fakeip.go      |  35 +++++++
+ route/rule/rule_item_domain_fakeip_test.go | 114 +++++++++++++++++++++
  route/rule/rule_item_domain_keyword.go     |   8 ++
  route/rule/rule_item_domain_regex.go       |   8 ++
- 6 files changed, 213 insertions(+), 1 deletion(-)
+ 6 files changed, 219 insertions(+), 1 deletion(-)
  create mode 100644 dns/fakeip_connection_test.go
  create mode 100644 route/rule/rule_item_domain_fakeip.go
  create mode 100644 route/rule/rule_item_domain_fakeip_test.go
@@ -96,40 +97,43 @@ index 000000000..061084b24
 +	require.Equal(t, []netip.Addr{listed.address}, addresses)
 +}
 diff --git a/route/rule/rule_item_domain.go b/route/rule/rule_item_domain.go
-index b241c1898..d473b12dd 100644
+index 95e7cbf23..30be73909 100644
 --- a/route/rule/rule_item_domain.go
 +++ b/route/rule/rule_item_domain.go
-@@ -62,7 +62,11 @@ func (r *DomainItem) Match(metadata *adapter.InboundContext) bool {
+@@ -56,7 +56,11 @@ func (r *DomainItem) Match(metadata *adapter.InboundContext) bool {
  	if domainHost == "" {
  		return false
  	}
--	return r.matcher.Match(strings.ToLower(domainHost))
-+	if r.matcher.Match(strings.ToLower(domainHost)) {
+-	return r.matcher.Match(domainHost)
++	if r.matcher.Match(domainHost) {
 +		return true
 +	}
 +	asked := askedDomain(metadata)
-+	return asked != "" && r.matcher.Match(strings.ToLower(asked))
++	return asked != "" && r.matcher.Match(asked)
  }
  
  func (r *DomainItem) String() string {
 diff --git a/route/rule/rule_item_domain_fakeip.go b/route/rule/rule_item_domain_fakeip.go
 new file mode 100644
-index 000000000..6ca6164ab
+index 000000000..71c748376
 --- /dev/null
 +++ b/route/rule/rule_item_domain_fakeip.go
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,35 @@
 +package rule
 +
 +import (
++	"strings"
++
 +	"github.com/sagernet/sing-box/adapter"
 +	M "github.com/sagernet/sing/common/metadata"
 +)
 +
 +// askedDomain is the name the FakeIP address of a connection was given for, when the client
-+// shows another one in its first bytes: a TLS client with a server name of its own, an HTTP
-+// proxy that is reached by its name, a name with a dot at the end. The items of a rule that
-+// match names try it after the shown one: the address was given because of this name, and it
-+// is what the direct outbound would resolve and dial.
++// shows another one in its first bytes: a TLS client with a server name of its own, or an HTTP
++// proxy that is reached by its name. The items of a rule that match names try it after the shown
++// one: the address was given because of this name, and it is what the direct outbound would
++// resolve and dial. It is written as DomainForMatch writes the shown one: in small letters and
++// without a dot at the end.
 +//
 +// It is empty for a connection to any other address, for a DNS query made on behalf of a
 +// FakeIP connection (its metadata has no destination), and for a connection a rule has given
@@ -148,14 +152,14 @@ index 000000000..6ca6164ab
 +	if original.IsValid() && original.Fqdn != destination.Fqdn {
 +		return ""
 +	}
-+	return destination.Fqdn
++	return strings.ToLower(strings.TrimSuffix(destination.Fqdn, "."))
 +}
 diff --git a/route/rule/rule_item_domain_fakeip_test.go b/route/rule/rule_item_domain_fakeip_test.go
 new file mode 100644
-index 000000000..f98fca5a3
+index 000000000..22de0e173
 --- /dev/null
 +++ b/route/rule/rule_item_domain_fakeip_test.go
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,114 @@
 +package rule
 +
 +import (
@@ -212,6 +216,9 @@ index 000000000..f98fca5a3
 +			require.True(t, rule.Match(fakeIPConnection("u.listed.example", "u.listed.example")), "the same name")
 +			require.True(t, rule.Match(fakeIPConnection("other.example", "u.listed.example")), "another name shown")
 +			require.True(t, rule.Match(fakeIPConnection("other.example", "U.Listed.Example")), "asked in capitals")
++			require.True(t, rule.Match(fakeIPConnection("other.example", "U.Listed.Example.")), "asked in capitals with a dot at the end")
++			require.True(t, rule.Match(fakeIPConnection("U.Listed.Example.", "other.example")), "shown in capitals with a dot at the end")
++			require.True(t, rule.Match(fakeIPConnection("", "U.Listed.Example.")), "no name shown, asked in capitals with a dot at the end")
 +			require.True(t, rule.Match(fakeIPConnection("u.listed.example", "other.example")), "the shown name is in the rule")
 +			require.False(t, rule.Match(fakeIPConnection("other.example", "another.example")), "neither name is in the rule")
 +
@@ -268,10 +275,10 @@ index 000000000..f98fca5a3
 +	require.False(t, logical.Match(fakeIPConnection("u.listed.example", "u.not.listed.example")), "asked for a name of the exception")
 +}
 diff --git a/route/rule/rule_item_domain_keyword.go b/route/rule/rule_item_domain_keyword.go
-index 6e19a10cc..cbd74d5e3 100644
+index b7835aaf7..7d9124d93 100644
 --- a/route/rule/rule_item_domain_keyword.go
 +++ b/route/rule/rule_item_domain_keyword.go
-@@ -26,6 +26,14 @@ func (r *DomainKeywordItem) Match(metadata *adapter.InboundContext) bool {
+@@ -21,6 +21,14 @@ func (r *DomainKeywordItem) Match(metadata *adapter.InboundContext) bool {
  	if domainHost == "" {
  		return false
  	}
@@ -283,14 +290,14 @@ index 6e19a10cc..cbd74d5e3 100644
 +}
 +
 +func (r *DomainKeywordItem) matchDomain(domainHost string) bool {
- 	domainHost = strings.ToLower(domainHost)
  	for _, keyword := range r.keywords {
  		if strings.Contains(domainHost, keyword) {
+ 			return true
 diff --git a/route/rule/rule_item_domain_regex.go b/route/rule/rule_item_domain_regex.go
-index b9752a45a..02c7ecd0e 100644
+index 2e84db489..96f63ae02 100644
 --- a/route/rule/rule_item_domain_regex.go
 +++ b/route/rule/rule_item_domain_regex.go
-@@ -47,6 +47,14 @@ func (r *DomainRegexItem) Match(metadata *adapter.InboundContext) bool {
+@@ -42,6 +42,14 @@ func (r *DomainRegexItem) Match(metadata *adapter.InboundContext) bool {
  	if domainHost == "" {
  		return false
  	}
@@ -302,9 +309,9 @@ index b9752a45a..02c7ecd0e 100644
 +}
 +
 +func (r *DomainRegexItem) matchDomain(domainHost string) bool {
- 	domainHost = strings.ToLower(domainHost)
  	for _, matcher := range r.matchers {
  		if matcher.MatchString(domainHost) {
+ 			return true
 -- 
 2.53.0
 

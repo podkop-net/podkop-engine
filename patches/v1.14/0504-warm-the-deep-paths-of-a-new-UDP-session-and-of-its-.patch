@@ -223,7 +223,7 @@ index 000000000..b952cba53
 +	}
 +}
 diff --git a/dns/client.go b/dns/client.go
-index 844c457a7..bea3d2fcb 100644
+index f95b615eb..48aed85ec 100644
 --- a/dns/client.go
 +++ b/dns/client.go
 @@ -13,6 +13,7 @@ import (

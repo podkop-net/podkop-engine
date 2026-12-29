@@ -1,13 +1,13 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.11` plus the 125 patches of `patches/v1.14`: the commit
-`f02aa603c2501faf7224b3f630c4c914e1b96a6a` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.12` plus the 125 patches of `patches/v1.14`: the commit
+`89059b42fa9c40828228532cb18f83bb548fb036` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
-`git checkout -b pe-1.14 v1.14.11 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
+`git checkout -b pe-1.14 v1.14.12 && git am -3 <podkop-engine>/patches/v1.14/*.patch`; the OpenWrt
 package applies the same files with quilt. Each entry below says what a patch changes; the patch
 has the code, its header the reasons and the measurements. "since rN" is the podkop-engine release
 in which the feature first shipped, on any line (r22 and r23 were never released; their changes
@@ -25,10 +25,11 @@ sat in the patch of another feature moved home. That step changed no byte of wha
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
 library (cronet-go), and 27 new features and corrections came, from 1001 to 1032. No release has a
-patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 and 1039 to 1058 at the end and
-changes no other file, so the branch of the fork went on from the commit of r35. For that reason the new versions of the
-copied libraries are a patch of their own (1039) and not a change of 0002. 1036 to 1038 are left out, too. The next new patch is
-1059.
+patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 and 1039 to 1058 at the
+end. They were made on sing-box 1.14.11, and the whole series then moved to 1.14.12, so the branch of the fork begins anew at that
+tag. The move changed six patches of r35: 1026 and 0902 take a new meaning from upstream, 0412 and 0410 have a test more, 0418
+lost an import, 0002 has other lines around it. The new versions of the copied libraries stayed a patch of their own (1039).
+1036 to 1038 are left out, too. The next new patch is 1059.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -66,7 +67,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.11 — 125 patches
+## 1.14.12 — 125 patches
 
 ### Layer 00: build
 
@@ -101,7 +102,7 @@ The versions below are those that this patch names, the ones of r35. Since r36 f
   Vision in direct mode the copy loop reads the connection itself (splice, no buffer while idle;
   since r9). Each tag puts that commit on the version of sing-vmess the sing-box of its release
   takes: `pdk.4` (r31 to r34) on upstream f97239c, which sing-box 1.14.7 to 1.14.10 take, `pdk.5` (since
-  r35) on 389585b06e6f, which 1.14.11 takes. Upstream's commits between them write zeros into the
+  r35) on 389585b06e6f, which 1.14.11 and 1.14.12 take. Upstream's commits between them write zeros into the
   padding of Vision and of the VMess header, which was old memory of the engine before (pieces of other
   connections, sent to the server), end the read of a mux session whose client is gone, and send no
   VMess request whose header could not be made.
@@ -152,10 +153,11 @@ The versions below are those that this patch names, the ones of r35. Since r36 f
   Hysteria2 server. Two commits of ours are left in it, `Client.ConnectionStats` and the port mapping. The
   third, the datagrams handled in the loop that receives them (r31, `pdk.4`), is upstream's own now
   (1a2916e), for Hysteria too. quic-go stays at `pdk.3`: sing-box 1.14.11 still takes `mod.16`.
+- r36: sing-box 1.14.12 takes sing-quic bde8d2c8158b, and `v0.7.2-pdk.7` stands on it (1039); quic-go is still `mod.16`.
 
 **uTLS** (since r34)
 - `replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2`:
-  metacubex/utls v1.9.0-alpha.1, the version sing-box 1.14.9 to 1.14.11 take, with two commits
+  metacubex/utls v1.9.0-alpha.1, the version sing-box 1.14.9 to 1.14.12 take, with two commits
   (branch `pdk-1.14.9` of podkop-net/utls).
 - A private key for every classical key share. uTLS made a key for each classical share of a hello
   and kept the private key of the first one only. Firefox sends three shares, X25519MLKEM768,
@@ -192,7 +194,7 @@ The versions below are those that this patch names, the ones of r35. Since r36 f
   Chromium generates, which upstream publishes on another branch only. The other gives the
   `NaiveClient` the receive windows of a stream and of the connection apart (`StreamReceiveWindow`,
   `ConnectionReceiveWindow`), for 1015; the names are those of upstream's branch `dev`. Upstream's main
-  also has a repair of the padding of NaiveProxy that the version of sing-box 1.14.10 and 1.14.11 lacks.
+  also has a repair of the padding of NaiveProxy that the version of sing-box 1.14.10 to 1.14.12 lacks.
 - `cronet-go/all` and the `cronet-go/lib/…` modules (Chromium itself) stay upstream's. Only a build with
   `with_naive_outbound` compiles the library: without the line such a build stops with
   `unknown field StreamReceiveWindow`, and every other build does not need it. The tag is a `v0.x.y`:
@@ -303,7 +305,7 @@ small features are whole in this layer and follow the list.
 
 #### 0212 route: a chain with a URL test is dialed through the URL test
 `route-chain` · since r18 · [patch](../patches/v1.14/0212-route-a-chain-with-a-URL-test-is-dialed-through-the-.patch)
-- sing-box (still 1.14.11) dials the member a group selected, past the group; here a chain is dialed
+- sing-box (still 1.14.12) dials the member a group selected, past the group; here a chain is dialed
   through its first URL test group (`dialTarget`, `route/route.go`), which judges the dials of its
   members itself. Until r34 the two calls of it sat in 0406; since r35 they have a test of their own
   (`TestRoutedConnectionDialedThroughTheURLTest`).
@@ -733,6 +735,11 @@ small features are whole in this layer and follow the list.
   member tested out of turn. 1010 changes a log line of 0905. After an outage the group does by itself
   what it did in r34, with one difference, 1017. A program that tests members out of turn during the outage
   makes another one (1018), and a client of the Clash API that does so (1019).
+- r36: sing-box 1.14.12 repairs its own group, which left out every other round: the result of a round was a little younger than
+  the interval when the next one came. It begins the interval anew at the end of a round. This group never had the fault and
+  keeps the beat of its rounds, by which they are numbered; it takes a result for fresh only for the interval less the 15 s a
+  test may take. `TestRoundsNeitherSkippedNorDoubled`: 20 rounds, members that answer after 0, 0.3, 5 and 14 s, one group
+  and two groups with the same members, each member tested once in each interval.
 
 #### 0411 log: entries for the Clash API formatted only while read; a platform writer's level
 `log` · since r10 · [patch](../patches/v1.14/0411-log-entries-for-the-Clash-API-formatted-only-while-r.patch)
@@ -752,6 +759,10 @@ small features are whole in this layer and follow the list.
   upstream does.
 - The close time goes into the kept copy, not the record `/connections` reads (a data race); a
   tracker drops the sniffer state and DNS answers. Also has lines of 0421 in `tracker.go`.
+- r36: sing-box 1.14.12 refuses a WebSocket to a page that `access_control_allow_origin` does not name; it is taken as it is.
+  `server_origin_test.go` keeps what has to go on, on `/connections`, `/traffic`, `/logs` and `/memory`: the dashboard that the
+  API serves itself, by its address and by a name; a dashboard at another address that is in the list; programs, which send no
+  `Origin`; every page when there is no list. Another page, one of the router at another port and `null` are refused.
 
 #### 0413 tlsspoof: the forged ClientHello the way the connection goes, REALITY takes it
 `tlsspoof` · since r13 · [patch](../patches/v1.14/0413-tlsspoof-the-forged-ClientHello-the-way-the-connecti.patch)
@@ -1056,6 +1067,9 @@ small features are whole in this layer and follow the list.
   downloaded, refused and downloaded again every 30 s. `dns/address_only_rule_set.go`,
   `dns/router.go`: the set is taken, matches nothing in that rule, and a warning tells it once per
   set.
+- r36: the warning no longer comes for a rule with `rule_set_ip_cidr_match_source`. There the addresses are compared with the
+  device that asks, so the rule does match; from r31 to r35 the log said that it matches nothing. sing-box 1.14.12 no longer
+  refuses such a rule either.
 
 #### 0903 cachefile: a cache file that cannot be opened does not fail the start, and the cache moves to the temporary directory when its storage cannot take writes; a start with nothing to clean writes nothing
 `cachefile-start` · since r31 · [patch](../patches/v1.14/0903-cachefile-a-cache-file-that-cannot-be-opened-does-no.patch)
@@ -1396,7 +1410,7 @@ small features are whole in this layer and follow the list.
   transport dials its server through that dialer, so the error became the error of the exchange,
   and the places that turn a response-code error into a reply with that code took it for the
   server's answer to the query: `dns/client.go` (`exchangeToTransport`, upstream lines, the same in
-  v1.14.9 to v1.14.11), the group of 0316 (`groupResult`), the fallback of 0404 and the silent
+  v1.14.9 to v1.14.12), the group of 0316 (`groupResult`), the fallback of 0404 and the silent
   state of 0901. A resolver that answers NXDOMAIN for the name of a DoH or DoT server made every query to that
   server an NXDOMAIN reply: a group did not move on to its next member, the fallback did not ask
   the provider's servers.
@@ -1993,10 +2007,9 @@ router and the day.
 #### 1026 route: the name a FakeIP address was given for is matched beside the sniffed one
 `fakeip-asked-name` · since r35 · [patch](../patches/v1.14/1026-route-the-name-a-FakeIP-address-was-given-for-is-mat.patch)
 - A client asks for a name, gets a FakeIP address and shows another name in its first bytes: a proxy program
-  whose server has a listed name, an HTTP proxy reached by its name, a name with a dot at the end, the outer
-  name of ECH. The items `domain`, `domain_suffix`, `domain_keyword` and `domain_regex`, also those of a
-  rule-set, try the shown name first and then the name the address was given for. Before, a connection whose
-  shown name is in no rule went out by `final`.
+  whose server has a listed name, an HTTP proxy reached by its name, the outer name of ECH. The items `domain`,
+  `domain_suffix`, `domain_keyword` and `domain_regex`, also those of a rule-set, try the shown name first and then
+  the name the address was given for. Before, a connection whose shown name is in no rule went out by `final`.
 - The order of the rules decides: the first rule with either name. So a connection whose asked name is in a
   direct rule goes directly, also when the rule of the shown name, or `final`, is a proxy. An inverted rule is
   not met when either name is in it.
@@ -2004,6 +2017,9 @@ router and the day.
   rules, `adguard` rule-sets and `preferred_by`.
 - The real binary in containers (x86-64), a listed name with FakeIP: with `Host: other.example`, and with the
   listed name and a dot at the end, the connection went out directly before and through the proxy now.
+- r36: a name with a dot at the end needs no second try any more. sing-box 1.14.12 takes the dot off for every connection
+  (`InboundContext.DomainForMatch`), and the items take the shown name from there. The asked name is compared in the same form,
+  in small letters and without a dot.
 
 #### 1027 rule-set: a list that comes without an ETag takes the old ETag away
 `rule-set-etag` · since r35 · [patch](../patches/v1.14/1027-rule-set-a-list-that-comes-without-an-ETag-takes-the.patch)
@@ -2129,9 +2145,9 @@ router and the day.
 
 #### 1039 go.mod: the copies of uTLS, sing-vmess, quic-go and sing-quic for r36
 `gomod` · since r36 · [patch](../patches/v1.14/1039-go.mod-the-copies-of-uTLS-sing-vmess-quic-go-and-sin.patch)
-- The `replace` lines of 0002 with new versions, in `go.mod` and `test/go.mod`. The versions of the originals below the
-  copies did not change. It comes before the patches that need what is new in them. What the copies bring without a
-  patch of their own here:
+- The `replace` lines of 0002 with new versions, in `go.mod` and `test/go.mod`. sing-quic stands on bde8d2c8158b, the version
+  sing-box 1.14.12 takes; the versions of the other originals did not change. It comes before the
+  patches that need what is new in them. What the copies bring without a patch of their own here:
 - uTLS `v1.9.0-alpha.1-pdk.3`: a connection takes the buffer for TLS records for the moment of a read and waits without
   one (Linux, with a socket below); before, it kept 18 KiB for its whole life after its first data. A TLS 1.2 server that
   asks for a new handshake is refused (1042). A read of all the records that are there (1040), a close without an alert
@@ -2151,7 +2167,11 @@ router and the day.
   every ten seconds, in which BBR looks at the path, is left out when it has just seen the path. An upload keeps less of a queue
   in front of the line: on an emulated line of 100 Mbit/s with 30 ms half of the answers to a small question beside an
   upload came after 33 ms with this and after 52 without it (r35: 41); on a Filogic 820 router with its port at 100
-  Mbit/s after 35 ms (r35: 52). Both with `io_mode` `one`.
+  Mbit/s after 35 ms (r35: 52). Both with `io_mode` `one`. Of upstream's repair of BBR in 1.14.12 the copy has the product of
+  a speed and a time that no longer overflows. It keeps bursts of 2 ms where upstream now allows 4: its own pacer already makes
+  up for a turn that was busy with received packets, by up to 16 ms, and that was measured on three routers.
+  What is worse than in r35, in a model of the line: if the line becomes four times slower right after a row of small uploads,
+  an upload loses 38 % in the next two seconds, with r35 10 %.
 
 #### 1040 badtls: a read takes all the records that are there
 `tls-drain` · since r36 · [patch](../patches/v1.14/1040-badtls-a-read-takes-all-the-records-that-are-there.patch)

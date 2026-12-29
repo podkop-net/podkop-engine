@@ -259,7 +259,7 @@ index 000000000..248c63e51
 +	})
 +}
 diff --git a/dns/router.go b/dns/router.go
-index 5323449a7..b82e0c929 100644
+index 11813efbe..01c9dd719 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -308,11 +308,7 @@ func (r *Router) matchDNS(ctx context.Context, rules []adapter.DNSRule, allowFak

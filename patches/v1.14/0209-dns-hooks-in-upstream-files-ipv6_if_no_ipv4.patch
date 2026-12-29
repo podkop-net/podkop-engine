@@ -17,7 +17,7 @@ Pdk-Patch: 0209
  3 files changed, 36 insertions(+), 2 deletions(-)
 
 diff --git a/dns/client.go b/dns/client.go
-index c35070deb..8d725404b 100644
+index b74a6e05f..3c4ec39a7 100644
 --- a/dns/client.go
 +++ b/dns/client.go
 @@ -66,6 +66,7 @@ type ClientOptions struct {
@@ -67,7 +67,7 @@ index c35070deb..8d725404b 100644
  	if options.Timeout == 0 {
  		options.Timeout = c.timeout
  	}
-@@ -469,7 +488,11 @@ func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, dom
+@@ -468,7 +487,11 @@ func (c *Client) Lookup(ctx context.Context, transport adapter.DNSTransport, dom
  	}
  	switch strategy {
  	case C.DomainStrategyIPv4Only:
@@ -81,7 +81,7 @@ index c35070deb..8d725404b 100644
  		return c.lookupToExchange(ctx, transport, dnsName, dns.TypeAAAA, lookupOptions, responseChecker)
  	}
 diff --git a/dns/router.go b/dns/router.go
-index 552ee5b00..7b72a3323 100644
+index 7f36a4364..03846093e 100644
 --- a/dns/router.go
 +++ b/dns/router.go
 @@ -81,8 +81,10 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.DNSOp

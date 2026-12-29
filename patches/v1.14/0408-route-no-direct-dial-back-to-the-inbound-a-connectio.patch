@@ -28,10 +28,10 @@ Pdk-Patch: 0408
  create mode 100644 route/route_loop_test.go
 
 diff --git a/adapter/inbound.go b/adapter/inbound.go
-index b6af11566..cbaff82c2 100644
+index eb17b17dc..e87e82a7e 100644
 --- a/adapter/inbound.go
 +++ b/adapter/inbound.go
-@@ -22,6 +22,14 @@ type Inbound interface {
+@@ -23,6 +23,14 @@ type Inbound interface {
  	Tag() string
  }
  

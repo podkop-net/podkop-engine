@@ -12,7 +12,7 @@
    `FiyeroT <me@fiyero.xyz>` (`git config user.name FiyeroT; git config user.email me@fiyero.xyz`):
    она попадает в `From:` патчей и в коммиты.
    ```sh
-   git checkout -b pe-1.14 v1.14.11
+   git checkout -b pe-1.14 v1.14.12
    git am -3 /path/podkop-engine/patches/v1.14/*.patch     # конфликты — поправить, git am --continue
    /path/podkop-engine/scripts/export-patches.sh . pe-1.14 1.14      # заменить старые файлы
    ```
@@ -53,10 +53,10 @@
    [podkop-net/cronet-go](https://github.com/podkop-net/cronet-go): директивы `replace` в `go.mod`,
    патч 0002; новые версии четырёх копий в r36 — отдельный патч 1039, он стоит перед патчами, которым они нужны.
    Исправление в библиотеке — это коммит в ветке форка (ветка названа по версии sing-box,
-   для которой сделан тег: sing-vmess — `pdk-1.14.11`, с r35; quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.11`, с r35;
-   uTLS — `pdk-1.14.9`, с r34; x/crypto — по своей версии, `pdk-v0.57.0`, с r34; в r36 ветки те же),
+   для которой сделан тег: sing-vmess — `pdk-1.14.11`, с r35; quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.12`, с r36;
+   uTLS — `pdk-1.14.9`, с r34; x/crypto — по своей версии, `pdk-v0.57.0`, с r34),
    новый тег (sing-vmess: `v0.2.9-pdk.N`, quic-go: `v0.61.0-sing-box-mod.16-pdk.N`, sing-quic:
-   `v0.7.2-pdk.N` — с r35 на upstream 4e091c605615, которую берёт sing-box 1.14.11; uTLS:
+   `v0.7.2-pdk.N` — с r36 на upstream bde8d2c8158b, которую берёт sing-box 1.14.12; uTLS:
    `v1.9.0-alpha.1-pdk.N` на metacubex/utls v1.9.0-alpha.1; x/crypto: `v0.57.0-pdk.N` на
    golang.org/x/crypto v0.57.0) и новые строки `go.mod` и `go.sum` в sing-box. Копия должна быть
    основана на той версии модуля, которую требует форк: `scripts/check-fork.sh` это проверяет (если

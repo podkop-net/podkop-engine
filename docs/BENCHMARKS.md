@@ -19,7 +19,10 @@ A small program on the router itself makes the load through the `mixed` inbound,
 the way from a device in the LAN through `tproxy` is not in these figures. The target is **plain HTTP**: a site over
 HTTPS is the same work for the engine, but for Vision, which then lets the kernel move the data (it has a row of its own). podkop was
 stopped. r35 is the released code and r36 the code of this release, both with the tags of `podkop-engine`; Go's changed runtime
-(`openwrt/golang-patches/`) is part of r36. The two take turns in every pass, and the figures are medians. A "small question" is a
+(`openwrt/golang-patches/`) is part of r36. The r36 that was measured still stood on sing-box 1.14.11, as r35 does; the move to 1.14.12 came after
+it, and these figures were not measured again: what it changes ([CHANGELOG](../CHANGELOG.md), **upstream**) hardly touches
+such transfers. The two take
+turns in every pass, and the figures are medians. A "small question" is a
 request on a connection of its own, sent every tenth of a second while the transfer runs. "Processor" is the time that the
 engine takes for each MB it moves, over all processors together.
 
@@ -61,7 +64,8 @@ What is worse than with r35:
 - On the same router an upload that begins beside a running download probably takes 0.1 to 0.3 s longer for its first 2 to 5 MB; over
   all it is faster (7.2 against 6.2 MB/s).
 - On the Filogic 830 one single download in six was slower than r35's in the same pass (40.7 against 55.2 MB/s). An earlier
-  build showed the same now and then. The cause is not known.
+  build showed the same now and then. The cause is Go's garbage collector, which can stop such a connection
+  again and again, up to 1.1 s in a row (golang/go#40229).
 
 ### The protocols over TCP
 
