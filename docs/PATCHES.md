@@ -2240,7 +2240,7 @@ router and the day.
 `udp-receive-buffer` · since r36 · [patch](../patches/v1.14/1048-listener-dialer-a-receive-buffer-for-UDP-that-holds-.patch)
 - The UDP sockets of `tproxy` and those that outbounds receive with had the kernel's default, 212,992 bytes. The kernel
   charges a packet with all the memory it takes: on an OpenWrt VM the default held 39 datagrams of 1200 bytes. A
-  burst of 64 lost 40 % of them, an even stream of 10,000 a second (96 Mbit/s) 0.2 to 4 %. The listener is one socket for
+  burst of 64 lost 40 % of them, an even stream of 10,000 a second (96 Mbit/s) 0.2 to 9 %. The listener is one socket for
   all devices, so one that sends fast took the small packets of the others with it, half of them and more.
 - They get 2 MiB now, with `SO_RCVBUFFORCE`, which passes over `net.core.rmem_max`; without CAP_NET_ADMIN as much as that
   limit allows. It held a burst of 460. It is a limit, not memory set aside, and a socket that has more keeps it.
