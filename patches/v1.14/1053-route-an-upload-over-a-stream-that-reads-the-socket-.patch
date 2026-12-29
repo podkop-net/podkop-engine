@@ -1,0 +1,274 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 21:21:21 +0300
+Subject: [PATCH] route: an upload over a stream that reads the socket of the
+ client itself
+
+The other direction of relay-download (1052): the goroutine of the QUIC connection reads the socket of the client while it
+has room to send (quic-go, Stream.RelayFrom; io_mode one of hysteria2). The copy waits for the socket without a
+buffer, and sleeps while the connection reads it.
+
+What a sniffer has read before goes first, with an ordinary write. Only a plain socket is handed over: TLS from the
+client, a stream of any other mode or protocol, and a stream with a deadline keep the usual copy. The counters are
+called as the copy would.
+
+Pdk-Feature: relay-upload
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1053
+---
+ route/conn_relay.go               |   3 +
+ route/conn_relay_up.go            |  71 ++++++++++++++
+ route/conn_relay_up_linux_test.go | 148 ++++++++++++++++++++++++++++++
+ 3 files changed, 222 insertions(+)
+ create mode 100644 route/conn_relay_up.go
+ create mode 100644 route/conn_relay_up_linux_test.go
+
+diff --git a/route/conn_relay.go b/route/conn_relay.go
+index c6f1db3fd..c3d7fb837 100644
+--- a/route/conn_relay.go
++++ b/route/conn_relay.go
+@@ -33,6 +33,9 @@ func copyConnection(destination net.Conn, source net.Conn) error {
+ 	if done, err := relayDownload(destination, source); done {
+ 		return err
+ 	}
++	if done, err := relayUpload(destination, source); done {
++		return err
++	}
+ 	_, err := bufio.CopyWithIncreateBuffer(destination, source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize)
+ 	return err
+ }
+diff --git a/route/conn_relay_up.go b/route/conn_relay_up.go
+new file mode 100644
+index 000000000..5be17820b
+--- /dev/null
++++ b/route/conn_relay_up.go
+@@ -0,0 +1,71 @@
++package route
++
++import (
++	"io"
++	"net"
++	"syscall"
++
++	E "github.com/sagernet/sing/common/exceptions"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// streamPuller is a stream of a multiplexed connection that can take its data from a socket itself: the
++// goroutine that sends the packets of the connection reads the socket (quic-go, stream_pull.go).
++type streamPuller interface {
++	CanRelayFrom() bool
++	RelayFrom(source syscall.RawConn, moved func(n int)) error
++}
++
++// relayUpload moves the data of source to destination if that is a streamPuller. If it reports false,
++// the usual copy has to go on with what is left, which may be everything.
++func relayUpload(destination net.Conn, source net.Conn) (bool, error) {
++	writer, writeCounters := N.UnwrapCountWriter(destination, nil)
++	puller, isPuller := writer.(streamPuller)
++	if !isPuller || !puller.CanRelayFrom() || N.NeedHandshakeForWrite(writer) {
++		return false, nil
++	}
++	reader, readCounters := N.UnwrapCountReader(source, nil)
++	if _, isCached := reader.(N.CachedReader); isCached {
++		// What a sniffer has read goes first.
++		var err error
++		reader, readCounters, err = writeCached(writer, reader, readCounters, writeCounters)
++		if err != nil {
++			return true, err
++		}
++	}
++	if N.NeedHandshakeForRead(reader) || !N.SyscallAvailableForRead(reader) {
++		return false, nil
++	}
++	handler, socket := N.SyscallConnForRead(reader)
++	if handler != nil || socket == nil {
++		return false, nil
++	}
++	err := puller.RelayFrom(socket, func(n int) { countMoved(n, readCounters, writeCounters) })
++	if err == io.EOF {
++		return true, nil
++	} else if err != nil {
++		return true, E.Cause(err, "relay")
++	}
++	return false, nil
++}
++
++func writeCached(writer io.Writer, reader io.Reader, readCounters []N.CountFunc, writeCounters []N.CountFunc) (io.Reader, []N.CountFunc, error) {
++	for {
++		cachedReader, isCached := reader.(N.CachedReader)
++		if !isCached {
++			return reader, readCounters, nil
++		}
++		buffer := cachedReader.ReadCached()
++		if buffer == nil {
++			return reader, readCounters, nil
++		}
++		n := buffer.Len()
++		_, err := writer.Write(buffer.Bytes())
++		buffer.Release()
++		if err != nil {
++			return nil, nil, err
++		}
++		countMoved(n, readCounters, writeCounters)
++		reader, readCounters = N.UnwrapCountReader(reader, readCounters)
++	}
++}
+diff --git a/route/conn_relay_up_linux_test.go b/route/conn_relay_up_linux_test.go
+new file mode 100644
+index 000000000..4dafb8467
+--- /dev/null
++++ b/route/conn_relay_up_linux_test.go
+@@ -0,0 +1,148 @@
++package route
++
++import (
++	"bytes"
++	"errors"
++	"io"
++	"net"
++	"sync/atomic"
++	"syscall"
++	"testing"
++
++	"github.com/sagernet/sing-box/common/readwait"
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// pullingConn is a stream that reads the socket itself, as quic-go's Stream.RelayFrom.
++type pullingConn struct {
++	net.Conn
++	able    bool
++	stopAt  int   // RelayFrom leaves the rest to the usual copy after so many bytes
++	err     error // RelayFrom ends with it instead of the end of the input
++	written bytes.Buffer
++	pulled  int
++}
++
++func (c *pullingConn) Write(p []byte) (int, error) { return c.written.Write(p) }
++
++func (c *pullingConn) CanRelayFrom() bool { return c.able }
++
++func (c *pullingConn) RelayFrom(source syscall.RawConn, moved func(n int)) error {
++	b := make([]byte, 1000)
++	for {
++		var n int
++		var err error
++		waitErr := source.Read(func(fd uintptr) bool {
++			n, err = syscall.Read(int(fd), b)
++			return err != syscall.EAGAIN
++		})
++		if waitErr != nil {
++			return waitErr
++		} else if err != nil {
++			return err
++		} else if n == 0 {
++			if c.err != nil {
++				return c.err
++			}
++			return io.EOF
++		}
++		c.written.Write(b[:n])
++		c.pulled += n
++		moved(n)
++		if c.stopAt > 0 && c.pulled >= c.stopAt {
++			return nil
++		}
++	}
++}
++
++func (c *pullingConn) Peek(p []byte) (int, error) { select {} }
++
++// watchedWriter counts what is written, as a connection of the URL test group does.
++type watchedWriter struct {
++	net.Conn
++	wrote int64
++}
++
++func (c *watchedWriter) UnwrapWriter() (io.Writer, []N.CountFunc) {
++	return c.Conn, []N.CountFunc{func(n int64) { c.wrote += n }}
++}
++
++func TestRelayUpload(t *testing.T) {
++	first, rest := bytes.Repeat([]byte("first"), 60), bytes.Repeat([]byte("the rest"), 5000)
++	for _, test := range []struct {
++		name     string
++		stream   pullingConn
++		sniffed  bool
++		wrapped  bool // a reader that hides its socket
++		watched  bool // the stream is below the connections that the engine puts around it
++		done     bool
++		pulled   int
++		hasError bool
++	}{
++		{name: "all", stream: pullingConn{able: true}, done: true, pulled: len(first) + len(rest)},
++		{name: "sniffed", stream: pullingConn{able: true}, sniffed: true, done: true, pulled: len(rest)},
++		{name: "in a group", stream: pullingConn{able: true}, sniffed: true, watched: true, done: true, pulled: len(rest)},
++		{name: "off", stream: pullingConn{}, sniffed: true},
++		{name: "no socket", stream: pullingConn{able: true}, wrapped: true},
++		{name: "no socket, sniffed", stream: pullingConn{able: true}, wrapped: true, sniffed: true},
++		{name: "a deadline", stream: pullingConn{able: true, stopAt: 3000}, sniffed: true, pulled: 3000},
++		{name: "an error", stream: pullingConn{able: true, err: syscall.ECONNRESET}, done: true, pulled: len(first) + len(rest), hasError: true},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			listener, err := net.Listen("tcp4", "127.0.0.1:0")
++			require.NoError(t, err)
++			defer listener.Close()
++			client, err := net.Dial("tcp4", listener.Addr().String())
++			require.NoError(t, err)
++			defer client.Close()
++			var source net.Conn
++			source, err = listener.Accept()
++			require.NoError(t, err)
++			defer source.Close()
++			go func() {
++				client.Write(append(bytes.Clone(first), rest...))
++				client.Close()
++			}()
++			if test.wrapped {
++				source = struct{ net.Conn }{source}
++			}
++			if test.sniffed {
++				buffer := buf.NewSize(len(first))
++				_, err = buffer.ReadFullFrom(source, len(first))
++				require.NoError(t, err)
++				source = bufio.NewCachedConn(source, buffer)
++			}
++			var up, down atomic.Int64
++			source = bufio.NewInt64CounterConn(source, []*atomic.Int64{&up}, []*atomic.Int64{&down})
++			stream := &test.stream
++			var inner net.Conn = stream
++			watched := &watchedWriter{Conn: readwait.NewQUICStreamConn(stream)}
++			if test.watched {
++				inner = watched
++			}
++			destination := bufio.NewInt64CounterConn(inner, []*atomic.Int64{&down}, []*atomic.Int64{&up})
++			done, err := relayUpload(destination, source)
++			require.Equal(t, test.done, done)
++			if test.hasError {
++				require.True(t, errors.Is(err, syscall.ECONNRESET), err)
++			} else {
++				require.NoError(t, err)
++			}
++			if !done { // as the caller does
++				_, err = bufio.Copy(destination, source)
++				require.NoError(t, err)
++			}
++			require.Equal(t, append(bytes.Clone(first), rest...), stream.written.Bytes())
++			require.Equal(t, test.pulled, max(stream.pulled, 0))
++			require.EqualValues(t, 2*(len(first)+len(rest)), up.Load()) // once as read, once as written
++			require.Zero(t, down.Load())
++			if test.watched {
++				require.EqualValues(t, len(first)+len(rest), watched.wrote)
++			}
++		})
++	}
++}
+-- 
+2.53.0
+

@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 01:09:14 +0300
+Subject: [PATCH] clash api: what the QUIC connection of an outbound counted
+
+An outbound over QUIC (hysteria2, tuic) shows the counts of its current
+connection as "quic": the server's packets that came and those that did not,
+and what came and was thrown away on this side because the program was behind,
+packets that found the connection's queue of 256 full and datagrams (UDP of the
+clients) that found theirs of 128 full. quic-go dropped both without a trace,
+so a slow router looked like a lossy path. Read when the outbound is asked for,
+nothing runs in between.
+
+A connection with io_mode loop or one (1051) reads its socket itself and has no
+such queue for packets: there only the datagrams can be dropped, and packets
+wait in the socket.
+
+Needs ConnectionStats.PacketsDropped and DatagramsDropped of the quic-go copy
+(podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4).
+
+Pdk-Feature: quic-drop-counters
+Pdk-Zone: other
+Pdk-Layer: 10
+Pdk-Patch: 1049
+---
+ adapter/quic_stats.go                      |  6 ++++
+ experimental/clashapi/proxies.go           | 25 +++++++++++++++
+ experimental/clashapi/proxies_quic_test.go | 37 ++++++++++++++++++++++
+ protocol/hysteria2/outbound.go             |  2 ++
+ protocol/tuic/outbound.go                  |  2 ++
+ 5 files changed, 72 insertions(+)
+ create mode 100644 experimental/clashapi/proxies_quic_test.go
+
+diff --git a/adapter/quic_stats.go b/adapter/quic_stats.go
+index 0de94c244..08b589f80 100644
+--- a/adapter/quic_stats.go
++++ b/adapter/quic_stats.go
+@@ -24,4 +24,10 @@ type QUICStats struct {
+ 	PeerPacketsMissing  uint64
+ 	SmoothedRTT         time.Duration
+ 	MinRTT              time.Duration
++	// PacketsDropped and DatagramsDropped are what came and was thrown away on this side,
++	// because the program was behind: packets that found the queue of the connection full
++	// (PeerPacketsMissing counts them as well), and datagrams, UDP of the clients, that
++	// found theirs full.
++	PacketsDropped   uint64
++	DatagramsDropped uint64
+ }
+diff --git a/experimental/clashapi/proxies.go b/experimental/clashapi/proxies.go
+index a0c592e2f..14b2cd58a 100644
+--- a/experimental/clashapi/proxies.go
++++ b/experimental/clashapi/proxies.go
+@@ -83,6 +83,9 @@ func proxyInfo(server *Server, detour adapter.Outbound) *badjson.JSONObject {
+ 	if loss := lossInfo(server.urlTestHistory, group.RealTag(detour, N.NetworkTCP)); loss != nil {
+ 		info.Put("loss", loss)
+ 	}
++	if quic := quicInfo(detour); quic != nil {
++		info.Put("quic", quic)
++	}
+ 	if urlTest, isURLTest := detour.(*urltestgroup.URLTest); isURLTest {
+ 		if mode := urlTest.Mode(); mode != "fastest" {
+ 			info.Put("mode", mode)
+@@ -106,6 +109,28 @@ func proxyInfo(server *Server, detour adapter.Outbound) *badjson.JSONObject {
+ 	return &info
+ }
+ 
++// quicInfo is what the current QUIC connection of an outbound counted (podkop-engine): the
++// server's packets that came and those that did not, and what came and was thrown away here
++// because the program was behind, packets and datagrams. nil when there is no connection.
++func quicInfo(detour adapter.Outbound) map[string]any {
++	outbound, isQUIC := detour.(adapter.QUICStatsOutbound)
++	if !isQUIC {
++		return nil
++	}
++	stats, active := outbound.QUICStats()
++	if !active {
++		return nil
++	}
++	return map[string]any{
++		"connection":       stats.Connection,
++		"received":         stats.PeerPacketsReceived,
++		"missing":          stats.PeerPacketsMissing,
++		"dropped":          stats.PacketsDropped,
++		"datagramsDropped": stats.DatagramsDropped,
++		"rtt":              stats.SmoothedRTT.Milliseconds(),
++	}
++}
++
+ // lossInfo is what the loss probes of a tag counted (podkop-engine): the probes, segments
+ // and lost segments over the last 1, 3, 6, 12 and 24 hours, the least RTT, and when a probe
+ // last could not count; nil when there was no probe.
+diff --git a/experimental/clashapi/proxies_quic_test.go b/experimental/clashapi/proxies_quic_test.go
+new file mode 100644
+index 000000000..b18ce1f15
+--- /dev/null
++++ b/experimental/clashapi/proxies_quic_test.go
+@@ -0,0 +1,37 @@
++package clashapi
++
++import (
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/adapter"
++
++	"github.com/stretchr/testify/require"
++)
++
++type testQUICOutbound struct {
++	adapter.Outbound
++	stats  adapter.QUICStats
++	active bool
++}
++
++func (o *testQUICOutbound) QUICStats() (adapter.QUICStats, bool) {
++	return o.stats, o.active
++}
++
++type testPlainOutbound struct {
++	adapter.Outbound
++}
++
++func TestQUICInfo(t *testing.T) {
++	t.Parallel()
++	require.Nil(t, quicInfo(&testPlainOutbound{}))
++	outbound := &testQUICOutbound{stats: adapter.QUICStats{
++		Connection: 2, PeerPacketsReceived: 1000, PeerPacketsMissing: 7, SmoothedRTT: 51500 * time.Microsecond, PacketsDropped: 5, DatagramsDropped: 3,
++	}}
++	require.Nil(t, quicInfo(outbound))
++	outbound.active = true
++	require.Equal(t, map[string]any{
++		"connection": uint64(2), "received": uint64(1000), "missing": uint64(7), "dropped": uint64(5), "datagramsDropped": uint64(3), "rtt": int64(51),
++	}, quicInfo(outbound))
++}
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+index 6f08b9016..12285dc0d 100644
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -261,5 +261,7 @@ func (h *Outbound) QUICStats() (adapter.QUICStats, bool) {
+ 		PeerPacketsMissing:  stats.PeerPacketsMissing,
+ 		SmoothedRTT:         stats.SmoothedRTT,
+ 		MinRTT:              stats.MinRTT,
++		PacketsDropped:      stats.PacketsDropped,
++		DatagramsDropped:    stats.DatagramsDropped,
+ 	}, true
+ }
+diff --git a/protocol/tuic/outbound.go b/protocol/tuic/outbound.go
+index b79186eb2..8cd3f5a2d 100644
+--- a/protocol/tuic/outbound.go
++++ b/protocol/tuic/outbound.go
+@@ -195,5 +195,7 @@ func (h *Outbound) QUICStats() (adapter.QUICStats, bool) {
+ 		PeerPacketsMissing:  stats.PeerPacketsMissing,
+ 		SmoothedRTT:         stats.SmoothedRTT,
+ 		MinRTT:              stats.MinRTT,
++		PacketsDropped:      stats.PacketsDropped,
++		DatagramsDropped:    stats.DatagramsDropped,
+ 	}, true
+ }
+-- 
+2.53.0
+

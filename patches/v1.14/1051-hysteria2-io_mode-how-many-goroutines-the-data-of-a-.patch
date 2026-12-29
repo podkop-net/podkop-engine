@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 18:56:25 +0300
+Subject: [PATCH] hysteria2: io_mode, how many goroutines the data of a
+ connection passes
+
+The outbound had a goroutine for each step of a connection: one reads the UDP socket, one is the connection, one
+writes the UDP socket, and two copy each stream. Each hand-over can wake a thread, which on a MIPS router with four
+hardware threads costs more than the work. quic-go can do these steps with fewer goroutines now (Config.IOMode), and
+this option chooses how far it goes: batch, loop, or one, in which the goroutine of the connection moves the data
+between the UDP socket and the client's.
+
+Empty is off, and stays as it was. The data of each stream is the same in every mode. When a packet leaves is not: above
+off the timer of the pacer waits for two packets that are at most 2.5 ms apart, and a stream that begins to send takes
+turns with those that have been sending; in loop and one what acknowledgements give room for is gathered for up to 2 ms.
+Two more things belong to loop and one. While one goroutine cannot keep up with an upload a second one seals and sends
+its packets, as long as that is faster. And if the processor is the limit of a download, the connection asks the server for
+no more than it can handle, so that what comes does not wait in the socket in front of the answer to a small question.
+
+The whole program of r36 with one against r35, on three routers on 29 December 2026 (medians of six passes, a plain
+HTTP target behind the Hysteria2 server, "question" = until half of the answers to a small request on a connection of its
+own have come):
+
+                                        download, MB/s   upload, MB/s   question, ms   processor, ms a MB
+  MT7621       one download              3.9 ->  8.1                      74 -> 47         641 -> 125
+               one upload, one download  3.2 ->  4.5      0.75 -> 3.5     77 -> 44         613 -> 174
+  Filogic 830  one download             55.1 -> 63.9                      36 -> 36          27 -> 13
+               one upload, one download 41.3 -> 47.3      17.5 -> 34.9    42 -> 31          28 -> 15
+  Filogic 820  one download             11.7 -> 11.8                      57 -> 56          80 -> 68
+  (100 Mbit/s) one upload, one download 11.6 -> 11.5       9.1 -> 11.4    62 -> 69          49 -> 34
+
+What is worse with it was seen on the 820: with an upload and a download at once a question takes 7 ms longer and the
+packets of a call 5 ms, one in ten of them 9 ms, while fewer of them are lost; an upload that begins beside a download
+probably needs a few tenths of a second longer for its first 5 MB. On the 830 one single download in six was slower than with
+r35 (41 against 55 MB/s); the cause is not known.
+
+An unknown word is refused when the outbound is made. TUIC and DNS over QUIC do not set it. A link does not set it either
+(common/sharelink): it is about this host, not about the server.
+
+It works on Linux. A realm, obfs with a max_packet_size above 1452 and a server that is reached through another outbound
+(detour) keep the way of off.
+
+Needs IOMode of the copies of quic-go (podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4) and sing-quic
+(podkop-net/sing-quic v0.7.2-pdk.7).
+
+Pdk-Feature: hysteria2-io-mode
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1051
+---
+ common/sharelink/fallback.go                |  2 +-
+ common/sharelink/testdata/options-1.14.txt  |  1 +
+ docs/configuration/outbound/hysteria2.md    | 20 ++++++++++++++++++++
+ docs/configuration/outbound/hysteria2.zh.md | 20 ++++++++++++++++++++
+ docs/schema.json                            |  9 +++++++++
+ option/hysteria2.go                         |  2 ++
+ protocol/hysteria2/outbound.go              |  1 +
+ 7 files changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/common/sharelink/fallback.go b/common/sharelink/fallback.go
+index efcc57b90..cef1b733f 100644
+--- a/common/sharelink/fallback.go
++++ b/common/sharelink/fallback.go
+@@ -74,7 +74,7 @@ var deniedNames = map[string]string{
+ 	"protect_path": "the local route", "network_strategy": "the local route", "network_type": "the local route",
+ 	"fallback_network_type": "the local route", "fallback_delay": "the local route",
+ 	// features of the system
+-	"engine": "the system", "kernel_tx": "the system", "kernel_rx": "the system",
++	"engine": "the system", "kernel_tx": "the system", "kernel_rx": "the system", "io_mode": "the system",
+ 	// how long a dial of this host may wait: a server that never answers a handshake
+ 	// would hold every connection for as long as its link says, and the pause between
+ 	// the pieces of a fragmented ClientHello is slept through whatever happens meanwhile
+diff --git a/common/sharelink/testdata/options-1.14.txt b/common/sharelink/testdata/options-1.14.txt
+index 83d32a955..afda39c96 100644
+--- a/common/sharelink/testdata/options-1.14.txt
++++ b/common/sharelink/testdata/options-1.14.txt
+@@ -241,6 +241,7 @@ hysteria2 idle_timeout sb
+ hysteria2 inet4_bind_address denied: the local route
+ hysteria2 inet6_bind_address denied: the local route
+ hysteria2 initial_packet_size sb
++hysteria2 io_mode denied: the system
+ hysteria2 keep_alive_period sb
+ hysteria2 max_concurrent_streams sb
+ hysteria2 netns denied: another object
+diff --git a/docs/configuration/outbound/hysteria2.md b/docs/configuration/outbound/hysteria2.md
+index 799a90f63..3270ddc1b 100644
+--- a/docs/configuration/outbound/hysteria2.md
++++ b/docs/configuration/outbound/hysteria2.md
+@@ -40,6 +40,7 @@
+   "bbr_profile": "",
+   "brutal_debug": false,
+   "disable_chrome_parrot": false,
++  "io_mode": "",
+   "realm": {
+     "server_url": "https://realm.example.com",
+     "token": "",
+@@ -271,6 +272,25 @@ HTTP client used to talk to the realm.
+ 
+ See [HTTP Client](/configuration/shared/http-client/) for details.
+ 
++#### io_mode
++
++!!! info "podkop-engine r36"
++
++How many goroutines the data of a connection passes. Each hand-over between two of them can wake another thread, which
++on a slow processor with several cores costs more than the work itself.
++
++One of:
++
++* `off`: every step has a goroutine of its own. Used by default.
++* `batch`: the same goroutines, but packets are handed over many at a time.
++* `loop`: the goroutine of the QUIC connection also reads and writes the UDP socket.
++* `one`: `loop`, and it moves the data to and from the TCP socket of the client where it can.
++
++The data is the same in every mode. Above `off` a packet may leave up to 2.5 ms later, together with the next ones. It
++takes effect on Linux, with port hopping and [obfs](#obfstype) too. It has none with [realm](#realm), with
++[obfs.max_packet_size](#obfsmax_packet_size) above `1452`, or if the server is reached through another outbound
++([detour](/configuration/shared/dial/#detour)).
++
+ ### Dial Fields
+ 
+ See [Dial Fields](/configuration/shared/dial/) for details.
+diff --git a/docs/configuration/outbound/hysteria2.zh.md b/docs/configuration/outbound/hysteria2.zh.md
+index f6be00122..d0a3a1e7e 100644
+--- a/docs/configuration/outbound/hysteria2.zh.md
++++ b/docs/configuration/outbound/hysteria2.zh.md
+@@ -40,6 +40,7 @@
+   "bbr_profile": "",
+   "brutal_debug": false,
+   "disable_chrome_parrot": false,
++  "io_mode": "",
+   "realm": {
+     "server_url": "https://realm.example.com",
+     "token": "",
+@@ -267,6 +268,25 @@ Realm 的 Bearer 令牌，需与 realm 上配置的 `users[].token` 之一匹配
+ 
+ 参阅 [HTTP 客户端](/zh/configuration/shared/http-client/) 了解详情。
+ 
++#### io_mode
++
++!!! info "podkop-engine r36"
++
++连接的数据经过多少个 goroutine。每次在两个 goroutine 之间交接都可能唤醒另一个线程，在较慢的多核处理器上，
++这比处理数据本身的开销还大。
++
++可选值：
++
++* `off`：每一步都有自己的 goroutine。默认使用。
++* `batch`：goroutine 不变，但一次交接多个数据包。
++* `loop`：QUIC 连接的 goroutine 自己读写 UDP 套接字。
++* `one`：在 `loop` 的基础上，在可能时自己与客户端的 TCP 套接字交换数据。
++
++各模式传输的数据相同。除 `off` 外，数据包可能最多晚 2.5 毫秒，与后面的数据包一起发出。仅在 Linux 上生效，
++也适用于端口跳跃和 [obfs](#obfstype)。使用 [realm](#realm)、
++[obfs.max_packet_size](#obfsmax_packet_size) 大于 `1452`，或通过其他出站
++（[detour](/zh/configuration/shared/dial/#detour)）连接服务器时不生效。
++
+ ### 拨号字段
+ 
+ 参阅 [拨号字段](/zh/configuration/shared/dial/)。
+diff --git a/docs/schema.json b/docs/schema.json
+index b842559ae..8a6a8154a 100644
+--- a/docs/schema.json
++++ b/docs/schema.json
+@@ -11676,6 +11676,15 @@
+             },
+             "realm": {
+               "$ref": "#/$defs/Hysteria2Realm"
++            },
++            "io_mode": {
++              "type": "string",
++              "enum": [
++                "off",
++                "batch",
++                "loop",
++                "one"
++              ]
+             }
+           },
+           "required": [
+diff --git a/option/hysteria2.go b/option/hysteria2.go
+index f4df2d9f3..ebe1c0307 100644
+--- a/option/hysteria2.go
++++ b/option/hysteria2.go
+@@ -221,6 +221,8 @@ type Hysteria2OutboundOptions struct {
+ 	BrutalDebug         bool            `json:"brutal_debug,omitempty"`
+ 	DisableChromeParrot bool            `json:"disable_chrome_parrot,omitempty"`
+ 	Realm               *Hysteria2Realm `json:"realm,omitempty"`
++	// podkop-engine: quic.Config.IOMode by its name, empty is off
++	IOMode string `json:"io_mode,omitempty" enum:"off,batch,loop,one"`
+ }
+ 
+ type HysteriaRealmUser struct {
+diff --git a/protocol/hysteria2/outbound.go b/protocol/hysteria2/outbound.go
+index 12285dc0d..48533fcd5 100644
+--- a/protocol/hysteria2/outbound.go
++++ b/protocol/hysteria2/outbound.go
+@@ -167,6 +167,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
+ 		BBRProfile:   options.BBRProfile,
+ 		ChromeParrot: !options.DisableChromeParrot,
+ 		RealmOptions: realmOptions,
++		IOMode:       options.IOMode,
+ 	})
+ 	if err != nil {
+ 		return nil, err
+-- 
+2.53.0
+

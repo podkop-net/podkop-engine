@@ -1,0 +1,4322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 23:55:15 +0300
+Subject: [PATCH] xhttp: the data of a download over HTTP/2 does not pass the
+ HTTP/2 client
+
+The client of golang.org/x/net copies the data of each DATA frame twice, wakes the goroutine that reads the body for
+it, and tells the server of every 4 KiB that were read: a WINDOW_UPDATE frame, a record and a write for nearly every
+frame that comes. None of that can be set. On an ARM64 machine a download over XHTTP took twice the processor time of the
+same one over plain REALITY (9.5 against 4.5 ms for 10^6 bytes); it takes 7.0 now, and with eight at once 4.7 in place of
+5.5.
+
+The connection below the client is ours, and it followed the first frame of the server already. It follows the frames of
+both directions now and takes the DATA frames of a session out: everything that TLS has at hand is read at once, the
+data is moved together in the same buffer and goes to the session, once for each session and read: the server mixes the
+frames of its streams. The client keeps everything else, all other frames, the state of each stream and its errors. It
+gets the end of a stream in an empty frame, and an empty frame for each read, by which it knows that the connection is
+alive. The server hears of what was read when it is a sixteenth of the stream's window. This holds for the other streams
+too: the frames of the client are held back until then.
+
+The goroutine that reads the connection writes the data to the socket of the client itself where the copy of the
+connection allows it (streamPusher, patch 1052), and never waits for it: what the socket does not take goes to a queue
+that the window of the stream limits, and the copy goes on from there. So a client that does not read stops its own
+stream only. While nothing comes no buffer is held.
+
+Every download ends with the connection: when a read of it fails, and also when the client closes it because it has found
+an error in what the server sent. It does not read any more then, and nobody else would tell the downloads.
+
+If the connection below cannot wait for data without a buffer, or data has come before the session could ask for it,
+the data goes through the client as before.
+
+Pdk-Feature: xhttp-download-frames
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1056
+---
+ route/conn_relay.go                         |   5 +-
+ transport/v2rayxhttp/conn.go                | 118 ++-
+ transport/v2rayxhttp/evil_claim_test.go     | 100 +++
+ transport/v2rayxhttp/evil_direct_test.go    | 329 +++++++
+ transport/v2rayxhttp/evil_gaps_test.go      | 162 ++++
+ transport/v2rayxhttp/evil_test.go           | 935 ++++++++++++++++++++
+ transport/v2rayxhttp/evil_upload_test.go    | 304 +++++++
+ transport/v2rayxhttp/frame_size.go          |  75 --
+ transport/v2rayxhttp/frame_size_test.go     | 116 ---
+ transport/v2rayxhttp/http2_conn.go          | 680 ++++++++++++++
+ transport/v2rayxhttp/http2_conn_test.go     | 116 +++
+ transport/v2rayxhttp/http2_download.go      | 332 +++++++
+ transport/v2rayxhttp/http2_download_test.go | 725 +++++++++++++++
+ transport/v2rayxhttp/http2_relay_linux.go   |  47 +
+ transport/v2rayxhttp/http2_relay_other.go   |   9 +
+ transport/v2rayxhttp/pool.go                |   7 +-
+ 16 files changed, 3856 insertions(+), 204 deletions(-)
+ create mode 100644 transport/v2rayxhttp/evil_claim_test.go
+ create mode 100644 transport/v2rayxhttp/evil_direct_test.go
+ create mode 100644 transport/v2rayxhttp/evil_gaps_test.go
+ create mode 100644 transport/v2rayxhttp/evil_test.go
+ create mode 100644 transport/v2rayxhttp/evil_upload_test.go
+ delete mode 100644 transport/v2rayxhttp/frame_size.go
+ delete mode 100644 transport/v2rayxhttp/frame_size_test.go
+ create mode 100644 transport/v2rayxhttp/http2_conn.go
+ create mode 100644 transport/v2rayxhttp/http2_conn_test.go
+ create mode 100644 transport/v2rayxhttp/http2_download.go
+ create mode 100644 transport/v2rayxhttp/http2_download_test.go
+ create mode 100644 transport/v2rayxhttp/http2_relay_linux.go
+ create mode 100644 transport/v2rayxhttp/http2_relay_other.go
+
+diff --git a/route/conn_relay.go b/route/conn_relay.go
+index c3d7fb837..7fb9b9bef 100644
+--- a/route/conn_relay.go
++++ b/route/conn_relay.go
+@@ -17,10 +17,11 @@ import (
+ // A connection over QUIC is a stream: the goroutine that receives the packets of all streams gives the
+ // data to the goroutine that copies the stream, which writes it to the client. A quic-go stream can
+ // save this hand-over (its IOMode one): the goroutine that receives a packet writes the data to the
+-// client's socket itself, and the copy sleeps for as long as the socket takes everything.
++// client's socket itself, and the copy sleeps for as long as the socket takes everything. A download of
++// XHTTP over HTTP/2 does the same with the goroutine that reads the connection.
+ 
+ // streamPusher is a stream of a multiplexed connection that can write its data to a socket itself
+-// (quic-go, stream_push.go).
++// (quic-go, stream_push.go; transport/v2rayxhttp, http2_download.go).
+ type streamPusher interface {
+ 	CanRelay() bool
+ 	// RelayTo returns nil when the usual copy has to go on, for the end of the stream or an error of
+diff --git a/transport/v2rayxhttp/conn.go b/transport/v2rayxhttp/conn.go
+index a46e2a10b..5dc7ac680 100644
+--- a/transport/v2rayxhttp/conn.go
++++ b/transport/v2rayxhttp/conn.go
+@@ -10,11 +10,13 @@ import (
+ 	"os"
+ 	"sync"
+ 	"sync/atomic"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/common/readwait"
+ 	"github.com/sagernet/sing-box/common/tls"
+ 	"github.com/sagernet/sing/common/baderror"
++	"github.com/sagernet/sing/common/buf"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	M "github.com/sagernet/sing/common/metadata"
+ 	N "github.com/sagernet/sing/common/network"
+@@ -54,6 +56,11 @@ type session struct {
+ 	pending    []byte
+ 	pendingErr error
+ 	flowing    bool
++	// waitsEmpty: the download is of HTTP/2, a read of nothing waits for data.
++	waitsEmpty bool
++	// taken is where the data of the download comes when it does not go through
++	// the HTTP/2 client (http2_conn.go), until the answer is there.
++	taken atomicDownload
+ 
+ 	// streamUpload is the body of the request that streams the upload: closing
+ 	// its reading end with an error is what releases a Write blocked on a
+@@ -143,7 +150,10 @@ func (s *session) count(client *poolClient) {
+ // the dial returns then, before any response, since the server may hold the
+ // response of a download until the first upload arrives.
+ func (s *session) withConnectTrace(ctx context.Context) context.Context {
+-	var once sync.Once
++	var (
++		once sync.Once
++		conn *http2Conn
++	)
+ 	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+ 		GotConn: func(info httptrace.GotConnInfo) {
+ 			once.Do(func() {
+@@ -151,6 +161,18 @@ func (s *session) withConnectTrace(ctx context.Context) context.Context {
+ 				s.remoteAddr = info.Conn.RemoteAddr()
+ 				close(s.connected)
+ 			})
++			// The HTTP/2 client may send a request again on another connection.
++			if tracked, isTracked := info.Conn.(*trackedConn); isTracked {
++				conn, _ = tracked.Conn.(*http2Conn)
++			}
++			if taken := s.taken.Load(); taken != noDownload {
++				s.taken.CompareAndSwap(taken, nil)
++			}
++		},
++		WroteHeaders: func() {
++			if conn != nil {
++				conn.claim(&s.taken)
++			}
+ 		},
+ 	})
+ }
+@@ -176,12 +198,20 @@ func (s *session) waitConnected(ctx context.Context) error {
+ // startDownload sends the request whose response body is the download.
+ func (s *session) startDownload(client *poolClient, request *http.Request) {
+ 	request = request.WithContext(s.withConnectTrace(request.Context()))
++	s.waitsEmpty = client.isHTTP2()
+ 	go func() {
+ 		response, err := client.roundTrip(request)
++		taken := s.taken.Swap(noDownload)
+ 		if err != nil {
++			if taken != nil {
++				taken.close()
++			}
+ 			s.fail(E.Cause(err, "xhttp: download"))
+ 			return
+ 		}
++		if taken != nil {
++			response.Body = newDownloadBody(taken, response)
++		}
+ 		if response.StatusCode != http.StatusOK {
+ 			// Not read to its end first: the body of an error may never end,
+ 			// and a read of the session would wait for it.
+@@ -252,7 +282,11 @@ func (s *session) fail(err error) {
+ 	if !s.failure.CompareAndSwap(nil, failure) {
+ 		failure = s.failure.Load()
+ 	}
+-	s.setDownload(nil, failure.err)
++	if !s.setDownload(nil, failure.err) {
++		if body, isTaken := s.download.(*downloadBody); isTaken {
++			body.download.end()
++		}
++	}
+ 	if s.streamUpload != nil {
+ 		s.streamUpload.closeRead(failure.err)
+ 	}
+@@ -310,8 +344,8 @@ func (s *session) Read(b []byte) (int, error) {
+ 		return 0, s.ioError(err)
+ 	}
+ 	n, err := s.download.Read(b)
+-	if n > 0 && s.unanswered.Load() {
+-		s.unanswered.Store(false)
++	if n > 0 {
++		s.gotData()
+ 	}
+ 	s.flowing = n == len(b)
+ 	if err != nil {
+@@ -325,11 +359,70 @@ const probeSize = 512
+ 
+ // CreateReadWaiter lets the copy loop of sing wait for download data without
+ // its buffer: an idle session otherwise held a 32 KiB buffer for as long as
+-// the server stayed silent. The response body of HTTP/2 and 3 can't be peeked,
+-// so the waiter reads a small probe and hands it over before anything else;
+-// while data keeps filling whole buffers it reads straight away.
++// the server stayed silent. The response body of HTTP/2 waits for data also for
++// a read of nothing. Those of HTTP/1.1 and 3 do not and can't be peeked, so the
++// waiter reads a small probe there and hands it over before anything else, in a
++// write of its own; while data keeps filling whole buffers it reads straight away.
+ func (s *session) CreateReadWaiter() (N.ReadWaiter, bool) {
+-	return readwait.NewPeekWaiter(s, s.waitData), true
++	return &sessionWaiter{PeekWaiter: readwait.NewPeekWaiter(s, s.waitData), session: s}, true
++}
++
++type sessionWaiter struct {
++	*readwait.PeekWaiter
++	session *session
++	options N.ReadWaitOptions
++}
++
++func (w *sessionWaiter) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
++	w.options = options
++	return w.PeekWaiter.InitializeReadWaiter(options)
++}
++
++func (w *sessionWaiter) WaitReadBuffer() (*buf.Buffer, error) {
++	if download := w.session.directDownload(); download != nil {
++		buffer := download.waitReadBuffer(w.options)
++		if buffer != nil {
++			w.session.gotData()
++			return buffer, nil
++		}
++		// for the end of it
++	}
++	return w.PeekWaiter.WaitReadBuffer()
++}
++
++// directDownload waits for the answer and returns the download if its data does
++// not go through the HTTP/2 client and is what the server has read, not packed.
++func (s *session) directDownload() *http2Download {
++	<-s.downloadReady
++	body, isTaken := s.download.(*downloadBody)
++	if !isTaken || body.response.Uncompressed {
++		return nil
++	}
++	return body.download
++}
++
++// CanRelay and RelayTo let the goroutine that reads the connection write the
++// download to the socket of the client (route/conn_relay.go).
++func (s *session) CanRelay() bool {
++	return canRelay && s.waitsEmpty
++}
++
++func (s *session) RelayTo(socket syscall.RawConn, moved func(n int)) error {
++	download := s.directDownload()
++	if download == nil {
++		return nil
++	}
++	return download.relayTo(&socketSink{socket: socket, moved: func(n int) {
++		s.gotData()
++		moved(n)
++	}})
++}
++
++// gotData is called when data of the server has been read.
++func (s *session) gotData() {
++	if s.unanswered.Load() {
++		s.unanswered.Store(false)
++	}
+ }
+ 
+ func (s *session) waitData() error {
+@@ -337,12 +430,17 @@ func (s *session) waitData() error {
+ 	if s.download == nil || len(s.pending) > 0 || s.pendingErr != nil || s.flowing {
+ 		return nil
+ 	}
++	if s.waitsEmpty {
++		// The error comes again with the read behind this one.
++		s.download.Read(nil)
++		return nil
++	}
+ 	if s.probe == nil {
+ 		s.probe = make([]byte, probeSize)
+ 	}
+ 	n, err := s.download.Read(s.probe)
+-	if n > 0 && s.unanswered.Load() {
+-		s.unanswered.Store(false)
++	if n > 0 {
++		s.gotData()
+ 	}
+ 	s.pending = s.probe[:n]
+ 	s.pendingErr = err
+diff --git a/transport/v2rayxhttp/evil_claim_test.go b/transport/v2rayxhttp/evil_claim_test.go
+new file mode 100644
+index 000000000..d7a68ff22
+--- /dev/null
++++ b/transport/v2rayxhttp/evil_claim_test.go
+@@ -0,0 +1,100 @@
++//go:build linux
++
++package v2rayxhttp
++
++import (
++	"context"
++	"errors"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/stretchr/testify/require"
++)
++
++// The library writes nothing any more once a write has failed, and still tells that the headers were
++// written. The request that was the last one until then belongs to another session.
++func TestEvilClaimOfAnother(t *testing.T) {
++	quietLibrary(t)
++	hanging := 0
++	const rounds = 300
++	for round := range rounds {
++		synctest.Test(t, func(t *testing.T) {
++			var below *evilConn
++			var server *evilServer
++			client := evilClient(t, modePacketUp, 1<<20, true, func(conn *evilConn) {
++				if server == nil {
++					below, server = conn, newEvilServer(conn, 2, nil)
++				} else {
++					newEvilServer(conn, 0, evilAnswer)
++				}
++				conn.say(evilHello)
++			})
++			one := *client
++			one.mode = modeStreamOne
++			uploading, err := one.DialContext(context.Background())
++			require.NoError(t, err)
++			server.waitRequests(1)
++			downloading, err := client.DialContext(context.Background())
++			require.NoError(t, err)
++			server.waitRequests(2)
++			below.say(evilOK(1), evilOK(3))
++			synctest.Wait()
++			if downloading.(*session).directDownload() == nil { // the answer was faster than the claim
++				uploading.Close()
++				downloading.Close()
++				return
++			}
++			below.set(func() { below.refuses = errors.New("broken pipe") })
++			var group sync.WaitGroup
++			for range 1 + round%4 {
++				group.Go(func() {
++					conn, dialErr := client.DialContext(context.Background())
++					if dialErr == nil {
++						conn.Close()
++					}
++				})
++			}
++			group.Go(func() { uploading.Write([]byte("data")) })
++			var over atomic.Bool
++			go func() {
++				downloading.Read(make([]byte, 1))
++				over.Store(true)
++			}()
++			time.Sleep(time.Hour)
++			if !over.Load() {
++				hanging++
++			}
++			group.Wait()
++			uploading.Close()
++			downloading.Close()
++			synctest.Wait()
++		})
++	}
++	t.Logf("%d of %d downloads hang for an hour", hanging, rounds)
++
++	if hanging > 0 {
++		t.Error("downloads hang")
++	}
++}
++
++// The same step by step.
++func TestEvilClaimAfterFailedWrite(t *testing.T) {
++	below := newEvilConn()
++	below.say(evilHello)
++	c := newHTTP2Conn(&evilWaitConn{evilConn: below}, 1<<20)
++	request := append(make([]byte, clientPrefaceSize), evilFrame(nil, 0x1, 0x4, 1, []byte{0x82})...)
++	_, err := c.Write(request)
++	require.NoError(t, err)
++	var first, second atomicDownload
++	c.claim(&first)
++	require.NotNil(t, first.Load())
++	below.set(func() { below.refuses = errors.New("broken pipe") })
++	_, err = c.Write(evilFrame(nil, 0, 0, 1, []byte("data")))
++	require.Error(t, err)
++	c.claim(&second) // the client tells of the headers of another request, which it has not written
++	require.Nil(t, second.Load())
++	require.Same(t, first.Load(), c.streams[1].download)
++}
+diff --git a/transport/v2rayxhttp/evil_direct_test.go b/transport/v2rayxhttp/evil_direct_test.go
+new file mode 100644
+index 000000000..75dd88cf1
+--- /dev/null
++++ b/transport/v2rayxhttp/evil_direct_test.go
+@@ -0,0 +1,329 @@
++//go:build linux
++
++package v2rayxhttp
++
++import (
++	"context"
++	"io"
++	"log"
++	"math/rand"
++	"net"
++	"os"
++	"runtime"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/common/tls"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++func quietLibrary(t *testing.T) {
++	log.SetOutput(io.Discard)
++	t.Cleanup(func() { log.SetOutput(os.Stderr) })
++}
++
++// evilClient is a client whose connections go to servers in memory.
++func evilClient(t *testing.T, mode string, window int, waits bool, server func(below *evilConn)) *Client {
++	up, err := newRequestConfig(option.V2RayXHTTPBaseOptions{Host: "example.com"}, modePacketUp)
++	require.NoError(t, err)
++	ctx, cancel := context.WithCancel(context.Background())
++	pool := newPool(ctx, xmuxConfig{}, func() pooledConnection {
++		return newHTTP2Connection(&evilDialer{dial: func() tls.Conn {
++			below := newEvilConn()
++			server(below)
++			if waits {
++				return &evilWaitConn{evilConn: below}
++			}
++			return below
++		}}, M.Socksaddr{}, 45*time.Second, window)
++	})
++	pool.watched = true
++	t.Cleanup(func() {
++		cancel()
++		pool.close()
++		if testing.Testing() && t.Name() != "TestEvilGoroutines" {
++			time.Sleep(10 * time.Second) // in the time of synctest
++		}
++	})
++	return &Client{mode: mode, up: up, down: up, upScheme: "https", downScheme: "https", upPool: pool, downPool: pool}
++}
++
++func (c *evilConn) say(frames ...[]byte) {
++	c.set(func() { c.records = append(c.records, frames...) })
++}
++
++var evilHello = evilFrame(nil, 0x4, 0, 0, nil)
++
++func evilOK(id uint32) []byte { return evilFrame(nil, 0x1, 0x4, id, evilHeaders(":status", "200")) }
++
++// The client of the library finds an error in what the server says while many downloads are open on the
++// connection. Each of them has to end.
++func TestEvilEndOfAllDownloads(t *testing.T) {
++	quietLibrary(t)
++	const sessions = 32
++	for _, waits := range []bool{false, true} {
++		hanging := 0
++		for range 20 {
++			synctest.Test(t, func(t *testing.T) {
++				var below *evilConn
++				var server *evilServer
++				client := evilClient(t, modePacketUp, 1<<20, waits, func(conn *evilConn) {
++					below, server = conn, newEvilServer(conn, sessions, nil)
++					conn.say(evilHello)
++				})
++				var ended atomic.Int32
++				var conns []net.Conn
++				for i := range sessions {
++					conn, err := client.DialContext(context.Background())
++					require.NoError(t, err)
++					conns = append(conns, conn)
++					server.waitRequests(i + 1)
++					below.say(evilOK(uint32(2*i+1)), evilFrame(nil, 0, 0, uint32(2*i+1), []byte("some data")))
++					go func() {
++						n, readErr := io.Copy(io.Discard, conn)
++						if n != 9 || readErr == nil {
++							t.Errorf("%d bytes, %v", n, readErr)
++						}
++						ended.Add(1)
++					}()
++				}
++				synctest.Wait()
++				below.say(evilFrame(nil, 0x5, 0x4, 1, []byte{0, 0, 0, 2})) // a promise
++				time.Sleep(time.Hour)
++				hanging += sessions - int(ended.Load())
++				for _, conn := range conns {
++					conn.Close()
++				}
++				synctest.Wait()
++			})
++		}
++		t.Logf("waits %v: %d of %d downloads hang for an hour", waits, hanging, 20*sessions)
++		if hanging > 0 {
++			t.Errorf("downloads hang")
++		}
++	}
++}
++
++// The client gives up a download while the server does not read, and the server goes on sending small frames:
++// what waits to tell it of the window must not grow with them. Not in the time of synctest, for which a wait
++// for a mutex is none.
++func TestEvilGoroutines(t *testing.T) {
++	quietLibrary(t)
++	var below *evilConn
++	var server *evilServer
++	client := evilClient(t, modePacketUp, 1<<20, true, func(conn *evilConn) {
++		below, server = conn, newEvilServer(conn, 3, nil)
++		conn.say(evilHello, evilFrame(nil, 0x8, 0, 0, []byte{0, 1, 0, 0}))
++	})
++	one := *client
++	one.mode = modeStreamOne
++	read := func() { // until the client has read everything
++		require.Eventually(t, func() bool {
++			below.access.Lock()
++			defer below.access.Unlock()
++			return len(below.records) == 0
++		}, 20*time.Second, 100*time.Microsecond)
++	}
++	var conns []net.Conn
++	for i := range 3 {
++		dial := client
++		if i == 0 {
++			dial = &one
++		}
++		conn, err := dial.DialContext(context.Background())
++		require.NoError(t, err)
++		server.waitRequests(i + 1)
++		below.say(evilOK(uint32(2*i + 1)))
++		conns = append(conns, conn)
++	}
++	read()
++	below.set(func() { below.stalls = true })
++	go conns[0].Write(make([]byte, 100))
++	time.Sleep(50 * time.Millisecond)
++	go io.Copy(io.Discard, conns[2]) // its update waits behind the upload
++	for range 1<<20/16384 - 1 {
++		below.say(evilFrame(nil, 0, 0, 5, make([]byte, 16384)))
++		read()
++	}
++	go conns[1].Close()
++	time.Sleep(50 * time.Millisecond)
++	before := runtime.NumGoroutine()
++	const frames = 5000
++	for range frames {
++		below.say(evilFrame(nil, 0, 0, 3, []byte("x")))
++		read()
++	}
++	more := runtime.NumGoroutine() - before
++	t.Logf("%d goroutines more after %d frames of one byte", more, frames)
++	if more > 10 {
++		t.Error("goroutines pile up")
++	}
++	below.set(func() { below.stalls = false })
++	for _, conn := range conns {
++		conn.Close()
++	}
++}
++
++// Everything that a server has sent comes back to the window of the connection, however the downloads end.
++func TestEvilWindowComesBack(t *testing.T) {
++	quietLibrary(t)
++	for _, waits := range []bool{false, true} {
++		for seed := range int64(12) {
++			synctest.Test(t, func(t *testing.T) {
++				var server *evilServer
++				window := []int{70000, 300000, 1 << 20}[seed%3]
++				client := evilClient(t, modePacketUp, window, waits, func(conn *evilConn) {
++					require.Nil(t, server, "a second connection")
++					server = newEvilServer(conn, 1<<30, nil)
++					conn.say(evilHello)
++				})
++				random := rand.New(rand.NewSource(seed))
++				var group sync.WaitGroup
++				sessions := 300
++				if set, _ := strconv.Atoi(os.Getenv("EVIL_SESSIONS")); set > 0 {
++					sessions = set
++				}
++				for i := range sessions {
++					conn, err := client.DialContext(context.Background())
++					require.NoError(t, err)
++					server.waitRequests(i + 1)
++					ofServer, ofClient := rand.New(rand.NewSource(random.Int63())), rand.New(rand.NewSource(random.Int63()))
++					group.Go(func() { // the server sends as fast as it may
++						id := uint32(2*i + 1)
++						var steps []evilStep
++						steps = append(steps, evilStep{frame: evilOK(id)})
++						for range ofServer.Intn(150) {
++							flags, data := pad(ofServer, 0, make([]byte, ofServer.Intn(16000)))
++							steps = append(steps, evilStep{frame: evilFrame(nil, 0, flags, id, data), stream: i, flow: len(data)})
++							if ofServer.Intn(10) == 0 {
++								steps[len(steps)-1].pause = time.Millisecond
++							}
++						}
++						last := evilFrame(nil, 0, 1, id, nil)
++						if ofServer.Intn(3) == 0 {
++							last = evilFrame(nil, 3, 0, id, []byte{0, 0, 0, 8})
++						}
++						server.playStream(append(steps, evilStep{frame: last}))
++					})
++					group.Go(func() {
++						switch ofClient.Intn(4) {
++						case 0: // to the end
++							io.Copy(io.Discard, conn)
++						case 1:
++							io.CopyN(io.Discard, conn, int64(ofClient.Intn(500000)))
++						case 2: // nothing
++							time.Sleep(time.Duration(ofClient.Intn(100)) * time.Millisecond)
++						case 3: // given up from elsewhere
++							time.AfterFunc(time.Duration(ofClient.Intn(100))*time.Millisecond, func() { conn.Close() })
++							io.Copy(io.Discard, conn)
++						}
++						conn.Close()
++					})
++					if random.Intn(3) == 0 {
++						time.Sleep(time.Duration(random.Intn(20)) * time.Millisecond)
++					}
++				}
++				group.Wait()
++				time.Sleep(20 * time.Second)
++				server.access.Lock()
++				missing := server.taken - (server.returned - 1<<30) // the client adds a GiB at the start
++				taken := server.taken
++				server.access.Unlock()
++				t.Logf("waits %v, window %d: %d bytes sent, %d of them have not come back", waits, window, taken, missing)
++				most := 1<<20 + 64<<10
++				if !waits {
++					// The library forgets the data of an answer that has come when its request is given
++					// up before RoundTrip returns. On a busy machine that is some hundred kilobytes here.
++					most = 8 << 20
++				}
++				if missing < 0 || missing >= most {
++					t.Errorf("%d bytes of the window of the connection are missing", missing)
++				}
++			})
++		}
++	}
++}
++
++// playStream sends frames of one stream, whole records, beside those of others.
++func (s *evilServer) playStream(steps []evilStep) {
++	for _, step := range steps {
++		if step.flow > 0 {
++			s.access.Lock()
++			stream := s.streams[step.stream]
++			for !stream.reset && !s.goAway && (stream.window < step.flow || s.window < step.flow) {
++				s.cond.Wait()
++			}
++			if stream.reset || s.goAway {
++				s.access.Unlock()
++				return
++			}
++			stream.window -= step.flow
++			s.window -= step.flow
++			s.taken += step.flow
++			s.access.Unlock()
++		}
++		s.conn.say(step.frame)
++		if step.pause > 0 {
++			time.Sleep(step.pause)
++		}
++	}
++}
++
++// writesConn counts the writes of a connection.
++type writesConn struct {
++	net.Conn
++	writes *atomic.Int32
++}
++
++func (c writesConn) Write(b []byte) (int, error) {
++	c.writes.Add(1)
++	return c.Conn.Write(b)
++}
++
++type writesDialer struct {
++	N.Dialer
++	writes atomic.Int32
++}
++
++func (d *writesDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := d.Dialer.DialContext(ctx, network, destination)
++	if err != nil {
++		return nil, err
++	}
++	return writesConn{conn, &d.writes}, nil
++}
++
++// A small packet-up request over HTTP/1.1 leaves in one write, its headers and its data together.
++func TestEvilWritesOfHTTP1(t *testing.T) {
++	serverConfig, err := newRequestConfig(option.V2RayXHTTPBaseOptions{}, modePacketUp)
++	require.NoError(t, err)
++	server := newTestServer(t, serverConfig, "h1")
++	dialer := &writesDialer{Dialer: N.SystemDialer}
++	transport, err := NewClient(context.Background(), dialer, M.ParseSocksaddr(server.server.Listener.Addr().String()), option.V2RayXHTTPOptions{Mode: modePacketUp}, nil)
++	require.NoError(t, err)
++	defer transport.Close()
++	conn, err := transport.DialContext(context.Background())
++	require.NoError(t, err)
++	defer conn.Close()
++	time.Sleep(100 * time.Millisecond)
++	before := dialer.writes.Load()
++	const requests = 10
++	for range requests {
++		_, err = conn.Write([]byte("a small question"))
++		require.NoError(t, err)
++		_, err = io.ReadFull(conn, make([]byte, 16))
++		require.NoError(t, err)
++		time.Sleep(50 * time.Millisecond)
++	}
++	writes := dialer.writes.Load() - before
++	t.Logf("%d writes for %d requests", writes, requests)
++	require.EqualValues(t, requests, writes)
++}
+diff --git a/transport/v2rayxhttp/evil_gaps_test.go b/transport/v2rayxhttp/evil_gaps_test.go
+new file mode 100644
+index 000000000..e0e94dbd0
+--- /dev/null
++++ b/transport/v2rayxhttp/evil_gaps_test.go
+@@ -0,0 +1,162 @@
++//go:build linux
++
++package v2rayxhttp
++
++import (
++	"bytes"
++	"context"
++	"io"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
++)
++
++// As long as data comes the client asks for no sign of life, whichever way the data takes: a server behind a
++// slow line may answer a ping too late. Without data it asks, and gives a silent connection up.
++func TestEvilPingsOfClient(t *testing.T) {
++	quietLibrary(t)
++	for _, waits := range []bool{false, true} {
++		synctest.Test(t, func(t *testing.T) {
++			var below *evilConn
++			var server *evilServer
++			client := evilClient(t, modePacketUp, 1<<20, waits, func(conn *evilConn) {
++				below, server = conn, newEvilServer(conn, 1, nil)
++				server.silent = true
++				conn.say(evilHello)
++			})
++			conn, err := client.DialContext(context.Background())
++			require.NoError(t, err)
++			server.waitRequests(1)
++			below.say(evilOK(1))
++			received := make(chan int64, 1)
++			go func() {
++				n, _ := io.Copy(io.Discard, conn)
++				received <- n
++			}()
++			const minutes = 10
++			for range minutes * 60 {
++				time.Sleep(time.Second)
++				below.say(evilFrame(nil, 0, 0, 1, []byte("x")))
++			}
++			synctest.Wait()
++			server.access.Lock()
++			pings := server.pings
++			server.access.Unlock()
++			require.Zero(t, pings, "waits %v", waits)
++			before := time.Now()
++			require.EqualValues(t, minutes*60, <-received)
++			require.InDelta(t, 60, time.Since(before).Seconds(), 1.5, "waits %v", waits)
++			conn.Close()
++		})
++	}
++}
++
++func evilDownload(t *testing.T) (*http2Conn, *http2Download) {
++	c := newHTTP2Conn(&evilWaitConn{evilConn: newEvilConn()}, 1<<20)
++	_, err := c.Write(append(make([]byte, clientPrefaceSize), evilFrame(nil, 0x1, 0x4, 1, []byte{0x82})...))
++	require.NoError(t, err)
++	var slot atomicDownload
++	c.claim(&slot)
++	require.NotNil(t, slot.Load())
++	return c, slot.Load()
++}
++
++// What comes for a download that was given up goes back to the window of the connection.
++func TestEvilDataForClosedDownload(t *testing.T) {
++	c, download := evilDownload(t)
++	c.writeAccess.Lock() // nothing can be sent
++	download.close()
++	const frames, size = 200, 10000
++	for range frames {
++		require.True(t, download.expect(size))
++		download.push(buf.As(make([]byte, size)))
++	}
++	c.access.Lock()
++	held := int(c.heldConn)
++	for due := c.due; len(due) > 0; due = due[windowUpdateSize:] {
++		require.Zero(t, frameStream(due))
++		held += int(uint32(due[9])<<24 | uint32(due[10])<<16 | uint32(due[11])<<8 | uint32(due[12]))
++	}
++	c.access.Unlock()
++	c.writeAccess.Unlock()
++	require.Equal(t, frames*size, held)
++}
++
++// A socket that takes only a part gets nothing more past that part, although it has room again: the rest is
++// before what comes next.
++func TestEvilRelayKeepsOrder(t *testing.T) {
++	_, download := evilDownload(t)
++	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
++	require.NoError(t, err)
++	defer unix.Close(pair[0])
++	defer unix.Close(pair[1])
++	moved := 0
++	download.sink = &socketSink{socket: evilRawConn{pair[0]}, moved: func(n int) { moved += n }} // as if the relay slept
++	content := make([]byte, 1000000)
++	for i := range content {
++		content[i] = byte(i / 1000)
++	}
++	require.True(t, download.expect(len(content)))
++	download.push(buf.As(bytes.Clone(content)))
++	require.Less(t, moved, len(content))
++	received := make([]byte, 0, 1100000)
++	drain := func() {
++		for {
++			n, readErr := unix.Read(pair[1], received[len(received):cap(received)])
++			if n <= 0 || readErr != nil {
++				return
++			}
++			received = received[:len(received)+n]
++		}
++	}
++	drain()
++	require.True(t, download.expect(4))
++	download.push(buf.As([]byte("last")))
++	drain()
++	b := make([]byte, 1100000)
++	n, hasData := download.read(b)
++	require.True(t, hasData)
++	require.True(t, bytes.Equal(append(content, "last"...), append(received, b[:n]...)), "the order")
++}
++
++// A reset of the client (the network changed) ends all its downloads, with data that nobody has read and without.
++func TestEvilResetOfClient(t *testing.T) {
++	quietLibrary(t)
++	for _, waits := range []bool{false, true} {
++		synctest.Test(t, func(t *testing.T) {
++			var below *evilConn
++			var server *evilServer
++			client := evilClient(t, modePacketUp, 1<<20, waits, func(conn *evilConn) {
++				below, server = conn, newEvilServer(conn, 16, nil)
++				conn.say(evilHello)
++			})
++			ends := make(chan error, 16)
++			for i := range cap(ends) {
++				conn, err := client.DialContext(context.Background())
++				require.NoError(t, err)
++				defer conn.Close()
++				server.waitRequests(i + 1)
++				below.say(evilOK(uint32(2*i+1)), evilFrame(nil, 0, 0, uint32(2*i+1), make([]byte, 5000)))
++				go func() {
++					if i%2 == 0 {
++						time.Sleep(10 * time.Second)
++					}
++					_, err := io.Copy(io.Discard, conn)
++					ends <- err
++				}()
++			}
++			synctest.Wait()
++			started := time.Now()
++			require.NoError(t, client.Close())
++			for range cap(ends) {
++				require.Error(t, <-ends)
++			}
++			require.LessOrEqual(t, time.Since(started), 11*time.Second)
++		})
++	}
++}
+diff --git a/transport/v2rayxhttp/evil_test.go b/transport/v2rayxhttp/evil_test.go
+new file mode 100644
+index 000000000..eae91ba41
+--- /dev/null
++++ b/transport/v2rayxhttp/evil_test.go
+@@ -0,0 +1,935 @@
++//go:build linux
++
++package v2rayxhttp
++
++import (
++	"bytes"
++	"compress/gzip"
++	"context"
++	"encoding/binary"
++	"fmt"
++	"hash/crc32"
++	"io"
++	"log"
++	"math/rand"
++	"net"
++	"net/netip"
++	"os"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/common/tls"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/buf"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/net/http2"
++	"golang.org/x/sys/unix"
++)
++
++// A server that breaks the rules of HTTP/2, in memory and in the time of synctest: whatever waits forever is
++// found at once, and the time at which each session learns of its end can be compared.
++//
++// The same script of frames goes to the client twice. With waits the connection below can wait for data without
++// a buffer, as TLS can, and the data of a download is taken out of the connection; without, everything goes
++// through the client of the library. Both have to give the same data and the same kind of end at the same time.
++
++// evilConn is the client's end of the connection.
++type evilConn struct {
++	access  sync.Mutex
++	cond    sync.Cond
++	records [][]byte // for the client
++	ending  error    // behind them
++	sent    []byte   // by the client, not read by the server
++	refuses error    // of writes
++	stalls  bool     // writes wait
++	closed  bool
++}
++
++func newEvilConn() *evilConn {
++	c := &evilConn{}
++	c.cond.L = &c.access
++	return c
++}
++
++func (c *evilConn) wait() error {
++	for len(c.records) == 0 {
++		switch {
++		case c.closed:
++			return net.ErrClosed
++		case c.ending != nil:
++			return c.ending
++		}
++		c.cond.Wait()
++	}
++	if c.closed {
++		return net.ErrClosed
++	}
++	return nil
++}
++
++func (c *evilConn) take(b []byte) int {
++	n := copy(b, c.records[0])
++	c.records[0] = c.records[0][n:]
++	if len(c.records[0]) == 0 {
++		c.records = c.records[1:]
++	}
++	return n
++}
++
++func (c *evilConn) Read(b []byte) (int, error) {
++	c.access.Lock()
++	defer c.access.Unlock()
++	if err := c.wait(); err != nil {
++		return 0, err
++	}
++	return c.take(b), nil
++}
++
++func (c *evilConn) Write(b []byte) (int, error) {
++	c.access.Lock()
++	defer c.access.Unlock()
++	for c.stalls && !c.closed {
++		c.cond.Wait()
++	}
++	if c.closed {
++		return 0, net.ErrClosed
++	}
++	if c.refuses != nil {
++		return 0, c.refuses
++	}
++	c.sent = append(c.sent, b...)
++	c.cond.Broadcast()
++	return len(b), nil
++}
++
++func (c *evilConn) set(change func()) {
++	c.access.Lock()
++	change()
++	c.access.Unlock()
++	c.cond.Broadcast()
++}
++
++func (c *evilConn) Close() error {
++	c.set(func() { c.closed = true })
++	return nil
++}
++
++func (c *evilConn) LocalAddr() net.Addr {
++	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort("10.0.0.1:1"))
++}
++
++func (c *evilConn) RemoteAddr() net.Addr {
++	return net.TCPAddrFromAddrPort(netip.MustParseAddrPort("10.0.0.2:2"))
++}
++
++func (c *evilConn) SetDeadline(time.Time) error                  { return nil }
++func (c *evilConn) SetReadDeadline(time.Time) error              { return nil }
++func (c *evilConn) SetWriteDeadline(time.Time) error             { return nil }
++func (c *evilConn) NetConn() net.Conn                            { return nil }
++func (c *evilConn) HandshakeContext(context.Context) error       { return nil }
++func (c *evilConn) ConnectionState() (state tls.ConnectionState) { return }
++
++// evilWaitConn waits without a buffer and gives all the records that fit, as common/badtls does.
++type evilWaitConn struct {
++	*evilConn
++	options N.ReadWaitOptions
++}
++
++func (c *evilWaitConn) InitializeReadWaiter(options N.ReadWaitOptions) bool {
++	c.options = options
++	return false
++}
++
++func (c *evilWaitConn) WaitReadBuffer() (*buf.Buffer, error) {
++	c.access.Lock()
++	defer c.access.Unlock()
++	if err := c.wait(); err != nil {
++		return nil, err
++	}
++	buffer := c.options.NewBuffer()
++	for len(c.records) > 0 && !buffer.IsFull() {
++		buffer.Truncate(buffer.Len() + c.take(buffer.FreeBytes()))
++	}
++	c.options.PostReturn(buffer)
++	return buffer, nil
++}
++
++// serverReader reads what the client sends.
++type serverReader struct{ *evilConn }
++
++func (r serverReader) Read(b []byte) (int, error) {
++	r.access.Lock()
++	defer r.access.Unlock()
++	for len(r.sent) == 0 {
++		if r.closed {
++			return 0, io.EOF
++		}
++		r.cond.Wait()
++	}
++	n := copy(b, r.sent)
++	r.sent = r.sent[n:]
++	return n, nil
++}
++
++type evilStream struct {
++	id       uint32
++	window   int
++	reset    bool   // by the client
++	upload   []byte // what the client sent
++	uploaded bool   // to its end
++}
++
++type evilServer struct {
++	conn *evilConn
++
++	access     sync.Mutex
++	cond       sync.Cond
++	streams    []*evilStream
++	window     int // of the connection
++	initial    int
++	taken      int // of the window of the connection
++	returned   int // to it
++	goAway     bool
++	resets     int
++	pings      int
++	silent     bool                            // answers no pings
++	autoAnswer func(stream *evilStream) []byte // for requests behind the first ones
++	expected   int
++}
++
++func newEvilServer(conn *evilConn, expected int, autoAnswer func(stream *evilStream) []byte) *evilServer {
++	s := &evilServer{conn: conn, window: 65535, initial: 65535, expected: expected, autoAnswer: autoAnswer}
++	s.cond.L = &s.access
++	go s.read()
++	return s
++}
++
++func (s *evilServer) stream(id uint32) *evilStream {
++	for _, stream := range s.streams {
++		if stream.id == id {
++			return stream
++		}
++	}
++	return nil
++}
++
++func (s *evilServer) read() {
++	reader := serverReader{s.conn}
++	preface := make([]byte, len(http2.ClientPreface))
++	if _, err := io.ReadFull(reader, preface); err != nil {
++		return
++	}
++	framer := http2.NewFramer(nil, reader)
++	framer.SetMaxReadFrameSize(1<<24 - 1)
++	for {
++		frame, err := framer.ReadFrame()
++		if err != nil {
++			s.access.Lock()
++			s.goAway = true
++			s.access.Unlock()
++			s.cond.Broadcast()
++			return
++		}
++		s.access.Lock()
++		var answer []byte
++		switch frame := frame.(type) {
++		case *http2.SettingsFrame:
++			if window, loaded := frame.Value(http2.SettingInitialWindowSize); loaded {
++				s.initial = int(window)
++			}
++		case *http2.WindowUpdateFrame:
++			if frame.StreamID == 0 {
++				s.window += int(frame.Increment)
++				s.returned += int(frame.Increment)
++			} else if stream := s.stream(frame.StreamID); stream != nil {
++				stream.window += int(frame.Increment)
++			}
++		case *http2.HeadersFrame:
++			if s.stream(frame.StreamID) == nil {
++				stream := &evilStream{id: frame.StreamID, window: s.initial}
++				s.streams = append(s.streams, stream)
++				if len(s.streams) > s.expected && s.autoAnswer != nil {
++					answer = s.autoAnswer(stream)
++				}
++			}
++		case *http2.DataFrame:
++			if stream := s.stream(frame.StreamID); stream != nil {
++				stream.upload = append(stream.upload, frame.Data()...)
++				stream.uploaded = frame.StreamEnded()
++			}
++		case *http2.RSTStreamFrame:
++			if stream := s.stream(frame.StreamID); stream != nil {
++				stream.reset = true
++				s.resets++
++			}
++		case *http2.PingFrame:
++			if !frame.IsAck() {
++				s.pings++
++			}
++			if !frame.IsAck() && !s.silent {
++				answer = append(evilFrame(nil, 0x6, 0x1, 0, nil), frame.Data[:]...)
++				answer[2] = 8
++			}
++		case *http2.GoAwayFrame:
++			s.goAway = true
++		}
++		s.access.Unlock()
++		s.cond.Broadcast()
++		if answer != nil {
++			s.conn.set(func() { s.conn.records = append(s.conn.records, answer) })
++		}
++	}
++}
++
++// waitRequests waits for the request with the number count.
++func (s *evilServer) waitRequests(count int) {
++	s.access.Lock()
++	defer s.access.Unlock()
++	for len(s.streams) < count && !s.goAway {
++		s.cond.Wait()
++	}
++}
++
++// evilStep is a frame, or an event of the connection.
++type evilStep struct {
++	name   string
++	frame  []byte
++	stream int // its index, -1 if it is of none
++	flow   int // what it takes from the windows
++	ending error
++	pause  time.Duration
++}
++
++func (s *evilServer) play(random *rand.Rand, steps []evilStep) {
++	var pending []byte
++	flush := func() {
++		data := pending
++		pending = nil
++		s.conn.set(func() {
++			for len(data) > 0 {
++				size := min(len(data), []int{1, 5, 9, 200, 4096, 8192, 16384, 16384, 16384}[random.Intn(9)])
++				s.conn.records = append(s.conn.records, data[:size])
++				data = data[size:]
++			}
++		})
++	}
++	for _, step := range steps {
++		if step.flow > 0 {
++			s.access.Lock()
++			stream := s.streams[step.stream]
++			for !stream.reset && !s.goAway && (stream.window < step.flow || s.window < step.flow) {
++				s.access.Unlock()
++				flush()
++				s.access.Lock()
++				if stream.reset || s.goAway || stream.window >= step.flow && s.window >= step.flow {
++					break
++				}
++				s.cond.Wait()
++			}
++			if stream.reset {
++				s.access.Unlock()
++				continue
++			}
++			stream.window -= step.flow
++			s.window -= step.flow
++			s.taken += step.flow
++			s.access.Unlock()
++		}
++		pending = append(pending, step.frame...)
++		if step.pause > 0 || step.ending != nil || len(pending) > 100000 {
++			flush()
++			time.Sleep(step.pause)
++		}
++		if step.ending != nil {
++			s.conn.set(func() { s.conn.ending = step.ending })
++			return
++		}
++	}
++	flush()
++}
++
++func evilFrame(b []byte, kind, flags byte, id uint32, payload []byte) []byte {
++	b = append(b, byte(len(payload)>>16), byte(len(payload)>>8), byte(len(payload)), kind, flags)
++	b = binary.BigEndian.AppendUint32(b, id)
++	return append(b, payload...)
++}
++
++// evilHeaders encodes without a table, so that the blocks can be sent in any order.
++func evilHeaders(fields ...string) (block []byte) {
++	for i := 0; i < len(fields); i += 2 {
++		block = append(block, 0, byte(len(fields[i])))
++		block = append(block, fields[i]...)
++		block = append(block, 0x7f)
++		for rest := len(fields[i+1]) - 127; ; {
++			if rest < 0 { // short: no extension
++				block[len(block)-1] = byte(len(fields[i+1]))
++				break
++			}
++			for ; rest >= 128; rest >>= 7 {
++				block = append(block, byte(rest)|0x80)
++			}
++			block = append(block, byte(rest))
++			break
++		}
++		block = append(block, fields[i+1]...)
++	}
++	return
++}
++
++func evilAnswer(stream *evilStream) []byte {
++	b := evilFrame(nil, 0x1, 0x4, stream.id, evilHeaders(":status", "200"))
++	return evilFrame(b, 0x0, 0x1, stream.id, []byte("the answer to a request that was sent again"))
++}
++
++type evilScript struct {
++	seed     int64
++	sessions int
++	window   int
++	oneMode  []bool // stream-one
++	content  [][]byte
++	steps    []evilStep
++	fatal    string
++	exceeds  bool // an answer has more data than its Content-Length, which the direct way does not look at
++}
++
++func pad(random *rand.Rand, flags byte, data []byte) (byte, []byte) {
++	if random.Intn(4) > 0 {
++		return flags, data
++	}
++	padding := []int{0, 1, 20, 255}[random.Intn(4)]
++	b := append([]byte{byte(padding)}, data...)
++	return flags | 0x8, append(b, make([]byte, padding)...)
++}
++
++// newEvilScript makes frames from a seed: mostly a server that keeps to the rules in unusual forms, then maybe one that does not.
++func newEvilScript(seed int64) *evilScript {
++	random := rand.New(rand.NewSource(seed))
++	s := &evilScript{seed: seed, sessions: 1 + random.Intn(8), window: []int{70000, 200000, 1 << 20}[random.Intn(3)]}
++	add := func(name string, stream int, frame []byte) *evilStep {
++		s.steps = append(s.steps, evilStep{name: name, frame: frame, stream: stream})
++		return &s.steps[len(s.steps)-1]
++	}
++	type state struct {
++		id      uint32
++		phase   int // 0 before the answer, 1 data, 2 over
++		content []byte
++		length  int // what is said to come, -1 unknown
++		sent    int
++	}
++	var streams []*state
++	for i := range s.sessions {
++		s.oneMode = append(s.oneMode, random.Intn(2) == 0)
++		streams = append(streams, &state{id: uint32(2*i + 1)})
++		s.content = append(s.content, nil)
++	}
++	headers := func(i int, name string, end bool, block []byte) {
++		id := streams[i].id
++		var flags byte
++		if end {
++			flags = 1
++		}
++		if random.Intn(4) == 0 && len(block) > 4 { // in several frames, which nothing may come between
++			at := 1 + random.Intn(len(block)-2)
++			frame := evilFrame(nil, 0x1, flags, id, block[:at])
++			if random.Intn(2) == 0 {
++				frame = evilFrame(frame, 0x9, 0, id, nil)
++			}
++			add(name+" in parts", i, evilFrame(frame, 0x9, 0x4, id, block[at:]))
++			return
++		}
++		payload := block
++		if random.Intn(4) == 0 {
++			flags |= 0x20
++			payload = append([]byte{0, 0, 0, 0, 16}, payload...)
++		}
++		flags, payload = pad(random, flags, payload)
++		add(name, i, evilFrame(nil, 0x1, flags|0x4, id, payload))
++	}
++	data := func(i int, end bool, size int) {
++		stream := streams[i]
++		b := make([]byte, size)
++		random.Read(b)
++		if stream.content != nil {
++			b = stream.content[:min(size, len(stream.content))]
++			stream.content = stream.content[len(b):]
++		}
++		s.content[i] = append(s.content[i], b...)
++		stream.sent += len(b)
++		if stream.length >= 0 && stream.sent > stream.length {
++			s.exceeds = true
++		}
++		var flags byte
++		if end {
++			flags = 1
++		}
++		room := 16384 - len(b)
++		if room >= 256 {
++			flags, b = pad(random, flags, b)
++		}
++		add("data", i, evilFrame(nil, 0x0, flags, stream.id, b)).flow = len(b)
++	}
++	sizes := []int{0, 1, 100, 1000, 4000, 8192, 16128, 16384}
++	count := 5 + random.Intn(200)
++	open := s.sessions
++	for range count {
++		if open == 0 {
++			break
++		}
++		i := random.Intn(s.sessions)
++		stream := streams[i]
++		switch what := random.Intn(100); {
++		case what < 4:
++			add("ping", -1, evilFrame(nil, 0x6, 0, 0, []byte("12345678")))
++		case what < 6:
++			add("priority", -1, evilFrame(nil, 0x2, 0, stream.id, []byte{0, 0, 0, 0, 1}))
++		case what < 9:
++			kind := byte(0x0a + random.Intn(200))
++			if kind == 0x10 { // PRIORITY_UPDATE, an error for a client
++				kind++
++			}
++			add("unknown frame", -1, evilFrame(nil, kind, byte(random.Intn(256)), stream.id*uint32(random.Intn(2)), make([]byte, random.Intn(300))))
++		case what < 11:
++			add("settings", -1, evilFrame(nil, 0x4, 0, 0, []byte{0, 4, 0, 2, 0, 0, 0, 5, 0, 0x10, 0, 0, 0, 3, 0, 0, 0, 200}))
++		case what < 13:
++			add("window", -1, evilFrame(nil, 0x8, 0, stream.id*uint32(random.Intn(2)), []byte{0, 0, 1, 0}))
++		case what < 30:
++			if len(s.steps) == 0 {
++				continue
++			}
++			s.steps[len(s.steps)-1].pause = time.Duration(1+random.Intn(20)) * time.Millisecond
++		case stream.phase == 0:
++			for random.Intn(5) == 0 {
++				headers(i, "early hints", false, evilHeaders(":status", "103", "link", "x"))
++			}
++			fields := []string{":status", "200", "x-long", strings.Repeat("v", random.Intn(400))}
++			stream.length = -1
++			switch random.Intn(10) {
++			case 0: // packed
++				content := make([]byte, random.Intn(50000))
++				random.Read(content)
++				var b bytes.Buffer
++				w := gzip.NewWriter(&b)
++				w.Write(content)
++				w.Close()
++				stream.content = b.Bytes()
++				fields = append(fields, "content-encoding", "gzip")
++			case 1:
++				stream.length = random.Intn(40000)
++				fields = append(fields, "content-length", strconv.Itoa(stream.length))
++			case 2:
++				fields[1] = []string{"404", "502", "204", "206"}[random.Intn(4)]
++			case 3:
++				if random.Intn(4) == 0 {
++					headers(i, "answer without data", true, evilHeaders(fields...))
++					stream.phase = 2
++					open--
++					continue
++				}
++			}
++			headers(i, "answer "+fields[1], false, evilHeaders(fields...))
++			stream.phase = 1
++		case stream.phase == 1 && what < 90:
++			size := sizes[random.Intn(len(sizes))]
++			if stream.length >= 0 && random.Intn(100) > 0 {
++				size = min(size, stream.length-stream.sent)
++			}
++			data(i, false, max(0, size))
++		case stream.phase == 1:
++			if stream.length > stream.sent && random.Intn(3) > 0 { // keep the promise
++				for stream.sent < stream.length {
++					data(i, false, min(16384, stream.length-stream.sent))
++				}
++			}
++			for len(stream.content) > 0 && random.Intn(20) > 0 {
++				data(i, false, 1+random.Intn(16384))
++			}
++			switch random.Intn(5) {
++			case 0:
++				headers(i, "trailers", true, evilHeaders("x-end", "1"))
++			case 1:
++				code := []byte{0, 1, 2, 7, 8}[random.Intn(5)]
++				add("reset "+strconv.Itoa(int(code)), i, evilFrame(nil, 0x3, 0, stream.id, []byte{0, 0, 0, code}))
++			case 2:
++				add("end", i, evilFrame(nil, 0x0, 1, stream.id, nil))
++			default:
++				size := sizes[random.Intn(len(sizes))]
++				if stream.length >= 0 || stream.content != nil {
++					size = 0
++				}
++				data(i, true, size)
++			}
++			stream.phase = 2
++			open--
++		}
++	}
++	i := random.Intn(s.sessions)
++	stream := streams[i]
++	switch what := random.Intn(24); what {
++	case 0:
++		s.fatal = "a promise"
++		add(s.fatal, -1, evilFrame(nil, 0x5, 0x4, stream.id, append([]byte{0, 0, 0, 2}, evilHeaders(":status", "200")...)))
++	case 1:
++		s.fatal = "data for a stream that was never opened"
++		add(s.fatal, -1, evilFrame(nil, 0x0, 0, 4001, []byte("data")))
++	case 2:
++		s.fatal = "too long a frame"
++		add(s.fatal, -1, evilFrame(nil, 0x0, 0, stream.id, make([]byte, 16385)))
++	case 3:
++		s.fatal = "more padding than the frame is long"
++		add(s.fatal, -1, evilFrame(nil, 0x0, 0x8, stream.id, []byte("\x101234")))
++	case 4:
++		s.fatal = "a continuation of nothing"
++		add(s.fatal, -1, evilFrame(nil, 0x9, 0x4, stream.id, nil))
++	case 5:
++		s.fatal = "data inside of headers"
++		add(s.fatal, -1, evilFrame(evilFrame(nil, 0x1, 0, stream.id, evilHeaders(":status", "200")), 0x0, 0, stream.id, []byte("data")))
++	case 6:
++		s.fatal = "an acknowledgement of nothing"
++		add(s.fatal, -1, evilFrame(evilFrame(nil, 0x4, 1, 0, nil), 0x4, 1, 0, nil))
++	case 7:
++		s.fatal = "settings of a wrong length"
++		add(s.fatal, -1, evilFrame(nil, 0x4, 0, 0, []byte("1234567")))
++	case 8:
++		s.fatal = "a block of headers that is none"
++		add(s.fatal, -1, evilFrame(nil, 0x1, 0x4, stream.id, []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}))
++	case 9:
++		s.fatal = "a reset of the connection's own stream"
++		add(s.fatal, -1, evilFrame(nil, 0x3, 0, 0, []byte{0, 0, 0, 8}))
++	case 10:
++		s.fatal = "the end of the connection inside of a frame"
++		add(s.fatal, -1, evilFrame(nil, 0x0, 0, stream.id, make([]byte, 100))[:9+random.Intn(100)]).ending = io.EOF
++	case 11:
++		s.fatal = "the end of the connection inside of a header"
++		add(s.fatal, -1, evilFrame(nil, 0x0, 0, stream.id, nil)[:1+random.Intn(8)]).ending = io.EOF
++	case 12:
++		s.fatal = "a connection reset"
++		add(s.fatal, -1, nil).ending = &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
++	case 13:
++		s.fatal = "a goodbye and the end"
++		add(s.fatal, -1, evilFrame(nil, 0x7, 0, 0, []byte{0, 0, 0, byte(stream.id), 0, 0, 0, byte(random.Intn(3)), 'b', 'y', 'e'})).ending = io.EOF
++	case 14:
++		s.fatal = "a goodbye"
++		add(s.fatal, -1, evilFrame(nil, 0x7, 0, 0, []byte{0, 0, 0, byte(stream.id), 0, 0, 0, byte(random.Intn(3)), 'b', 'y', 'e'}))
++	case 15:
++		s.fatal = "data behind an end"
++		add(s.fatal, -1, evilFrame(evilFrame(nil, 0x0, 1, stream.id, nil), 0x0, 0, stream.id, []byte("data")))
++	case 16:
++		s.fatal = "a second block of headers without an end"
++		add(s.fatal, -1, evilFrame(evilFrame(nil, 0x1, 0x4, stream.id, evilHeaders(":status", "200")), 0x1, 0x4, stream.id, evilHeaders("x", "y")))
++	case 17:
++		s.fatal = "a window of the upload that is too large"
++		add(s.fatal, -1, evilFrame(nil, 0x8, 0, stream.id*uint32(random.Intn(2)), []byte{0x7f, 0xff, 0xff, 0xff}))
++	case 18:
++		s.fatal = "a window update of nothing"
++		add(s.fatal, -1, evilFrame(nil, 0x8, 0, stream.id*uint32(random.Intn(2)), []byte{0, 0, 0, 0}))
++	case 19:
++		s.fatal = "an answer without a status"
++		add(s.fatal, -1, evilFrame(nil, 0x1, 0x4, stream.id, evilHeaders("x", "y")))
++	default: // the connection ends in good order, later
++	}
++	return s
++}
++
++type evilResult struct {
++	size int
++	hash uint32
++	data []byte
++	err  string
++	at   time.Duration // since the server has said everything
++	bad  string        // what is wrong with it by itself
++}
++
++func (r evilResult) String() string {
++	return fmt.Sprintf("%d bytes %08x, %q, %v%s", r.size, r.hash, r.err, r.at, r.bad)
++}
++
++type evilDialer struct {
++	N.Dialer
++	dial func() tls.Conn
++}
++
++func (d *evilDialer) DialTLSContext(context.Context, M.Socksaddr) (tls.Conn, error) {
++	return d.dial(), nil
++}
++
++// evilRawConn gives a socket that never blocks to whoever wants to write, in the time of synctest.
++type evilRawConn struct{ fd int }
++
++func (c evilRawConn) Control(f func(fd uintptr)) error { f(uintptr(c.fd)); return nil }
++func (c evilRawConn) Read(func(fd uintptr) bool) error { panic("not used") }
++func (c evilRawConn) Write(f func(fd uintptr) bool) error {
++	for !f(uintptr(c.fd)) {
++		time.Sleep(time.Millisecond)
++	}
++	return nil
++}
++
++type evilRelay interface {
++	CanRelay() bool
++	RelayTo(socket syscall.RawConn, moved func(n int)) error
++}
++
++// evilRead reads a session to its end in one of several ways.
++func evilRead(random *rand.Rand, how int, conn net.Conn) (data []byte, bad string, err error) {
++	switch how {
++	case 1: // the copy loop
++		waiter, _ := conn.(N.ReadWaitCreator).CreateReadWaiter()
++		options := N.ReadWaitOptions{FrontHeadroom: 30 * random.Intn(2), RearHeadroom: 16 * random.Intn(2)}
++		waiter.InitializeReadWaiter(options)
++		for {
++			var buffer *buf.Buffer
++			buffer, err = waiter.WaitReadBuffer()
++			if err != nil {
++				return
++			}
++			if buffer.IsEmpty() || buffer.Start() < options.FrontHeadroom || buffer.FreeLen() < options.RearHeadroom {
++				bad = " NO DATA OR HEADROOM"
++			}
++			data = append(data, buffer.Bytes()...)
++			buffer.Release()
++		}
++	case 2: // later
++		time.Sleep(time.Duration(random.Intn(30)) * time.Second)
++	case 3: // to a socket
++		relay, isRelay := conn.(evilRelay)
++		if !isRelay || !relay.CanRelay() {
++			break
++		}
++		pair, pairErr := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
++		if pairErr != nil {
++			return nil, "SOCKETPAIR", pairErr
++		}
++		defer unix.Close(pair[1])
++		unix.SetsockoptInt(pair[0], unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
++		received := make(chan []byte)
++		slow := rand.New(rand.NewSource(int64(random.Intn(1000))))
++		go func() {
++			var all []byte
++			b := make([]byte, 30000)
++			for {
++				n, readErr := unix.Read(pair[1], b[:1+slow.Intn(len(b))])
++				if n > 0 {
++					all = append(all, b[:n]...)
++					if slow.Intn(10) == 0 {
++						time.Sleep(time.Millisecond)
++					}
++				} else if readErr == unix.EAGAIN {
++					time.Sleep(time.Millisecond)
++				} else if readErr != unix.EINTR {
++					received <- all
++					return
++				}
++			}
++		}()
++		moved := 0
++		relayErr := relay.RelayTo(evilRawConn{pair[0]}, func(n int) { moved += n })
++		unix.Close(pair[0])
++		data = <-received
++		if relayErr != nil || moved != len(data) {
++			bad = fmt.Sprintf(" RELAY %v, %d told, %d came", relayErr, moved, len(data))
++		}
++	}
++	for {
++		b := make([]byte, 1+random.Intn(40000))
++		var n int
++		n, err = conn.Read(b)
++		data = append(data, b[:n]...)
++		if err != nil {
++			return
++		}
++		if how == 4 && random.Intn(3) == 0 {
++			time.Sleep(time.Millisecond)
++		}
++	}
++}
++
++// evilTime is when the server ends a connection that it has not ended before.
++const evilTime = 100 * time.Second
++
++// run plays the script and tells what each session got.
++func (s *evilScript) run(t *testing.T, waits bool) (results []evilResult) {
++	synctest.Test(t, func(t *testing.T) {
++		random := rand.New(rand.NewSource(s.seed))
++		var access sync.Mutex
++		var servers []*evilServer
++		connection := func() pooledConnection {
++			return newHTTP2Connection(&evilDialer{dial: func() tls.Conn {
++				access.Lock()
++				defer access.Unlock()
++				below := newEvilConn()
++				expected := s.sessions
++				if len(servers) > 0 {
++					expected = 0
++				}
++				servers = append(servers, newEvilServer(below, expected, evilAnswer))
++				below.set(func() {
++					below.records = append(below.records, evilFrame(evilFrame(nil, 0x4, 0, 0, []byte{0, 4, 0, 1, 0, 0}), 0x8, 0, 0, []byte{0, 1, 0, 0}))
++				})
++				if waits {
++					return &evilWaitConn{evilConn: below}
++				}
++				return below
++			}}, M.Socksaddr{}, 45*time.Second, s.window)
++		}
++		up, err := newRequestConfig(option.V2RayXHTTPBaseOptions{Host: "example.com"}, modePacketUp)
++		require.NoError(t, err)
++		ctx, cancel := context.WithCancel(context.Background())
++		pool := newPool(ctx, xmuxConfig{}, connection)
++		pool.watched = true
++		packet := &Client{mode: modePacketUp, up: up, down: up, upScheme: "https", downScheme: "https", upPool: pool, downPool: pool}
++		one := *packet
++		one.mode = modeStreamOne
++		conns := make([]net.Conn, s.sessions)
++		for i := range conns {
++			client := packet
++			if s.oneMode[i] {
++				client = &one
++			}
++			conns[i], err = client.DialContext(ctx)
++			require.NoError(t, err)
++			servers[0].waitRequests(i + 1)
++		}
++		results = make([]evilResult, s.sessions)
++		var said atomic.Pointer[time.Time]
++		var group sync.WaitGroup
++		for i, conn := range conns {
++			group.Add(1)
++			how := random.Intn(5)
++			source := rand.New(rand.NewSource(random.Int63()))
++			go func() {
++				defer group.Done()
++				stop := time.AfterFunc(evilTime+100*time.Second, func() {
++					results[i].bad += " HANGS"
++					conn.Close()
++				})
++				data, bad, readErr := evilRead(source, how, conn)
++				stop.Stop()
++				results[i].size, results[i].hash, results[i].data, results[i].err = len(data), crc32.ChecksumIEEE(data), data, readErr.Error()
++				results[i].bad += bad
++				if since := said.Load(); since != nil {
++					results[i].at = time.Since(*since)
++				}
++				if how == 2 && results[i].at < 30*time.Second {
++					results[i].at = 0
++				}
++				_, again := conn.Read(make([]byte, 10))
++				if again == nil {
++					results[i].bad += " DATA BEHIND THE END"
++				}
++			}()
++		}
++		servers[0].play(random, s.steps)
++		now := time.Now()
++		said.Store(&now)
++		time.Sleep(evilTime)
++		access.Lock()
++		all := slices.Clone(servers)
++		access.Unlock()
++		for _, server := range all {
++			server.conn.set(func() {
++				if server.conn.ending == nil {
++					server.conn.ending = io.EOF
++				}
++			})
++		}
++		group.Wait()
++		for _, conn := range conns {
++			conn.Close()
++		}
++		time.Sleep(10 * time.Second)
++		cancel()
++		pool.close()
++		synctest.Wait()
++	})
++	return
++}
++
++func evilSame(one, other evilResult) bool {
++	return one.size == other.size && one.hash == other.hash && one.bad == "" && other.bad == "" &&
++		(one.at-other.at).Abs() < time.Second && evilEnd(one.err) == evilEnd(other.err)
++}
++
++// evilEnd is the kind of an end: the words for a broken connection differ.
++func evilEnd(err string) string {
++	return strings.Replace(err, "http2: a frame with more padding than it is long", "connection error: PROTOCOL_ERROR", 1)
++}
++
++func evilSeeds(t *testing.T) (from, to int64) {
++	from, to = 1, 400
++	if seeds := os.Getenv("EVIL_SEEDS"); seeds != "" {
++		first, last, _ := strings.Cut(seeds, "-")
++		from, _ = strconv.ParseInt(first, 10, 64)
++		to, _ = strconv.ParseInt(last, 10, 64)
++	}
++	return
++}
++
++func TestEvilServer(t *testing.T) {
++	if os.Getenv("GODEBUG") == "" {
++		log.SetOutput(io.Discard) // the client of the library writes of every frame it does not know
++	}
++	defer log.SetOutput(os.Stderr)
++	from, to := evilSeeds(t)
++	differences := make(map[string]int)
++	fatal := make(map[string]int)
++	longer, halves, later := 0, 0, 0
++	dump := os.Getenv("EVIL_DUMP")
++	var lines []string
++	for seed := from; seed <= to; seed++ {
++		script := newEvilScript(seed)
++		fatal[script.fatal]++
++		if from == to {
++			for _, step := range script.steps {
++				t.Logf("%s, session %d, %d, pause %v, %v", step.name, step.stream, step.flow, step.pause, step.ending)
++			}
++		}
++		library := script.run(t, false)
++		if dump != "" {
++			for i, result := range library {
++				lines = append(lines, fmt.Sprintf("%d %d %v", seed, i, result))
++			}
++		}
++		direct := script.run(t, true)
++		for i := range library {
++			if library[i].bad+direct[i].bad == "" {
++				if script.exceeds {
++					longer++
++					continue
++				}
++				if script.fatal == "the end of the connection inside of a frame" && library[i].size <= direct[i].size && bytes.HasPrefix(direct[i].data, library[i].data) {
++					halves++ // the client of the library waits for the whole frame
++					continue
++				}
++				if script.fatal == "data inside of headers" && library[i].at < time.Second && direct[i].at < 60*time.Second && bytes.HasPrefix(direct[i].data, library[i].data) {
++					later++ // the client does not see the data and misses the end of the headers when it pings
++					continue
++				}
++			}
++			if !evilSame(library[i], direct[i]) {
++				key := script.fatal
++				if differences[key] < 3 {
++					t.Logf("seed %d, %d sessions, %q, session %d:\n  library %v\n  direct  %v", seed, script.sessions, script.fatal, i, library[i], direct[i])
++				}
++				differences[key]++
++			}
++		}
++	}
++	if dump != "" {
++		require.NoError(t, os.WriteFile(dump, []byte(strings.Join(lines, "\n")+"\n"), 0o644))
++	}
++	t.Log("scripts:", fatal)
++	t.Log("sessions in scripts with more data than a Content-Length:", longer, "with a part of the last frame:", halves, "that end later, data inside of headers:", later)
++	if len(differences) > 0 {
++		t.Errorf("sessions that differ: %v", differences)
++	}
++}
+diff --git a/transport/v2rayxhttp/evil_upload_test.go b/transport/v2rayxhttp/evil_upload_test.go
+new file mode 100644
+index 000000000..f1ef97c52
+--- /dev/null
++++ b/transport/v2rayxhttp/evil_upload_test.go
+@@ -0,0 +1,304 @@
++//go:build linux
++
++package v2rayxhttp
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"math/rand"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"strconv"
++	"strings"
++	"sync"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/sing-box/common/tls"
++	boxLog "github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json/badoption"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Uploads that a server slows down, changes the rules of or breaks off. What the server has got is the
++// begin of what was written, all of it if nothing was broken off, and each writer learns of the end.
++func TestEvilUploads(t *testing.T) {
++	quietLibrary(t)
++	from, to := evilSeeds(t)
++	var lines []string
++	kinds := make(map[string]int)
++	for seed := from; seed <= to; seed++ {
++		synctest.Test(t, func(t *testing.T) {
++			random := rand.New(rand.NewSource(seed))
++			sessions := 1 + random.Intn(5)
++			var below *evilConn
++			var server *evilServer
++			client := evilClient(t, modeStreamOne, 1<<20, seed%2 == 0, func(conn *evilConn) {
++				first := server == nil
++				made := newEvilServer(conn, map[bool]int{true: sessions}[first], evilAnswer)
++				if first {
++					below, server = conn, made
++				}
++				conn.say(evilFrame(nil, 0x4, 0, 0, []byte{0, 4, 0, 0, byte(random.Intn(256)), 0, 0, 5, 0, []byte{0, 0x40, 0xff}[random.Intn(3)], 0x40, 0}))
++			})
++			var group sync.WaitGroup
++			conns := make([]net.Conn, sessions)
++			written := make([][]byte, sessions)
++			ends := make([]string, sessions)
++			broken := make([]bool, sessions)
++			for i := range conns {
++				var err error
++				conns[i], err = client.DialContext(context.Background())
++				require.NoError(t, err)
++				server.waitRequests(i + 1)
++				source := rand.New(rand.NewSource(random.Int63()))
++				group.Go(func() {
++					total := source.Intn(300000)
++					for total > 0 {
++						size := min(total, []int{1, 10, 500, 1400, 9000, 16384, 32768, 65535, 200000}[source.Intn(9)])
++						b := make([]byte, size)
++						source.Read(b)
++						n, err := conns[i].Write(b)
++						written[i] = append(written[i], b[:n]...)
++						clear(b) // belongs to the writer again
++						total -= size
++						if err != nil {
++							ends[i] = err.Error()
++							return
++						}
++						if source.Intn(5) == 0 {
++							time.Sleep(time.Duration(source.Intn(30)) * time.Millisecond)
++						}
++					}
++					time.Sleep(time.Duration(source.Intn(3)) * time.Second)
++					conns[i].Close()
++					ends[i] = "closed"
++				})
++			}
++			answered := make([]bool, sessions)
++			over, breaks := false, random.Intn(2) == 0
++			for range 400 {
++				if over {
++					break
++				}
++				time.Sleep(time.Duration(random.Intn(20)) * time.Millisecond)
++				i := random.Intn(sessions)
++				id := uint32(2*i + 1)
++				number := func(n int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) }
++				what := random.Intn(1000)
++				if what >= 800 && (!breaks || random.Intn(20) > 0) {
++					what = 0
++				}
++				switch {
++				case what < 500: // more window
++					below.say(evilFrame(nil, 8, 0, id, number(1+random.Intn(60000))), evilFrame(nil, 8, 0, 0, number(1+random.Intn(100000))))
++				case what < 700: // another size of the windows, also smaller than what is under way
++					below.say(evilFrame(nil, 4, 0, 0, append([]byte{0, 4}, number([]int{0, 1, 100, 65535, 200000}[random.Intn(5)])...)))
++				case what < 750:
++					below.say(evilFrame(nil, 4, 0, 0, append([]byte{0, 5}, number([]int{16384, 16385, 100000, 1 << 20}[random.Intn(4)])...)))
++				case what < 800 && !answered[i]:
++					answered[i] = true
++					below.say(evilOK(id))
++				case what < 810:
++					broken[i] = true
++					below.say(evilFrame(nil, 3, 0, id, []byte{0, 0, 0, []byte{0, 1, 2, 7, 8}[random.Intn(5)]}))
++				case what < 820 && answered[i]: // the server has enough
++					broken[i] = true
++					below.say(evilFrame(nil, 0, 1, id, nil))
++				case what < 823:
++					below.say(evilFrame(nil, 7, 0, 0, []byte{0, 0, 0, byte(id), 0, 0, 0, 0}))
++					for j := i + 1; j < sessions; j++ {
++						broken[j] = true
++					}
++				case what < 826:
++					for j := range broken {
++						broken[j] = true
++					}
++					over = true
++					below.set(func() { below.ending = io.EOF })
++				case what < 828: // writes fail
++					for j := range broken {
++						broken[j] = true
++					}
++					over = true
++					below.set(func() { below.refuses = io.ErrClosedPipe })
++				}
++			}
++			if !over { // everything may go now
++				for range 20 {
++					time.Sleep(20 * time.Millisecond)
++					frames := [][]byte{evilFrame(nil, 4, 0, 0, []byte{0, 4, 0, 1, 0, 0}), evilFrame(nil, 8, 0, 0, []byte{0, 4, 0, 0})}
++					for i := range conns {
++						frames = append(frames, evilFrame(nil, 8, 0, uint32(2*i+1), []byte{0, 2, 0, 0}))
++					}
++					below.say(frames...)
++				}
++			}
++			ended := make(chan struct{})
++			go func() { group.Wait(); close(ended) }()
++			select {
++			case <-ended:
++			case <-time.After(time.Hour):
++				for i := range ends {
++					if ends[i] == "" {
++						kinds["HANGS"]++
++						t.Errorf("seed %d, session %d hangs", seed, i)
++					}
++				}
++			}
++			time.Sleep(10 * time.Second)
++			for i := range conns {
++				server.access.Lock()
++				got := server.streams[i].upload
++				uploaded := server.streams[i].uploaded
++				server.access.Unlock()
++				kind := "whole"
++				switch {
++				case bytes.Equal(got, written[i]) && uploaded:
++				case bytes.HasPrefix(written[i], got) || len(got) > len(written[i]) && bytes.HasPrefix(got, written[i]) && ends[i] != "closed":
++					kind = "a part, " + ends[i]
++					if !broken[i] && ends[i] == "closed" {
++						kind = "a part of an upload that nobody broke off"
++						t.Errorf("seed %d, session %d: %d of %d bytes", seed, i, len(got), len(written[i]))
++					}
++				default:
++					kind = "WRONG BYTES"
++					t.Errorf("seed %d, session %d: wrong bytes", seed, i)
++				}
++				kinds[kind]++
++				lines = append(lines, fmt.Sprintf("%d %d %s", seed, i, kind))
++			}
++			for _, conn := range conns {
++				conn.Close()
++			}
++			synctest.Wait()
++		})
++	}
++	for kind, count := range kinds {
++		t.Log(count, kind)
++	}
++	if dump := os.Getenv("EVIL_DUMP"); dump != "" {
++		require.NoError(t, os.WriteFile(dump, []byte(strings.Join(lines, "\n")+"\n"), 0o644))
++	}
++}
++
++// Requests of packet-up that fail in several ways, over HTTP/2 and HTTP/1.1: what the server puts together
++// by the numbers is what was written, or the session fails.
++func TestEvilPosts(t *testing.T) {
++	quietLibrary(t)
++	for _, version := range []string{"h1", "h2"} {
++		for _, fault := range []string{"none", "read a part and close the connection", "status 500", "close idle connections", "answer without reading"} {
++			t.Run(version+", "+fault, func(t *testing.T) {
++				var access sync.Mutex
++				parts := make(map[int][]byte)
++				count := 0
++				over := make(chan struct{})
++				server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					if r.Method == http.MethodGet {
++						w.WriteHeader(200)
++						w.(http.Flusher).Flush()
++						select {
++						case <-over:
++						case <-r.Context().Done():
++						}
++						return
++					}
++					elements := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
++					number, err := strconv.Atoi(elements[len(elements)-1])
++					if err != nil {
++						t.Errorf("no number in %s", r.URL.Path)
++					}
++					access.Lock()
++					count++
++					isBad := count%7 == 5
++					access.Unlock()
++					if isBad {
++						switch fault {
++						case "read a part and close the connection":
++							io.ReadFull(r.Body, make([]byte, 5000))
++							panic(http.ErrAbortHandler)
++						case "status 500":
++							w.WriteHeader(500)
++							return
++						case "answer without reading":
++							w.WriteHeader(200)
++							return
++						}
++					}
++					body, err := io.ReadAll(r.Body)
++					if err != nil {
++						return
++					}
++					access.Lock()
++					if old, isTwice := parts[number]; isTwice && !bytes.Equal(old, body) {
++						t.Errorf("part %d came twice, with other data", number)
++					}
++					parts[number] = body
++					access.Unlock()
++					if isBad && fault == "close idle connections" {
++						w.Header().Set("Connection", "close")
++					}
++				}))
++				server.EnableHTTP2 = version == "h2"
++				server.StartTLS()
++				defer server.Close()
++				defer server.CloseClientConnections()
++				tlsConfig := evilTLS(t, version)
++				client, err := NewClient(context.Background(), N.SystemDialer, M.ParseSocksaddr(server.Listener.Addr().String()), option.V2RayXHTTPOptions{Mode: modePacketUp}, tlsConfig)
++				require.NoError(t, err)
++				defer client.Close()
++				defer close(over)
++				conn, err := client.DialContext(context.Background())
++				require.NoError(t, err)
++				random := rand.New(rand.NewSource(1))
++				var want []byte
++				for range 60 {
++					b := make([]byte, 1+random.Intn(120000))
++					random.Read(b)
++					var n int
++					n, err = conn.Write(b)
++					want = append(want, b[:n]...)
++					clear(b)
++					if err != nil {
++						break
++					}
++					time.Sleep(time.Duration(random.Intn(5)) * time.Millisecond)
++				}
++				conn.Close()
++				time.Sleep(500 * time.Millisecond)
++				access.Lock()
++				defer access.Unlock()
++				var got []byte
++				number := 0
++				for ; parts[number] != nil; number++ {
++					got = append(got, parts[number]...)
++				}
++				t.Logf("%d requests, %d parts in a row of %d, %d of %d bytes, write error %v", count, number, len(parts), len(got), len(want), err)
++				if fault == "none" || fault == "close idle connections" {
++					require.True(t, bytes.Equal(want, got))
++				}
++				require.True(t, bytes.HasPrefix(want, got), "wrong bytes")
++			})
++		}
++	}
++}
++
++func evilTLS(t *testing.T, version string) tls.Config {
++	options := option.OutboundTLSOptions{Enabled: true, Insecure: true, ServerName: "example.com"}
++	if version == "h1" {
++		options.ALPN = badoption.Listable[string]{"http/1.1"}
++	}
++	config, err := tls.NewClient(context.Background(), boxLog.StdLogger(), "example.com", options)
++	require.NoError(t, err)
++	return config
++}
+diff --git a/transport/v2rayxhttp/frame_size.go b/transport/v2rayxhttp/frame_size.go
+deleted file mode 100644
+index f3b39e00d..000000000
+--- a/transport/v2rayxhttp/frame_size.go
++++ /dev/null
+@@ -1,75 +0,0 @@
+-package v2rayxhttp
+-
+-import (
+-	"encoding/binary"
+-	"io"
+-	"net"
+-)
+-
+-// maxWriteFrameSize is the largest HTTP/2 DATA frame sent to the server, the
+-// protocol's initial value and what Chrome sends.
+-const maxWriteFrameSize = 16 * 1024
+-
+-const frameHeaderSize = 9
+-
+-// frameSizeCapConn lowers the SETTINGS_MAX_FRAME_SIZE of the server's first
+-// SETTINGS frame to maxWriteFrameSize before the HTTP/2 client reads it.
+-//
+-// The client of golang.org/x/net/http2 writes a request body through a
+-// buffer as large as the server's maximum frame size, up to 512 KiB, held
+-// until the body ends. A streamed upload (stream-up, stream-one) ends with its
+-// session, and Xray's server announces 1 MiB: every such session held 512 KiB
+-// (lab: 300 idle stream-one sessions, 567 KB each). Smaller frames cost a few
+-// more of them on a bulk upload.
+-//
+-// The server's connection preface starts with a SETTINGS frame; a later
+-// SETTINGS frame raising the size again is left alone.
+-type frameSizeCapConn struct {
+-	net.Conn
+-	done    bool
+-	pending []byte
+-}
+-
+-// maxSettingsFrame bounds the first frame read whole: a SETTINGS frame has
+-// six bytes per setting, and there are few.
+-const maxSettingsFrame = 1024
+-
+-func (c *frameSizeCapConn) Read(b []byte) (int, error) {
+-	if len(c.pending) > 0 {
+-		n := copy(b, c.pending)
+-		c.pending = c.pending[n:]
+-		return n, nil
+-	}
+-	if c.done {
+-		return c.Conn.Read(b)
+-	}
+-	c.done = true
+-	frame := make([]byte, frameHeaderSize, frameHeaderSize+64)
+-	_, err := io.ReadFull(c.Conn, frame)
+-	if err != nil {
+-		return 0, err
+-	}
+-	length := int(frame[0])<<16 | int(frame[1])<<8 | int(frame[2])
+-	const frameTypeSettings, flagAck = 0x4, 0x1
+-	if frame[3] == frameTypeSettings && frame[4]&flagAck == 0 && length <= maxSettingsFrame && length%6 == 0 {
+-		payload := make([]byte, length)
+-		_, err = io.ReadFull(c.Conn, payload)
+-		if err != nil {
+-			return 0, err
+-		}
+-		const settingMaxFrameSize = 0x5
+-		for i := 0; i+6 <= len(payload); i += 6 {
+-			if binary.BigEndian.Uint16(payload[i:]) == settingMaxFrameSize && binary.BigEndian.Uint32(payload[i+2:]) > maxWriteFrameSize {
+-				binary.BigEndian.PutUint32(payload[i+2:], maxWriteFrameSize)
+-			}
+-		}
+-		frame = append(frame, payload...)
+-	}
+-	n := copy(b, frame)
+-	c.pending = frame[n:]
+-	return n, nil
+-}
+-
+-func (c *frameSizeCapConn) Upstream() any {
+-	return c.Conn
+-}
+diff --git a/transport/v2rayxhttp/frame_size_test.go b/transport/v2rayxhttp/frame_size_test.go
+deleted file mode 100644
+index 9e55e700a..000000000
+--- a/transport/v2rayxhttp/frame_size_test.go
++++ /dev/null
+@@ -1,116 +0,0 @@
+-package v2rayxhttp
+-
+-import (
+-	"bytes"
+-	"context"
+-	"encoding/binary"
+-	"io"
+-	"net"
+-	"runtime"
+-	"testing"
+-	"time"
+-
+-	"github.com/sagernet/sing-box/option"
+-
+-	"github.com/stretchr/testify/require"
+-)
+-
+-func settingsFrame(flags byte, settings ...uint32) []byte {
+-	payload := make([]byte, 0, len(settings)*3)
+-	for i := 0; i+1 < len(settings); i += 2 {
+-		payload = binary.BigEndian.AppendUint16(payload, uint16(settings[i]))
+-		payload = binary.BigEndian.AppendUint32(payload, settings[i+1])
+-	}
+-	frame := []byte{byte(len(payload) >> 16), byte(len(payload) >> 8), byte(len(payload)), 0x4, flags, 0, 0, 0, 0}
+-	return append(frame, payload...)
+-}
+-
+-// oneByteConn delivers what it holds a byte per read.
+-type oneByteConn struct {
+-	net.Conn
+-	data *bytes.Reader
+-}
+-
+-func (c *oneByteConn) Read(b []byte) (int, error) {
+-	return c.data.Read(b[:min(len(b), 1)])
+-}
+-
+-func TestFrameSizeCap(t *testing.T) {
+-	const initialWindow, maxFrameSize = 0x4, 0x5
+-	data := []byte("after the frame")
+-	cases := map[string]struct {
+-		input, expected []byte
+-	}{
+-		"lowered": {
+-			append(settingsFrame(0, initialWindow, 1<<20, maxFrameSize, 1<<20), data...),
+-			append(settingsFrame(0, initialWindow, 1<<20, maxFrameSize, 16384), data...),
+-		},
+-		"already small": {
+-			append(settingsFrame(0, maxFrameSize, 16384), data...),
+-			append(settingsFrame(0, maxFrameSize, 16384), data...),
+-		},
+-		"not settings": {
+-			append([]byte{0, 0, 2, 0x1, 0x4, 0, 0, 0, 1, 1, 2}, settingsFrame(0, maxFrameSize, 1<<20)...),
+-			append([]byte{0, 0, 2, 0x1, 0x4, 0, 0, 0, 1, 1, 2}, settingsFrame(0, maxFrameSize, 1<<20)...),
+-		},
+-		"acknowledgement": {
+-			settingsFrame(0x1), settingsFrame(0x1),
+-		},
+-	}
+-	for name, c := range cases {
+-		for _, split := range []bool{false, true} {
+-			var conn net.Conn = &oneByteConn{data: bytes.NewReader(c.input)}
+-			if !split {
+-				reader := bytes.NewReader(c.input)
+-				conn = &readerConn{reader}
+-			}
+-			output, err := io.ReadAll(&frameSizeCapConn{Conn: conn})
+-			require.NoError(t, err, name)
+-			require.Equal(t, c.expected, output, name)
+-		}
+-	}
+-}
+-
+-type readerConn struct {
+-	*bytes.Reader
+-}
+-
+-func (c *readerConn) Close() error                     { return nil }
+-func (c *readerConn) Write(b []byte) (int, error)      { return len(b), nil }
+-func (c *readerConn) LocalAddr() net.Addr              { return nil }
+-func (c *readerConn) RemoteAddr() net.Addr             { return nil }
+-func (c *readerConn) SetDeadline(time.Time) error      { return nil }
+-func (c *readerConn) SetReadDeadline(time.Time) error  { return nil }
+-func (c *readerConn) SetWriteDeadline(time.Time) error { return nil }
+-
+-// The Go server of the test, like Xray's, announces 1 MiB frames: without the
+-// cap every idle stream-one session held a 512 KiB request body buffer.
+-func TestXHTTPStreamedUploadMemory(t *testing.T) {
+-	client, _ := newTestPair(t, option.V2RayXHTTPOptions{Mode: modeStreamOne}, "h2", nil)
+-	warmup, err := client.DialContext(context.Background())
+-	require.NoError(t, err)
+-	echo(t, warmup, 1024)
+-	warmup.Close()
+-	heap := func() uint64 {
+-		runtime.GC()
+-		runtime.GC()
+-		var stats runtime.MemStats
+-		runtime.ReadMemStats(&stats)
+-		return stats.HeapAlloc
+-	}
+-	before := heap()
+-	const sessions = 50
+-	var conns []net.Conn
+-	for i := 0; i < sessions; i++ {
+-		conn, err := client.DialContext(context.Background())
+-		require.NoError(t, err)
+-		echo(t, conn, 1024)
+-		conns = append(conns, conn)
+-	}
+-	perSession := (int64(heap()) - int64(before)) / sessions
+-	for _, conn := range conns {
+-		conn.Close()
+-	}
+-	t.Logf("heap per idle stream-one session (client and test server): %d B", perSession)
+-	require.Less(t, perSession, int64(128*1024))
+-}
+diff --git a/transport/v2rayxhttp/http2_conn.go b/transport/v2rayxhttp/http2_conn.go
+new file mode 100644
+index 000000000..789dbdc4f
+--- /dev/null
++++ b/transport/v2rayxhttp/http2_conn.go
+@@ -0,0 +1,680 @@
++package v2rayxhttp
++
++import (
++	"encoding/binary"
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	E "github.com/sagernet/sing/common/exceptions"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// maxWriteFrameSize is the largest HTTP/2 DATA frame sent to the server, the
++// protocol's initial value and what Chrome sends.
++const maxWriteFrameSize = 16 * 1024
++
++const (
++	frameHeaderSize = 9
++
++	frameData         = 0x0
++	frameHeaders      = 0x1
++	frameReset        = 0x3
++	frameSettings     = 0x4
++	frameWindowUpdate = 0x8
++
++	flagAck       = 0x1 // of SETTINGS
++	flagEndStream = 0x1 // of DATA and HEADERS
++	flagPadded    = 0x8 // of DATA
++
++	settingMaxFrameSize = 0x5
++
++	windowUpdateSize = frameHeaderSize + 4
++
++	clientPrefaceSize = 24 // "PRI * HTTP/2.0...", before the first frame of a client
++)
++
++// http2Conn is what the HTTP/2 client of golang.org/x/net sees of a connection
++// (podkop-engine). It follows the frames of both directions, and takes from the
++// client what costs most of a transfer and cannot be set there.
++//
++// The data of a download (http2Download) does not go through the client: its
++// DATA frames are taken out here and go to the session, all that TLS has at
++// hand at once. The client copies the data of each frame twice, wakes the
++// goroutine that reads the body for it, and tells the server of every 4 KiB that
++// were read, in practice with a record and a write for each frame. Everything else is
++// left to it, all other frames and the state of the stream: it gets the end of
++// the stream in an empty frame, and an empty frame for the data of each read,
++// by which it knows that the connection is alive.
++//
++// For all other streams the WINDOW_UPDATE frames of the client are held back
++// until there is a windowStep of them; the server has at least the rest of its
++// window until then.
++//
++// The client writes a request body through a buffer as large as the server's
++// maximum frame size, up to 512 KiB, held until the body ends. A streamed
++// upload (stream-up, stream-one) ends with its session, and Xray's server
++// announces 1 MiB: every such session held 512 KiB (lab: 300 idle stream-one
++// sessions, 567 KB each). So the SETTINGS_MAX_FRAME_SIZE of the server's first
++// SETTINGS frame, with which its preface begins, is lowered to
++// maxWriteFrameSize. Smaller frames cost a few more of them on a bulk upload.
++// A later SETTINGS frame raising the size again is left alone.
++type http2Conn struct {
++	net.Conn
++	readWaiter N.ReadWaiter // nil if the connection has none: all data goes to the client then
++	window     uint32       // of a stream, as the client announces it
++	windowStep uint32
++
++	// Of the one goroutine that reads.
++	gotSettings bool
++	received    int
++	chunk       *buf.Buffer // what was read and has not been sorted
++	runs        []dataRun   // of the chunk, not given to their downloads yet
++	in          frameScanner
++	pending     []byte // for the client before anything else
++	pendingRoom [frameHeaderSize]byte
++	// download is the one that the frame under way has data for, if any.
++	download   *http2Download
++	padLength  int // of that frame; -1 as long as it has to come
++	endsStream bool
++
++	// writeAccess is held while something is written, which may wait: whoever
++	// reads never takes it.
++	writeAccess sync.Mutex
++	out         frameScanner
++	writeFailed bool // of the client's: it writes nothing any more then
++
++	access      sync.Mutex
++	lastRequest uint32
++	streams     map[uint32]*http2Stream // the requests whose answer has not ended
++	heldConn    uint32                  // what is held back for the window of the connection
++	due         []byte                  // the WINDOW_UPDATE frames to send, but for the one of the connection
++
++	sending atomic.Bool // a goroutine is about to send what is due
++}
++
++type http2Stream struct {
++	held     uint32 // what is held back for its window, if it is no download
++	answered bool   // its HEADERS came
++	passed   bool   // the client has got data of it
++	download *http2Download
++}
++
++const (
++	// heldWindowShare is the part of a stream's window that is held back at
++	// most. It takes that part off the speed of a download that the window
++	// limits, see window.go.
++	heldWindowShare = 16
++	// heldConnWindow is the same for the window of the connection, of which
++	// the client gives 1 GiB.
++	heldConnWindow = 1024 * 1024
++
++	// readMoreAfter is when a connection counts as a busy one, as in the copy
++	// loop: TLS reads more from the socket at once then.
++	readMoreAfter = bufio.DefaultIncreaseBufferAfter
++
++	// maxReadFrameSize is what the client allows the server.
++	maxReadFrameSize = 16 * 1024
++)
++
++// newHTTP2Conn wraps a new connection; streamWindow is the window its streams
++// are given, 0 for the one of the library.
++func newHTTP2Conn(conn net.Conn, streamWindow int) *http2Conn {
++	if streamWindow <= 0 {
++		streamWindow = windowMost
++	}
++	c := &http2Conn{
++		Conn:       conn,
++		window:     uint32(streamWindow),
++		windowStep: uint32(streamWindow / heldWindowShare),
++		out:        frameScanner{left: clientPrefaceSize},
++		streams:    make(map[uint32]*http2Stream),
++	}
++	readWaiter, isReadWaiter := bufio.CreateReadWaiter(conn)
++	if isReadWaiter && !readWaiter.InitializeReadWaiter(N.ReadWaitOptions{}) {
++		c.readWaiter = readWaiter
++	}
++	return c
++}
++
++func (c *http2Conn) Read(b []byte) (n int, err error) {
++	if len(b) == 0 {
++		return 0, nil
++	}
++	if !c.gotSettings {
++		err = c.readSettings()
++	}
++	for n == 0 && err == nil {
++		if c.chunk == nil && len(c.pending) == 0 {
++			if c.readWaiter == nil {
++				n, err = c.Conn.Read(b)
++				c.follow(b[:n])
++				break
++			}
++			err = c.readChunk()
++			if err != nil {
++				break
++			}
++		}
++		n, err = c.sort(b)
++	}
++	if err != nil {
++		if c.chunk != nil {
++			c.chunk.Release()
++			c.chunk = nil
++		}
++		c.endAll()
++	}
++	return n, err
++}
++
++// Close is also called by a client that has found an error in what the server
++// sent. It does not read any more then, and the requests it gives up it cannot
++// reset any more: nobody else would tell the downloads.
++func (c *http2Conn) Close() error {
++	c.endAll()
++	return c.Conn.Close()
++}
++
++// readChunk takes everything that TLS has at hand. It waits without a buffer.
++func (c *http2Conn) readChunk() (err error) {
++	c.chunk, err = c.readWaiter.WaitReadBuffer()
++	if err != nil || c.received >= readMoreAfter {
++		return err
++	}
++	c.received += c.chunk.Len()
++	if c.received >= readMoreAfter {
++		c.readWaiter.InitializeReadWaiter(N.ReadWaitOptions{IncreaseBuffer: true})
++	}
++	return nil
++}
++
++// maxSettingsFrame bounds the first frame read whole: a SETTINGS frame has
++// six bytes per setting, and there are few.
++const maxSettingsFrame = 1024
++
++// readSettings reads the first frame of the server, or its header if it is not
++// the SETTINGS frame that has to come.
++func (c *http2Conn) readSettings() error {
++	frame := make([]byte, frameHeaderSize, frameHeaderSize+64)
++	_, err := io.ReadFull(c.Conn, frame)
++	if err != nil {
++		return err
++	}
++	c.gotSettings = true
++	length := frameLength(frame)
++	if frame[3] == frameSettings && frame[4]&flagAck == 0 && length <= maxSettingsFrame && length%6 == 0 {
++		frame = append(frame, make([]byte, length)...)
++		payload := frame[frameHeaderSize:]
++		_, err = io.ReadFull(c.Conn, payload)
++		if err != nil {
++			return err
++		}
++		for i := 0; i+6 <= len(payload); i += 6 {
++			if binary.BigEndian.Uint16(payload[i:]) == settingMaxFrameSize && binary.BigEndian.Uint32(payload[i+2:]) > maxWriteFrameSize {
++				binary.BigEndian.PutUint32(payload[i+2:], maxWriteFrameSize)
++			}
++		}
++	}
++	c.follow(frame)
++	c.pending = frame
++	return nil
++}
++
++// follow is for bytes that go to the client as they are: it looks for the ends of streams there.
++func (c *http2Conn) follow(b []byte) {
++	for len(b) > 0 {
++		var found bool
++		b, found = c.in.next(b)
++		if found && c.in.endsStream() {
++			c.end(c.in.stream())
++		}
++	}
++}
++
++// dataRun is data of one download in the chunk, of one frame or of several that
++// follow each other, moved together there.
++type dataRun struct {
++	owner      *http2Download
++	start, end int
++}
++
++// sort goes through the chunk until it is empty or b is full. The data of
++// downloads goes to them, and everything else to b, for the client.
++func (c *http2Conn) sort(b []byte) (n int, err error) {
++	if c.chunk == nil {
++		return c.takePending(b), nil
++	}
++	var (
++		content = c.chunk.Bytes()
++		rest    = content
++		alive   uint32
++	)
++	for err == nil {
++		if len(c.pending) > 0 {
++			n += c.takePending(b[n:])
++			if len(c.pending) > 0 {
++				break
++			}
++		}
++		if len(rest) == 0 {
++			break
++		}
++		if c.in.left == 0 {
++			var found bool
++			rest, found = c.in.next(rest)
++			if found {
++				err = c.frameBegins()
++			}
++			continue
++		}
++		if c.download == nil {
++			size := copy(b[n:], rest[:min(len(rest), c.in.left)])
++			if size == 0 {
++				break
++			}
++			n += size
++			c.in.left -= size
++			rest = rest[size:]
++			continue
++		}
++		var size int
++		size, err = c.takeData(content, len(content)-len(rest))
++		rest = rest[size:]
++		alive = c.in.stream()
++		if c.in.left == 0 && err == nil {
++			c.download = nil
++			if c.endsStream {
++				c.give(len(rest) == 0)
++				c.end(alive)
++				c.pending = appendFrameHeader(c.pendingRoom[:0], 0, frameData, flagEndStream, alive)
++				alive = 0
++			}
++		}
++	}
++	c.give(len(rest) == 0)
++	if c.chunk != nil {
++		c.chunk.Advance(len(content) - len(rest))
++		if c.chunk.IsEmpty() {
++			c.chunk.Release()
++			c.chunk = nil
++		}
++	}
++	if n == 0 && err == nil && alive != 0 {
++		// The client counts on frames to know that the connection is alive, and
++		// pings the server without them. The answer to that may take longer than
++		// it waits for, behind the data of a slow download.
++		c.pending = appendFrameHeader(c.pendingRoom[:0], 0, frameData, 0, alive)
++		n = c.takePending(b)
++	}
++	return n, err
++}
++
++func (c *http2Conn) takePending(b []byte) int {
++	n := copy(b, c.pending)
++	c.pending = c.pending[n:]
++	return n
++}
++
++// frameBegins decides who gets the frame whose header has come.
++func (c *http2Conn) frameBegins() error {
++	id, length := c.in.stream(), c.in.left
++	c.download = nil
++	c.access.Lock()
++	stream := c.streams[id]
++	if stream != nil {
++		switch {
++		case c.in.kind() == frameHeaders:
++			stream.answered = true
++		case c.in.kind() != frameData || length == 0:
++		case stream.download != nil && stream.answered && length <= maxReadFrameSize:
++			c.download = stream.download
++		default:
++			stream.passed = true
++		}
++	}
++	c.access.Unlock()
++	if c.download != nil {
++		c.endsStream = c.in.endsStream()
++		c.padLength = 0
++		if c.in.flags()&flagPadded != 0 {
++			c.padLength = -1
++		}
++		if !c.download.expect(length) {
++			return E.New("http2: the server sent more than the window of the stream")
++		}
++		return nil
++	}
++	if c.in.endsStream() {
++		c.give(false)
++		c.end(id)
++	}
++	c.pending = append(c.pendingRoom[:0], c.in.header[:]...)
++	return nil
++}
++
++// takeData takes a part of the frame under way, which begins at at in content,
++// and returns its size: data, which it adds to the runs, or padding.
++func (c *http2Conn) takeData(content []byte, at int) (size int, err error) {
++	if c.padLength < 0 {
++		c.padLength = int(content[at])
++		c.in.left--
++		if c.padLength > c.in.left {
++			return 1, E.New("http2: a frame with more padding than it is long")
++		}
++		c.download.skip(1 + c.padLength)
++		return 1, nil
++	}
++	size = min(len(content)-at, c.in.left-c.padLength)
++	if size == 0 {
++		size = min(len(content)-at, c.in.left)
++		c.padLength -= size
++		c.in.left -= size
++		return size, nil
++	}
++	if len(c.runs) == 0 || c.runs[len(c.runs)-1].owner != c.download {
++		c.runs = append(c.runs, dataRun{owner: c.download, start: at, end: at})
++	}
++	run := &c.runs[len(c.runs)-1]
++	run.end += copy(content[run.end:], content[at:at+size])
++	c.in.left -= size
++	return size, nil
++}
++
++// give hands the runs on, all that a download has in the chunk at once: the
++// frames of several downloads come mixed, and each push may be a write to a
++// client. isLast tells that nothing follows them in the chunk.
++func (c *http2Conn) give(isLast bool) {
++	if len(c.runs) == 0 {
++		return
++	}
++	content := c.chunk.Bytes()
++	for i, run := range c.runs {
++		if run.owner == nil { // went with an earlier one
++			continue
++		}
++		size := 0
++		for _, other := range c.runs[i:] {
++			if other.owner == run.owner {
++				size += other.end - other.start
++			}
++		}
++		var buffer *buf.Buffer
++		if isLast && len(c.runs) == 1 && size >= len(content)/2 {
++			buffer, c.chunk = c.chunk, nil
++			buffer.Advance(run.start)
++			buffer.Truncate(size)
++		} else {
++			buffer = buf.NewSize(size)
++			for j := i; j < len(c.runs); j++ {
++				if other := &c.runs[j]; other.owner == run.owner {
++					buffer.Write(content[other.start:other.end])
++					other.owner = nil
++				}
++			}
++		}
++		run.owner.push(buffer)
++	}
++	clear(c.runs)
++	c.runs = c.runs[:0]
++}
++
++// end is called when the server has ended a stream, or the client has given it up.
++func (c *http2Conn) end(id uint32) {
++	c.access.Lock()
++	stream := c.streams[id]
++	delete(c.streams, id)
++	c.access.Unlock()
++	if stream != nil && stream.download != nil {
++		stream.download.end()
++	}
++}
++
++// endAll is called when nothing more will be read.
++func (c *http2Conn) endAll() {
++	c.access.Lock()
++	streams := c.streams
++	c.streams = nil
++	c.access.Unlock()
++	for _, stream := range streams {
++		if stream.download != nil {
++			stream.download.end()
++		}
++	}
++}
++
++// claim makes a download of the request that the client has just written the
++// HEADERS of, and stores it in slot if that is empty. The client has to hold its
++// write lock: so the last request is the one. It does nothing if there is no
++// way to wait for data without a buffer, or if the client has got data already.
++//
++// The client tells of the HEADERS also after a write has failed, when it has
++// written nothing: the last request is another one then.
++func (c *http2Conn) claim(slot *atomicDownload) {
++	if c.readWaiter == nil || c.writeFailed {
++		return
++	}
++	c.access.Lock()
++	defer c.access.Unlock()
++	stream := c.streams[c.lastRequest]
++	if stream == nil || stream.passed {
++		return
++	}
++	download := newHTTP2Download(c, c.lastRequest)
++	if slot.CompareAndSwap(nil, download) {
++		stream.download = download
++	}
++}
++
++// Write is called by the client under its write lock.
++func (c *http2Conn) Write(b []byte) (n int, err error) {
++	c.writeAccess.Lock()
++	defer c.writeAccess.Unlock()
++	defer func() { c.writeFailed = c.writeFailed || err != nil }()
++	if c.out.between() && isWindowUpdates(b) {
++		c.holdUpdates(b)
++	} else {
++		c.followRequests(b)
++		n, err = c.Conn.Write(b)
++		if err != nil {
++			return n, err
++		}
++	}
++	err = c.writeUpdates()
++	if err != nil {
++		return 0, err
++	}
++	return len(b), nil
++}
++
++func (c *http2Conn) followRequests(b []byte) {
++	for len(b) > 0 {
++		var found bool
++		b, found = c.out.next(b)
++		if !found {
++			return
++		}
++		id := c.out.stream()
++		switch c.out.kind() {
++		case frameHeaders:
++			c.access.Lock()
++			if id > c.lastRequest && c.streams != nil { // not the trailer of a request
++				c.lastRequest = id
++				c.streams[id] = &http2Stream{}
++			}
++			c.access.Unlock()
++		case frameReset:
++			c.end(id)
++		}
++	}
++}
++
++// isWindowUpdates tells that b is whole WINDOW_UPDATE frames and nothing else:
++// the client sends them alone, one for the connection and one for a stream.
++func isWindowUpdates(b []byte) bool {
++	if len(b) == 0 || len(b)%windowUpdateSize != 0 {
++		return false
++	}
++	for ; len(b) > 0; b = b[windowUpdateSize:] {
++		if frameLength(b) != windowUpdateSize-frameHeaderSize || b[3] != frameWindowUpdate {
++			return false
++		}
++	}
++	return true
++}
++
++// holdUpdates adds the updates in b to those that are held back.
++func (c *http2Conn) holdUpdates(b []byte) {
++	c.access.Lock()
++	defer c.access.Unlock()
++	for ; len(b) > 0; b = b[windowUpdateSize:] {
++		id, increment := frameStream(b), binary.BigEndian.Uint32(b[frameHeaderSize:])
++		if id == 0 {
++			c.heldConn += increment
++			continue
++		}
++		stream := c.streams[id]
++		if stream == nil { // the server has nothing to send there any more
++			continue
++		}
++		stream.held += increment
++		if stream.held >= c.windowStep {
++			c.due = appendWindowUpdate(c.due, id, stream.held)
++			stream.held = 0
++		}
++	}
++}
++
++// grant gives the server increment bytes more of the window of the connection,
++// and of a stream unless id is 0. It reports whether there is something to
++// write for that: writeUpdates has to follow then.
++//
++// The window of the connection is large, and an update of it goes with one of
++// a stream. As long as nothing can be written it is one number: a server that
++// does not read may still send for downloads that were given up.
++func (c *http2Conn) grant(id uint32, increment uint32) bool {
++	c.access.Lock()
++	defer c.access.Unlock()
++	if id != 0 {
++		c.due = appendWindowUpdate(c.due, id, increment)
++	}
++	c.heldConn += increment
++	return len(c.due) > 0 || c.heldConn >= heldConnWindow
++}
++
++// sendUpdates writes what grant has left. An error of the connection is met by the client as well.
++func (c *http2Conn) sendUpdates() {
++	c.writeAccess.Lock()
++	defer c.writeAccess.Unlock()
++	_ = c.writeUpdates()
++}
++
++// sendUpdatesLater is sendUpdates for the goroutine that reads the connection:
++// another one writes, because that may have to wait for the server to read. One
++// is enough, it sends what is due when its turn comes.
++func (c *http2Conn) sendUpdatesLater() {
++	if c.sending.Swap(true) {
++		return
++	}
++	go func() {
++		c.writeAccess.Lock()
++		defer c.writeAccess.Unlock()
++		c.sending.Store(false)
++		_ = c.writeUpdates()
++	}()
++}
++
++func (c *http2Conn) writeUpdates() error {
++	if !c.out.between() {
++		return nil // the client has begun a frame: with the rest of it
++	}
++	c.access.Lock()
++	due := c.due
++	c.due = nil
++	if c.heldConn >= heldConnWindow || c.heldConn > 0 && len(due) > 0 {
++		due = appendWindowUpdate(due, 0, c.heldConn)
++		c.heldConn = 0
++	}
++	c.access.Unlock()
++	if len(due) == 0 {
++		return nil
++	}
++	_, err := c.Conn.Write(due)
++	return err
++}
++
++func (c *http2Conn) Upstream() any {
++	return c.Conn
++}
++
++func appendFrameHeader(b []byte, length int, kind byte, flags byte, id uint32) []byte {
++	b = append(b, byte(length>>16), byte(length>>8), byte(length), kind, flags)
++	return binary.BigEndian.AppendUint32(b, id)
++}
++
++func appendWindowUpdate(b []byte, id uint32, increment uint32) []byte {
++	b = appendFrameHeader(b, windowUpdateSize-frameHeaderSize, frameWindowUpdate, 0, id)
++	return binary.BigEndian.AppendUint32(b, increment)
++}
++
++func frameLength(header []byte) int {
++	return int(header[0])<<16 | int(header[1])<<8 | int(header[2])
++}
++
++func frameStream(header []byte) uint32 {
++	return binary.BigEndian.Uint32(header[5:]) & (1<<31 - 1)
++}
++
++// frameScanner finds the headers of the frames in a stream of them that comes in pieces.
++type frameScanner struct {
++	header [frameHeaderSize]byte
++	length int // of header, as far as it has come
++	left   int // of the payload, or whatever comes before the next header
++}
++
++// between tells that a frame has ended and the next one has not begun.
++func (s *frameScanner) between() bool {
++	return s.left == 0 && (s.length == 0 || s.length == frameHeaderSize)
++}
++
++// next goes on in b to the end of the next header and returns what is behind
++// it, or finds none in b.
++func (s *frameScanner) next(b []byte) (rest []byte, found bool) {
++	skipped := min(s.left, len(b))
++	s.left -= skipped
++	b = b[skipped:]
++	if len(b) == 0 {
++		return nil, false
++	}
++	if s.length == frameHeaderSize {
++		s.length = 0
++	}
++	n := copy(s.header[s.length:], b)
++	s.length += n
++	if s.length < frameHeaderSize {
++		return nil, false
++	}
++	s.left = frameLength(s.header[:])
++	return b[n:], true
++}
++
++func (s *frameScanner) kind() byte { return s.header[3] }
++
++func (s *frameScanner) flags() byte { return s.header[4] }
++
++func (s *frameScanner) stream() uint32 { return frameStream(s.header[:]) }
++
++// endsStream tells that the server sends nothing on the stream behind this frame.
++func (s *frameScanner) endsStream() bool {
++	switch s.kind() {
++	case frameReset:
++		return true
++	case frameData, frameHeaders:
++		return s.flags()&flagEndStream != 0
++	default:
++		return false
++	}
++}
+diff --git a/transport/v2rayxhttp/http2_conn_test.go b/transport/v2rayxhttp/http2_conn_test.go
+new file mode 100644
+index 000000000..6ab505531
+--- /dev/null
++++ b/transport/v2rayxhttp/http2_conn_test.go
+@@ -0,0 +1,116 @@
++package v2rayxhttp
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"io"
++	"net"
++	"runtime"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/option"
++
++	"github.com/stretchr/testify/require"
++)
++
++func settingsFrame(flags byte, settings ...uint32) []byte {
++	payload := make([]byte, 0, len(settings)*3)
++	for i := 0; i+1 < len(settings); i += 2 {
++		payload = binary.BigEndian.AppendUint16(payload, uint16(settings[i]))
++		payload = binary.BigEndian.AppendUint32(payload, settings[i+1])
++	}
++	frame := []byte{byte(len(payload) >> 16), byte(len(payload) >> 8), byte(len(payload)), 0x4, flags, 0, 0, 0, 0}
++	return append(frame, payload...)
++}
++
++// oneByteConn delivers what it holds a byte per read.
++type oneByteConn struct {
++	net.Conn
++	data *bytes.Reader
++}
++
++func (c *oneByteConn) Read(b []byte) (int, error) {
++	return c.data.Read(b[:min(len(b), 1)])
++}
++
++func TestFrameSizeCap(t *testing.T) {
++	const initialWindow, maxFrameSize = 0x4, 0x5
++	data := []byte("after the frame")
++	cases := map[string]struct {
++		input, expected []byte
++	}{
++		"lowered": {
++			append(settingsFrame(0, initialWindow, 1<<20, maxFrameSize, 1<<20), data...),
++			append(settingsFrame(0, initialWindow, 1<<20, maxFrameSize, 16384), data...),
++		},
++		"already small": {
++			append(settingsFrame(0, maxFrameSize, 16384), data...),
++			append(settingsFrame(0, maxFrameSize, 16384), data...),
++		},
++		"not settings": {
++			append([]byte{0, 0, 2, 0x1, 0x4, 0, 0, 0, 1, 1, 2}, settingsFrame(0, maxFrameSize, 1<<20)...),
++			append([]byte{0, 0, 2, 0x1, 0x4, 0, 0, 0, 1, 1, 2}, settingsFrame(0, maxFrameSize, 1<<20)...),
++		},
++		"acknowledgement": {
++			settingsFrame(0x1), settingsFrame(0x1),
++		},
++	}
++	for name, c := range cases {
++		for _, split := range []bool{false, true} {
++			var conn net.Conn = &oneByteConn{data: bytes.NewReader(c.input)}
++			if !split {
++				reader := bytes.NewReader(c.input)
++				conn = &readerConn{reader}
++			}
++			output, err := io.ReadAll(newHTTP2Conn(conn, 0))
++			require.NoError(t, err, name)
++			require.Equal(t, c.expected, output, name)
++		}
++	}
++}
++
++type readerConn struct {
++	*bytes.Reader
++}
++
++func (c *readerConn) Close() error                     { return nil }
++func (c *readerConn) Write(b []byte) (int, error)      { return len(b), nil }
++func (c *readerConn) LocalAddr() net.Addr              { return nil }
++func (c *readerConn) RemoteAddr() net.Addr             { return nil }
++func (c *readerConn) SetDeadline(time.Time) error      { return nil }
++func (c *readerConn) SetReadDeadline(time.Time) error  { return nil }
++func (c *readerConn) SetWriteDeadline(time.Time) error { return nil }
++
++// The Go server of the test, like Xray's, announces 1 MiB frames: without the
++// cap every idle stream-one session held a 512 KiB request body buffer.
++func TestXHTTPStreamedUploadMemory(t *testing.T) {
++	client, _ := newTestPair(t, option.V2RayXHTTPOptions{Mode: modeStreamOne}, "h2", nil)
++	warmup, err := client.DialContext(context.Background())
++	require.NoError(t, err)
++	echo(t, warmup, 1024)
++	warmup.Close()
++	heap := func() uint64 {
++		runtime.GC()
++		runtime.GC()
++		var stats runtime.MemStats
++		runtime.ReadMemStats(&stats)
++		return stats.HeapAlloc
++	}
++	before := heap()
++	const sessions = 50
++	var conns []net.Conn
++	for i := 0; i < sessions; i++ {
++		conn, err := client.DialContext(context.Background())
++		require.NoError(t, err)
++		echo(t, conn, 1024)
++		conns = append(conns, conn)
++	}
++	perSession := (int64(heap()) - int64(before)) / sessions
++	for _, conn := range conns {
++		conn.Close()
++	}
++	t.Logf("heap per idle stream-one session (client and test server): %d B", perSession)
++	require.Less(t, perSession, int64(128*1024))
++}
+diff --git a/transport/v2rayxhttp/http2_download.go b/transport/v2rayxhttp/http2_download.go
+new file mode 100644
+index 000000000..f584d4972
+--- /dev/null
++++ b/transport/v2rayxhttp/http2_download.go
+@@ -0,0 +1,332 @@
++package v2rayxhttp
++
++import (
++	"compress/gzip"
++	"io"
++	"net/http"
++	"sync"
++	"sync/atomic"
++	"syscall"
++
++	"github.com/sagernet/sing/common/buf"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// http2Download is the data of an answer, taken out of an HTTP/2 connection
++// (http2Conn) for the session it belongs to.
++//
++// The goroutine that reads the connection puts it into a queue, for the one that
++// copies the session. Or it writes it to the client's socket itself, while the
++// copy sleeps in relayTo: then no goroutine has to be woken for the data of a
++// read. It never waits for the socket. When that does not take everything, the
++// copy wakes up, writes what is left, and hands over again when nothing is. So
++// a client that reads slowly stops its own stream only: the queue has what the
++// window of the stream allows, and the server is told of what has been read.
++type http2Download struct {
++	conn *http2Conn
++	id   uint32
++
++	access sync.Mutex
++	wake   sync.Cond // for the one goroutine that reads or relays
++	queue  []*buf.Buffer
++	used   uint32 // of the window
++	held   uint32 // the part of used that has been read and the server has not been told of
++	total  int64  // what has been read
++	over   bool   // nothing more comes, and the HTTP/2 client knows why
++	closed bool
++	sink   *socketSink // of the relayTo that sleeps
++}
++
++type atomicDownload = atomic.Pointer[http2Download]
++
++// noDownload is in the place of the download when the answer has come without one.
++var noDownload = new(http2Download)
++
++func newHTTP2Download(conn *http2Conn, id uint32) *http2Download {
++	d := &http2Download{conn: conn, id: id}
++	d.wake.L = &d.access
++	return d
++}
++
++// expect is told of the size of each frame, and reports whether the window has room for it.
++func (d *http2Download) expect(length int) bool {
++	d.access.Lock()
++	defer d.access.Unlock()
++	d.used += uint32(length)
++	return d.used <= d.conn.window
++}
++
++// skip counts padding, which nobody reads.
++func (d *http2Download) skip(length int) {
++	d.access.Lock()
++	due := d.haveRead(length)
++	d.access.Unlock()
++	d.sendUpdates(due)
++}
++
++// push is given the data in its order. It never waits.
++func (d *http2Download) push(data *buf.Buffer) {
++	d.access.Lock()
++	var due bool
++	if d.sink != nil {
++		// An error counts as nothing written: the copy meets it again.
++		n, _ := d.sink.write(data.Bytes(), false)
++		if n > 0 {
++			d.sink.moved(n)
++			d.total += int64(n)
++			due = d.haveRead(n)
++			data.Advance(n)
++		}
++		if !data.IsEmpty() {
++			d.sink = nil
++		}
++	}
++	switch {
++	case data.IsEmpty():
++		data.Release()
++	case d.closed:
++		due = d.haveRead(data.Len()) || due
++		data.Release()
++	default:
++		d.append(data)
++		d.wake.Signal()
++	}
++	d.access.Unlock()
++	d.sendUpdates(due)
++}
++
++// append puts data into the last buffer if there is room: many small frames
++// would hold a large buffer each.
++func (d *http2Download) append(data *buf.Buffer) {
++	if len(d.queue) > 0 {
++		last := d.queue[len(d.queue)-1]
++		if last.FreeLen() >= data.Len() {
++			last.Write(data.Bytes())
++			data.Release()
++			return
++		}
++	}
++	d.queue = append(d.queue, data)
++}
++
++// haveRead counts what has left the window, and reports whether the server has to be told.
++func (d *http2Download) haveRead(n int) bool {
++	d.held += uint32(n)
++	id := d.id
++	if d.over || d.closed {
++		id = 0 // only the connection goes on
++	} else if d.held < d.conn.windowStep {
++		return false
++	}
++	held := d.held
++	d.used -= held
++	d.held = 0
++	return d.conn.grant(id, held)
++}
++
++func (d *http2Download) sendUpdates(due bool) {
++	if due {
++		d.conn.sendUpdatesLater()
++	}
++}
++
++// end is called when nothing more comes: the HTTP/2 client knows how it ended.
++func (d *http2Download) end() {
++	d.access.Lock()
++	d.over = true
++	d.wake.Signal()
++	d.access.Unlock()
++}
++
++// close gives up what has not been read.
++func (d *http2Download) close() {
++	d.access.Lock()
++	var due bool
++	if !d.closed {
++		d.closed = true
++		d.sink = nil
++		size := 0
++		for _, data := range d.queue {
++			size += data.Len()
++			data.Release()
++		}
++		d.queue = nil
++		due = d.haveRead(size)
++		d.wake.Signal()
++	}
++	d.access.Unlock()
++	d.sendUpdates(due)
++}
++
++// wait waits for data with the lock. Without any left it returns false.
++func (d *http2Download) wait() bool {
++	for len(d.queue) == 0 && !d.over && !d.closed {
++		d.wake.Wait()
++	}
++	return len(d.queue) > 0
++}
++
++// take moves data from the queue to b.
++func (d *http2Download) take(b []byte) (n int) {
++	for n < len(b) && len(d.queue) > 0 {
++		first := d.queue[0]
++		size := copy(b[n:], first.Bytes())
++		first.Advance(size)
++		n += size
++		if first.IsEmpty() {
++			first.Release()
++			d.queue[0] = nil
++			d.queue = d.queue[1:]
++		}
++	}
++	d.total += int64(n)
++	return n
++}
++
++// read waits for data also when b is empty.
++func (d *http2Download) read(b []byte) (n int, hasData bool) {
++	d.access.Lock()
++	if !d.wait() {
++		d.access.Unlock()
++		return 0, false
++	}
++	n = d.take(b)
++	due := d.haveRead(n)
++	d.access.Unlock()
++	if due {
++		d.conn.sendUpdates()
++	}
++	return n, true
++}
++
++// size is how much has been read.
++func (d *http2Download) size() int64 {
++	d.access.Lock()
++	defer d.access.Unlock()
++	return d.total
++}
++
++// waitReadBuffer waits for data without a buffer. It returns nil when none is left.
++func (d *http2Download) waitReadBuffer(options N.ReadWaitOptions) *buf.Buffer {
++	d.access.Lock()
++	if !d.wait() {
++		d.access.Unlock()
++		return nil
++	}
++	var buffer *buf.Buffer
++	if len(d.queue) == 1 && options.FrontHeadroom == 0 && options.RearHeadroom == 0 && options.MTU == 0 {
++		buffer = d.queue[0]
++		d.queue[0] = nil
++		d.queue = d.queue[:0]
++		d.total += int64(buffer.Len())
++	} else {
++		buffer = options.NewBuffer()
++		buffer.Truncate(d.take(buffer.FreeBytes()))
++		options.PostReturn(buffer)
++	}
++	due := d.haveRead(buffer.Len())
++	d.access.Unlock()
++	if due {
++		d.conn.sendUpdates()
++	}
++	return buffer
++}
++
++// socketSink is the socket that relayTo writes to.
++type socketSink struct {
++	socket syscall.RawConn
++	moved  func(n int)
++}
++
++// relayTo writes the data to a socket until none is left, and returns nil then,
++// or an error of the socket. moved is called for all data written, also by the
++// goroutine that reads the connection: it must not wait.
++func (d *http2Download) relayTo(sink *socketSink) error {
++	d.access.Lock()
++	defer d.access.Unlock()
++	for {
++		if len(d.queue) == 0 {
++			if d.over || d.closed {
++				return nil
++			}
++			d.sink = sink
++			d.wake.Wait()
++			d.sink = nil
++			continue
++		}
++		data := d.queue[0]
++		d.queue[0] = nil
++		d.queue = d.queue[1:]
++		size := data.Len()
++		d.total += int64(size)
++		due := d.haveRead(size)
++		d.access.Unlock()
++		if due {
++			d.conn.sendUpdates()
++		}
++		n, err := sink.write(data.Bytes(), true)
++		data.Release()
++		if n > 0 {
++			sink.moved(n)
++		}
++		d.access.Lock()
++		if err != nil {
++			return err
++		}
++	}
++}
++
++// downloadBody is the body of an answer whose data goes through a http2Download.
++type downloadBody struct {
++	download *http2Download
++	response *http.Response
++	// body is that of the HTTP/2 client: it has no data, only the end.
++	body io.ReadCloser
++	// unpacked is set for an answer that the server has packed.
++	unpacked *gzip.Reader
++}
++
++func newDownloadBody(download *http2Download, response *http.Response) *downloadBody {
++	return &downloadBody{download: download, response: response, body: response.Body}
++}
++
++func (b *downloadBody) Read(p []byte) (n int, err error) {
++	if !b.response.Uncompressed {
++		return b.read(p)
++	}
++	if b.unpacked == nil {
++		b.unpacked, err = gzip.NewReader(packedBody{b})
++		if err != nil {
++			return 0, err
++		}
++	}
++	return b.unpacked.Read(p)
++}
++
++type packedBody struct{ *downloadBody }
++
++func (b packedBody) Read(p []byte) (int, error) { return b.read(p) }
++
++// read reads the data as it came. A read of nothing waits for data.
++func (b *downloadBody) read(p []byte) (int, error) {
++	n, hasData := b.download.read(p)
++	if hasData {
++		return n, nil
++	}
++	return 0, b.end()
++}
++
++// end is what the HTTP/2 client says about the end of the answer. It misses the
++// data that was taken out if the server has said how much there is.
++func (b *downloadBody) end() error {
++	_, err := b.body.Read(make([]byte, 1))
++	if err == io.ErrUnexpectedEOF && b.download.size() == b.response.ContentLength {
++		return io.EOF
++	}
++	return err
++}
++
++func (b *downloadBody) Close() error {
++	b.download.close()
++	return b.body.Close()
++}
+diff --git a/transport/v2rayxhttp/http2_download_test.go b/transport/v2rayxhttp/http2_download_test.go
+new file mode 100644
+index 000000000..7fb70778c
+--- /dev/null
++++ b/transport/v2rayxhttp/http2_download_test.go
+@@ -0,0 +1,725 @@
++package v2rayxhttp
++
++import (
++	"bytes"
++	"compress/gzip"
++	"context"
++	"encoding/binary"
++	"errors"
++	"io"
++	"math/rand"
++	"net"
++	"net/http"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/buf"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++	"golang.org/x/net/http2"
++)
++
++// piecesConn is the TLS connection below: each read gives one of the pieces, and its read waiter too.
++type piecesConn struct {
++	net.Conn // nil: nothing else is called
++	pieces   chan []byte
++	access   sync.Mutex
++	written  bytes.Buffer
++}
++
++func newPiecesConn(pieces ...[]byte) *piecesConn {
++	c := &piecesConn{pieces: make(chan []byte, len(pieces))}
++	for _, piece := range pieces {
++		c.pieces <- piece
++	}
++	close(c.pieces)
++	return c
++}
++
++func (c *piecesConn) Read(b []byte) (int, error) { panic("the read waiter is there") }
++
++func (c *piecesConn) Write(b []byte) (int, error) {
++	c.access.Lock()
++	defer c.access.Unlock()
++	return c.written.Write(b)
++}
++
++func (c *piecesConn) InitializeReadWaiter(N.ReadWaitOptions) bool { return false }
++
++func (c *piecesConn) WaitReadBuffer() (*buf.Buffer, error) {
++	piece, more := <-c.pieces
++	if !more {
++		return nil, io.ErrUnexpectedEOF
++	}
++	buffer := buf.NewSize(max(len(piece), 32*1024))
++	buffer.Write(piece)
++	return buffer, nil
++}
++
++type testFrame struct {
++	kind, flags byte
++	id          uint32
++	payload     string
++}
++
++func (f testFrame) append(b []byte) []byte {
++	b = appendFrameHeader(b, len(f.payload), f.kind, f.flags, f.id)
++	return append(b, f.payload...)
++}
++
++func parseFrames(t *testing.T, b []byte) (frames []testFrame) {
++	for len(b) > 0 {
++		require.GreaterOrEqual(t, len(b), frameHeaderSize)
++		length := frameLength(b)
++		require.GreaterOrEqual(t, len(b), frameHeaderSize+length)
++		frames = append(frames, testFrame{b[3], b[4], frameStream(b), string(b[frameHeaderSize : frameHeaderSize+length])})
++		b = b[frameHeaderSize+length:]
++	}
++	return
++}
++
++func padded(data string, padding int) string {
++	return string([]byte{byte(padding)}) + data + string(make([]byte, padding))
++}
++
++// newClaimedConn is a connection on which the client has sent the requests
++// given, the one of each id in claimed with a download.
++func newClaimedConn(below net.Conn, window int, requests []uint32, claimed ...uint32) (*http2Conn, map[uint32]*http2Download) {
++	c := newHTTP2Conn(below, window)
++	c.gotSettings = true
++	c.Write(append(make([]byte, clientPrefaceSize), testFrame{kind: frameSettings}.append(nil)...))
++	downloads := make(map[uint32]*http2Download)
++	for _, id := range requests {
++		c.Write(testFrame{frameHeaders, 0x4, id, "request"}.append(nil))
++		for _, claim := range claimed {
++			if claim == id {
++				var slot atomicDownload
++				c.claim(&slot)
++				downloads[id] = slot.Load()
++			}
++		}
++	}
++	return c, downloads
++}
++
++// windowUpdates adds up the WINDOW_UPDATE frames that were sent for each stream.
++func windowUpdates(t *testing.T, below *piecesConn) map[uint32]int {
++	below.access.Lock()
++	defer below.access.Unlock()
++	sum := make(map[uint32]int)
++	for _, frame := range parseFrames(t, below.written.Bytes()[clientPrefaceSize:]) {
++		if frame.kind == frameWindowUpdate {
++			sum[frame.id] += int(binary.BigEndian.Uint32([]byte(frame.payload)))
++		}
++	}
++	return sum
++}
++
++// readAll reads as the client does, and takes the empty frames out by which it
++// knows that the connection is alive.
++func readAll(t *testing.T, c *http2Conn, random *rand.Rand) ([]testFrame, error) {
++	var (
++		received []byte
++		err      error
++	)
++	for err == nil {
++		var n int
++		b := make([]byte, []int{1, 9, 100, 4096, 20000}[random.Intn(5)])
++		n, err = c.Read(b)
++		if err == nil && n == 0 {
++			require.Fail(t, "a read of nothing")
++		}
++		received = append(received, b[:n]...)
++	}
++	var frames []testFrame
++	for _, frame := range parseFrames(t, received) {
++		if frame.kind != frameData || frame.flags != 0 || frame.payload != "" {
++			frames = append(frames, frame)
++		}
++	}
++	return frames, err
++}
++
++// Whatever the pieces are that the connection below gives, the data of the
++// download comes to it, and everything else to the client.
++func TestHTTP2DownloadCutEverywhere(t *testing.T) {
++	random := rand.New(rand.NewSource(1))
++	data := func(size int) string {
++		b := make([]byte, size)
++		random.Read(b)
++		return string(b)
++	}
++	frames := []testFrame{
++		{frameHeaders, 0x4, 1, "answer"},
++		{frameHeaders, 0x4, 3, "another answer"},
++		{frameData, 0, 1, data(100)},
++		{frameData, flagPadded, 1, padded(data(50), 20)},
++		{frameData, 0, 1, data(1)},
++		{0x6, 0, 0, "a ping--"},
++		{frameData, 0, 3, "of the client"},
++		{frameData, 0, 1, data(70)},
++		{frameData, flagPadded, 1, padded("", 3)},
++		{frameData, flagPadded, 5, padded(data(30), 0)},
++		{frameData, flagPadded, 3, padded("of the client", 2)},
++		{frameHeaders, 0x4, 5, "answer"},
++		{frameData, 0, 5, data(40)},
++		{frameData, 0, 1, data(33)},
++		{frameWindowUpdate, 0, 0, "\x00\x00\x10\x00"},
++		{frameData, flagPadded | flagEndStream, 1, padded(data(44), 7)},
++		{frameData, 0, 5, data(10)},
++		{frameHeaders, 0x4 | flagEndStream, 5, "trailer"},
++		{frameData, 0, 1, "behind the end"},
++		{frameReset, 0, 3, "\x00\x00\x00\x08"},
++	}
++	var (
++		stream    []byte
++		forClient []testFrame
++		want      = make(map[uint32]string)
++		size      int
++		ended     bool
++	)
++	for i, frame := range frames {
++		stream = frame.append(stream)
++		payload := frame.payload
++		if frame.kind == frameData && frame.flags&flagPadded != 0 {
++			payload = payload[1 : len(payload)-int(payload[0])]
++		}
++		switch {
++		case frame.kind != frameData || frame.id == 3 || ended && frame.id == 1:
++			forClient = append(forClient, frame)
++		case frame.id == 5 && i < 11: // before the answer: an error, which is for the client to find
++			forClient = append(forClient, frame)
++		default:
++			want[frame.id] += payload
++			size += len(frame.payload)
++			if frame.flags&flagEndStream != 0 {
++				forClient = append(forClient, testFrame{frameData, flagEndStream, frame.id, ""})
++				ended = true
++			}
++		}
++	}
++	check := func(at ...int) {
++		var pieces [][]byte
++		last := 0
++		for _, place := range append(at, len(stream)) {
++			if place > last {
++				pieces = append(pieces, bytes.Clone(stream[last:place]))
++				last = place
++			}
++		}
++		below := newPiecesConn(pieces...)
++		c, downloads := newClaimedConn(below, 1<<20, []uint32{1, 3, 5}, 1, 5)
++		got, err := readAll(t, c, random)
++		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
++		require.Equal(t, forClient, got, "cut at %v", at)
++		require.Empty(t, c.streams)
++		for id, download := range downloads {
++			require.True(t, download.over)
++			var data []byte
++			for {
++				b := make([]byte, 1+random.Intn(90))
++				n, hasData := download.read(b)
++				if !hasData {
++					break
++				}
++				data = append(data, b[:n]...)
++			}
++			require.Equal(t, want[id], string(data), "stream %d cut at %v", id, at)
++			require.Zero(t, download.used)
++		}
++		require.EqualValues(t, size, c.heldConn, "every byte of the window of the connection comes back")
++	}
++	for first := range len(stream) {
++		check(first)
++		check(first, first+1+random.Intn(60))
++	}
++	every := make([]int, len(stream))
++	for i := range every {
++		every[i] = i
++	}
++	check(every...)
++}
++
++func TestHTTP2DownloadErrors(t *testing.T) {
++	answer := testFrame{frameHeaders, 0x4, 1, "answer"}
++	for name, frames := range map[string][]testFrame{
++		"more than the window": {answer, {frameData, 0, 1, string(make([]byte, 16384))}, {frameData, 0, 1, string(make([]byte, 16384))}},
++		"padding":              {answer, {frameData, flagPadded, 1, "\x051234"}},
++	} {
++		var stream []byte
++		for _, frame := range frames {
++			stream = frame.append(stream)
++		}
++		c, downloads := newClaimedConn(newPiecesConn(stream), 20000, []uint32{1}, 1)
++		_, err := readAll(t, c, rand.New(rand.NewSource(1)))
++		require.ErrorContains(t, err, "http2: ", name)
++		require.True(t, downloads[1].over, name)
++	}
++	// Too long a frame is for the client to refuse.
++	long := testFrame{frameData, 0, 1, string(make([]byte, 16385))}
++	c, _ := newClaimedConn(newPiecesConn(append(answer.append(nil), long.append(nil)...)), 1<<20, []uint32{1}, 1)
++	frames, _ := readAll(t, c, rand.New(rand.NewSource(1)))
++	require.Equal(t, []testFrame{answer, long}, frames)
++}
++
++// The client has read a part of the data already, or the stream is over: no download.
++func TestHTTP2ClaimTooLate(t *testing.T) {
++	var stream []byte
++	stream = testFrame{frameHeaders, 0x4, 1, "answer"}.append(stream)
++	stream = testFrame{frameData, 0, 1, "data"}.append(stream)
++	c, _ := newClaimedConn(newPiecesConn(stream), 1<<20, []uint32{1})
++	readAll(t, c, rand.New(rand.NewSource(1)))
++	var slot atomicDownload
++	c.claim(&slot)
++	require.Nil(t, slot.Load(), "no connection any more")
++
++	c, _ = newClaimedConn(newPiecesConn(stream), 1<<20, []uint32{1})
++	c.Read(make([]byte, 1000))
++	c.claim(&slot)
++	require.Nil(t, slot.Load(), "the client has got data")
++
++	c, _ = newClaimedConn(newPiecesConn(stream), 1<<20, []uint32{1})
++	slot.Store(noDownload)
++	c.claim(&slot)
++	require.Same(t, noDownload, slot.Load(), "the answer was given to the session")
++	require.Nil(t, c.streams[1].download)
++}
++
++// The server is told of what was read in steps, and has the rest of the window meanwhile.
++func TestHTTP2DownloadWindow(t *testing.T) {
++	const window = 1 << 20
++	const step = window / heldWindowShare
++	frame := testFrame{frameData, 0, 1, string(make([]byte, 16384))}
++	var stream []byte
++	stream = testFrame{frameHeaders, 0x4, 1, "answer"}.append(stream)
++	for range window / 16384 {
++		stream = frame.append(stream)
++	}
++	below := newPiecesConn(stream)
++	c, downloads := newClaimedConn(below, window, []uint32{1}, 1)
++	readAll(t, c, rand.New(rand.NewSource(1)))
++	c.streams = map[uint32]*http2Stream{1: {download: downloads[1]}}
++	downloads[1].over = false // as if more could come
++	require.Empty(t, windowUpdates(t, below), "nothing was read")
++	b := make([]byte, 5000)
++	for read := 0; read < window; {
++		n, _ := downloads[1].read(b)
++		read += n
++		updates := windowUpdates(t, below)
++		require.Less(t, read-updates[1], step)
++		require.Equal(t, updates[1], updates[0])
++	}
++	require.EqualValues(t, 0, downloads[1].used-downloads[1].held)
++}
++
++// What the client sends is not touched, whatever the data looks like, but for
++// its own WINDOW_UPDATE frames, which are held back.
++func TestHTTP2UpdatesAreHeld(t *testing.T) {
++	below := newPiecesConn()
++	c, _ := newClaimedConn(below, 1<<20, []uint32{1, 3})
++	below.written.Reset()
++	update := func(connIncrement, streamIncrement uint32) []byte {
++		return appendWindowUpdate(appendWindowUpdate(nil, 0, connIncrement), 1, streamIncrement)
++	}
++	look := update(5, 6)
++	for _, piece := range [][]byte{appendFrameHeader(nil, 3*len(look), frameData, 0, 3), look, look[:13], look[13:], look} {
++		n, err := c.Write(piece)
++		require.NoError(t, err)
++		require.Equal(t, len(piece), n)
++	}
++	require.Equal(t, append(appendFrameHeader(nil, 3*len(look), frameData, 0, 3), bytes.Repeat(look, 3)...), below.written.Bytes())
++	below.written.Reset()
++	for range 7 {
++		n, err := c.Write(update(10000, 9000))
++		require.NoError(t, err)
++		require.Equal(t, 26, n)
++	}
++	require.Zero(t, below.written.Len())
++	c.Write(update(10000, 9000))
++	require.Equal(t, append(appendWindowUpdate(nil, 1, 72000), appendWindowUpdate(nil, 0, 80000)...), below.written.Bytes())
++	below.written.Reset()
++
++	// They go behind a frame that was begun, not into it.
++	c.Write(appendFrameHeader(nil, 4, frameData, 0, 3))
++	require.True(t, c.grant(1, 70000))
++	c.sendUpdates()
++	c.Write([]byte("12"))
++	c.Write([]byte("34"))
++	want := append(appendFrameHeader(nil, 4, frameData, 0, 3), "1234"...)
++	want = appendWindowUpdate(appendWindowUpdate(want, 1, 70000), 0, 70000)
++	require.Equal(t, want, below.written.Bytes())
++	below.written.Reset()
++
++	// Nothing for a stream that is over.
++	c.Write(testFrame{frameReset, 0, 1, "\x00\x00\x00\x08"}.append(nil))
++	below.written.Reset()
++	c.Write(update(100000, 100000))
++	require.Zero(t, below.written.Len())
++}
++
++func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	a, err := net.Dial("tcp", listener.Addr().String())
++	require.NoError(t, err)
++	b, err := listener.Accept()
++	require.NoError(t, err)
++	t.Cleanup(func() { a.Close(); b.Close() })
++	return a.(*net.TCPConn), b.(*net.TCPConn)
++}
++
++func rawConn(t *testing.T, conn *net.TCPConn) syscall.RawConn {
++	raw, err := conn.SyscallConn()
++	require.NoError(t, err)
++	return raw
++}
++
++// The data goes to the socket in its order, whoever writes it, also to a reader
++// that is slower than the server.
++func TestHTTP2DownloadRelay(t *testing.T) {
++	if !canRelay {
++		t.Skip()
++	}
++	random := rand.New(rand.NewSource(1))
++	near, far := tcpPair(t)
++	near.SetWriteBuffer(20000)
++	far.SetReadBuffer(20000)
++	c, downloads := newClaimedConn(newPiecesConn(), 4<<20, []uint32{1}, 1)
++	download := downloads[1]
++	const total = 30 << 20
++	data := make([]byte, total)
++	random.Read(data)
++	received := make(chan []byte)
++	go func() {
++		slow := rand.New(rand.NewSource(2))
++		var all []byte
++		b := make([]byte, 100000)
++		for {
++			n, err := far.Read(b[:1+slow.Intn(len(b))])
++			all = append(all, b[:n]...)
++			if err != nil {
++				received <- all
++				return
++			}
++			if slow.Intn(20) == 0 {
++				time.Sleep(time.Millisecond)
++			}
++		}
++	}()
++	var moved int
++	done := make(chan error, 1)
++	go func() {
++		done <- download.relayTo(&socketSink{rawConn(t, near), func(n int) { moved += n }})
++		near.Close()
++	}()
++	for sent := 0; sent < total; {
++		size := min(1+random.Intn(65536), total-sent)
++		for !download.expect(size) {
++			download.access.Lock()
++			download.used -= uint32(size)
++			download.access.Unlock()
++			time.Sleep(100 * time.Microsecond)
++		}
++		buffer := buf.NewSize(size)
++		buffer.Write(data[sent : sent+size])
++		download.push(buffer)
++		sent += size
++	}
++	download.end()
++	require.NoError(t, <-done)
++	require.True(t, bytes.Equal(data, <-received))
++	require.Equal(t, total, moved)
++	require.EqualValues(t, total, download.size())
++	require.Zero(t, download.used)
++	_ = c
++}
++
++func TestHTTP2DownloadRelayEnds(t *testing.T) {
++	if !canRelay {
++		t.Skip()
++	}
++	for name, stop := range map[string]func(download *http2Download, near, far *net.TCPConn){
++		"end":   func(download *http2Download, near, far *net.TCPConn) { download.end() },
++		"close": func(download *http2Download, near, far *net.TCPConn) { download.close() },
++		"client": func(download *http2Download, near, far *net.TCPConn) {
++			far.SetLinger(0)
++			far.Close()
++			for range 5 {
++				time.Sleep(10 * time.Millisecond)
++				buffer := buf.NewSize(10)
++				buffer.WriteString("more")
++				download.push(buffer)
++			}
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			near, far := tcpPair(t)
++			_, downloads := newClaimedConn(newPiecesConn(), 4<<20, []uint32{1}, 1)
++			done := make(chan error, 1)
++			go func() { done <- downloads[1].relayTo(&socketSink{rawConn(t, near), func(int) {}}) }()
++			time.Sleep(20 * time.Millisecond)
++			stop(downloads[1], near, far)
++			select {
++			case err := <-done:
++				require.Equal(t, name == "client", err != nil, "%v", err)
++			case <-time.After(5 * time.Second):
++				require.Fail(t, "it still waits")
++			}
++		})
++	}
++}
++
++// Small frames for a client that does not read share their buffers.
++func TestHTTP2DownloadSmallFrames(t *testing.T) {
++	_, downloads := newClaimedConn(newPiecesConn(), 1<<20, []uint32{1}, 1)
++	download := downloads[1]
++	const count, size = 10000, 100
++	for range count {
++		download.expect(size)
++		buffer := buf.NewSize(32 * 1024)
++		buffer.Write(make([]byte, size))
++		download.push(buffer)
++	}
++	held := 0
++	for _, buffer := range download.queue {
++		held += buffer.Cap()
++	}
++	require.Less(t, held, 2*count*size)
++	download.close()
++	require.Empty(t, download.queue)
++	require.Zero(t, download.used)
++}
++
++// The server mixes the frames of its streams: what one read has for a download comes to it at once.
++func TestHTTP2DownloadsMixed(t *testing.T) {
++	ids := []uint32{1, 3, 5}
++	var piece []byte
++	for _, id := range ids {
++		piece = testFrame{frameHeaders, 0x4, id, "answer"}.append(piece)
++	}
++	expected := make(map[uint32]string)
++	for i, id := range []uint32{1, 3, 1, 5, 5, 3, 1, 3, 5} {
++		payload := strings.Repeat(string(rune('a'+i)), 5000+i)
++		piece = testFrame{kind: frameData, id: id, payload: payload}.append(piece)
++		if i == 4 { // a frame for the client in between
++			piece = testFrame{kind: frameSettings}.append(piece)
++		}
++		expected[id] += payload
++	}
++	c, downloads := newClaimedConn(newPiecesConn(piece), 1<<20, ids, ids...)
++	b := make([]byte, 1024)
++	n, err := c.Read(b)
++	require.NoError(t, err)
++	require.Len(t, parseFrames(t, b[:n]), len(ids)+1)
++	for id, download := range downloads {
++		require.Len(t, download.queue, 1, "stream %d", id)
++		require.Equal(t, expected[id], string(download.queue[0].Bytes()))
++		download.close()
++	}
++}
++
++// Whole transfers through the client of the library, many on one connection.
++func TestHTTP2Downloads(t *testing.T) {
++	const size = 5 << 20
++	content := randomBytes(size)
++	packedContent := func() []byte {
++		var b bytes.Buffer
++		w := gzip.NewWriter(&b)
++		w.Write(content)
++		w.Close()
++		return b.Bytes()
++	}()
++	answers := map[string]func(w http.ResponseWriter, r *http.Request){
++		"plain": func(w http.ResponseWriter, r *http.Request) {
++			for i := 0; i < size; i += 10000 {
++				w.Write(content[i:min(i+10000, size)])
++			}
++		},
++		"with its length": func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Length", strconv.Itoa(size))
++			w.Write(content)
++		},
++		"packed": func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Encoding", "gzip")
++			w.Write(packedContent)
++		},
++		"reset": func(w http.ResponseWriter, r *http.Request) {
++			w.Write(content)
++			w.(http.Flusher).Flush()
++			time.Sleep(300 * time.Millisecond) // a reset overtakes what the server has not sent
++			panic(http.ErrAbortHandler)
++		},
++		"shorter than its length": func(w http.ResponseWriter, r *http.Request) {
++			w.Header().Set("Content-Length", strconv.Itoa(size+1))
++			w.Write(content)
++		},
++	}
++	for name, answer := range answers {
++		t.Run(name, func(t *testing.T) {
++			client, server := newTestPair(t, option.V2RayXHTTPOptions{Mode: modePacketUp}, "h2", nil)
++			var remotes sync.Map
++			server.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				remotes.Store(r.RemoteAddr, true)
++				answer(w, r)
++			})
++			var group sync.WaitGroup
++			for i := range 8 {
++				group.Go(func() {
++					conn, err := client.DialContext(context.Background())
++					if !assertNoError(t, err) {
++						return
++					}
++					defer conn.Close()
++					var received []byte
++					switch i % 3 {
++					case 0:
++						received, err = io.ReadAll(conn)
++					case 1:
++						waiter, _ := conn.(N.ReadWaitCreator).CreateReadWaiter()
++						waiter.InitializeReadWaiter(N.ReadWaitOptions{FrontHeadroom: 20 * (i % 2)})
++						for err == nil {
++							var buffer *buf.Buffer
++							buffer, err = waiter.WaitReadBuffer()
++							if err == nil {
++								received = append(received, buffer.Bytes()...)
++								buffer.Release()
++							}
++						}
++						if err == io.EOF {
++							err = nil
++						}
++					default:
++						if !canRelay {
++							return
++						}
++						near, far := tcpPair(t)
++						done := make(chan []byte)
++						go func() {
++							all, _ := io.ReadAll(far)
++							done <- all
++						}()
++						assertNoError(t, conn.(*session).RelayTo(rawConn(t, near), func(int) {}))
++						_, err = io.Copy(near, conn)
++						near.Close()
++						received = <-done
++					}
++					if name == "reset" {
++						assert.Error(t, err)
++						assert.NotErrorIs(t, err, net.ErrClosed)
++					} else {
++						assertNoError(t, err)
++					}
++					assert.True(t, bytes.Equal(content, received), "%d bytes", len(received))
++					body, isTaken := conn.(*session).download.(*downloadBody)
++					assert.True(t, isTaken, "the data came through the client")
++					// the error behind it, before the session hides what it is
++					_, err = body.Read(make([]byte, 10))
++					switch name {
++					case "reset":
++						assert.ErrorAs(t, err, new(http2.StreamError))
++					case "shorter than its length":
++						assert.Equal(t, io.ErrUnexpectedEOF, err)
++					default:
++						assert.Equal(t, io.EOF, err)
++					}
++				})
++			}
++			group.Wait()
++			connections := 0
++			remotes.Range(func(any, any) bool { connections++; return true })
++			t.Log(connections, "connections for 8 downloads")
++		})
++	}
++}
++
++// A session whose client does not read holds the window of its stream and no
++// more, and does not hold up the others of its connection.
++func TestHTTP2DownloadNobodyReads(t *testing.T) {
++	defer func(read func() (uint64, bool)) { systemMemory = read }(systemMemory)
++	systemMemory = func() (uint64, bool) { return 32 << 20, true } // a window of 1 MiB
++	client, server := newTestPair(t, option.V2RayXHTTPOptions{Mode: modePacketUp}, "h2", nil)
++	server.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		chunk := make([]byte, 10000)
++		for r.Context().Err() == nil {
++			_, err := w.Write(chunk)
++			if err != nil {
++				return
++			}
++		}
++	})
++	stuck, err := client.DialContext(context.Background())
++	require.NoError(t, err)
++	defer stuck.Close()
++	other, err := client.DialContext(context.Background())
++	require.NoError(t, err)
++	_, err = io.CopyN(io.Discard, other, 50<<20)
++	require.NoError(t, err)
++	require.NoError(t, other.Close())
++	download := stuck.(*session).directDownload()
++	require.NotNil(t, download)
++	download.access.Lock()
++	held, room := 0, 0
++	for _, buffer := range download.queue {
++		held += buffer.Len()
++		room += buffer.Cap()
++	}
++	download.access.Unlock()
++	require.Equal(t, 1<<20, held)
++	t.Logf("%d KiB in buffers of %d KiB", held>>10, room>>10)
++	require.Less(t, room, 5<<19)
++	// it goes on
++	_, err = io.CopyN(io.Discard, stuck, 10<<20)
++	require.NoError(t, err)
++}
++
++// Downloads given up at any moment leave the connection to the others.
++func TestHTTP2DownloadsGivenUp(t *testing.T) {
++	client, server := newTestPair(t, option.V2RayXHTTPOptions{Mode: modePacketUp}, "h2", nil)
++	const size = 300000
++	server.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Write(make([]byte, size))
++	})
++	var group sync.WaitGroup
++	for worker := range 8 {
++		group.Go(func() {
++			random := rand.New(rand.NewSource(int64(worker)))
++			for range 40 {
++				conn, err := client.DialContext(context.Background())
++				if !assertNoError(t, err) {
++					return
++				}
++				if random.Intn(2) == 0 {
++					go func() {
++						time.Sleep(time.Duration(random.Intn(1000)) * time.Microsecond)
++						conn.Close()
++					}()
++					_, err = io.Copy(io.Discard, conn)
++					if err != nil {
++						assertNoError(t, ignore(err, net.ErrClosed))
++					}
++					continue
++				}
++				n, err := io.Copy(io.Discard, conn)
++				assertNoError(t, err)
++				assert.EqualValues(t, size, n)
++				conn.Close()
++			}
++		})
++	}
++	group.Wait()
++}
++
++func ignore(err error, ignored error) error {
++	if errors.Is(err, ignored) {
++		return nil
++	}
++	return err
++}
+diff --git a/transport/v2rayxhttp/http2_relay_linux.go b/transport/v2rayxhttp/http2_relay_linux.go
+new file mode 100644
+index 000000000..8aefde212
+--- /dev/null
++++ b/transport/v2rayxhttp/http2_relay_linux.go
+@@ -0,0 +1,47 @@
++//go:build linux
++
++package v2rayxhttp
++
++import (
++	"net"
++	"os"
++
++	"golang.org/x/sys/unix"
++)
++
++const canRelay = true
++
++// write writes b to the socket and returns how much that took. Without wait
++// this is what it takes now, and a full socket is no error.
++func (s *socketSink) write(b []byte, wait bool) (n int, err error) {
++	var errno error
++	send := func(fd uintptr) bool {
++		for n < len(b) {
++			size, sendErr := unix.SendmsgN(int(fd), b[n:], nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
++			switch sendErr {
++			case nil:
++				n += size
++				if !wait {
++					return true // it took what it could
++				}
++			case unix.EINTR:
++			case unix.EAGAIN:
++				return !wait
++			default:
++				errno = sendErr
++				return true
++			}
++		}
++		return true
++	}
++	if wait {
++		err = s.socket.Write(send)
++	} else {
++		// Control does not wait for another write of the socket, as Write would.
++		err = s.socket.Control(func(fd uintptr) { send(fd) })
++	}
++	if err == nil && errno != nil {
++		err = &net.OpError{Op: "write", Net: "tcp", Err: os.NewSyscallError("sendmsg", errno)}
++	}
++	return n, err
++}
+diff --git a/transport/v2rayxhttp/http2_relay_other.go b/transport/v2rayxhttp/http2_relay_other.go
+new file mode 100644
+index 000000000..a2062d6ea
+--- /dev/null
++++ b/transport/v2rayxhttp/http2_relay_other.go
+@@ -0,0 +1,9 @@
++//go:build !linux
++
++package v2rayxhttp
++
++const canRelay = false
++
++func (s *socketSink) write([]byte, bool) (int, error) {
++	panic("unreachable")
++}
+diff --git a/transport/v2rayxhttp/pool.go b/transport/v2rayxhttp/pool.go
+index fdcd6fa4f..599ff113f 100644
+--- a/transport/v2rayxhttp/pool.go
++++ b/transport/v2rayxhttp/pool.go
+@@ -510,7 +510,7 @@ func newHTTP2Connection(tlsDialer tls.Dialer, serverAddr M.Socksaddr, keepAliveP
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		return connection.tracker.track(&frameSizeCapConn{Conn: conn}, nil)
++		return connection.tracker.track(newHTTP2Conn(conn, streamWindow), nil)
+ 	}
+ 	connection.transport.ReadIdleTimeout = keepAlivePeriod
+ 	connection.transport.IdleConnTimeout = connectionIdleTimeout
+@@ -536,6 +536,11 @@ func newHTTP2Transport(streamWindow int) *http2.Transport {
+ 	return transport
+ }
+ 
++func (c *poolClient) isHTTP2() bool {
++	_, isHTTP2 := c.connection.(*http2Connection)
++	return isHTTP2
++}
++
+ func (c *http2Connection) roundTrip(request *http.Request) (*http.Response, error) {
+ 	if request.Body != nil {
+ 		request.Body = frameBody{request.Body}
+-- 
+2.53.0
+

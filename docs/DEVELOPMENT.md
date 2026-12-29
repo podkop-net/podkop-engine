@@ -57,4 +57,10 @@ lab/fetch-bins.sh out lab/bin && lab/gate.sh lab/bin
 podkop and runs the stand before it makes the drafts. `lab/switch-test.sh` switches an
 OpenWrt container between the two packages.
 
-Measurements against vanilla sing-box are in [BENCHMARKS.md](BENCHMARKS.md).
+Measurements against vanilla sing-box, and of r36 against r35 on routers, are in [BENCHMARKS.md](BENCHMARKS.md).
+
+To run the fork's tests, or build it, with a copy of a library whose version has no tag yet: a module proxy made of files
+(`<module>/@v/<version>.info`, `.mod` and `.zip`, the zip as Go makes it) stands in for the tag, with
+`GOPROXY=file:///<folder>,https://proxy.golang.org,direct` and
+`GONOSUMDB=github.com/podkop-net/*,github.com/FiyeroT/*`. `go.sum` gets the lines that the published tag will give, if the
+tag is set on the same files. `scripts/check-fork.sh` compiles nothing and reads the fork from the clone given with `-C`, so it needs no proxy.

@@ -1,0 +1,478 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 01:09:05 +0300
+Subject: [PATCH] run: a reload does not end the program
+
+On SIGHUP the new configuration is checked, the running instance is closed
+and the new one is made and started. Two things ended the program there, with
+the old instance gone:
+
+  - what the check does not see and the start finds, a rule that names a rule
+    set that does not exist, a port in use. The old configuration is started
+    again now, and the log says why. It is kept as the text it was read from
+    and decoded anew, for a start may change the options it is given.
+  - another SIGHUP while an instance starts, the first one too: create gives a
+    start up for any signal ("start service: context canceled"). The
+    configuration is read again instead.
+
+The old configuration stays the way back when another SIGHUP interrupts its
+own start and what is read then does not start either; it is given up only
+when it does not start itself.
+
+A signal in the last moment of a start, when the start does not look at its
+context any more, left an instance that had started with a cancelled context: it
+listened and failed every connection. If the configuration on the disk did not
+pass the check just then, it stayed until the next signal. Of the signals sent
+during the start of a small configuration 5 % did that. Such a start is given up
+like any other now.
+
+A first start that fails, an old configuration that does not start any more
+and a stop are as before; a stop has a channel of its own, so that it is not
+lost behind a reload that waits.
+
+Pdk-Feature: run-reload
+Pdk-Zone: other
+Pdk-Layer: 10
+Pdk-Patch: 1047
+---
+ cmd/sing-box/cmd_run.go             | 101 +++++++++++++++---
+ cmd/sing-box/cmd_run_reload_test.go | 156 ++++++++++++++++++++++++++++
+ cmd/sing-box/cmd_run_signal_test.go | 112 ++++++++++++++++++++
+ 3 files changed, 356 insertions(+), 13 deletions(-)
+ create mode 100644 cmd/sing-box/cmd_run_reload_test.go
+ create mode 100644 cmd/sing-box/cmd_run_signal_test.go
+
+diff --git a/cmd/sing-box/cmd_run.go b/cmd/sing-box/cmd_run.go
+index ed1c00927..f6c493ac3 100644
+--- a/cmd/sing-box/cmd_run.go
++++ b/cmd/sing-box/cmd_run.go
+@@ -151,19 +151,26 @@ func create(ctx context.Context, options option.Options) (*box.Box, context.Canc
+ 
+ 	osSignals := make(chan os.Signal, 1)
+ 	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+-	defer func() {
+-		signal.Stop(osSignals)
+-		close(osSignals)
+-	}()
+ 	startCtx, finishStart := context.WithCancel(context.Background())
++	watched := make(chan struct{})
+ 	go func() {
++		defer close(watched)
+ 		_, loaded := <-osSignals
+ 		if loaded {
+ 			cancel()
+-			closeMonitor(startCtx)
++			go closeMonitor(startCtx)
+ 		}
+ 	}()
+ 	err = instance.Start()
++	signal.Stop(osSignals)
++	close(osSignals)
++	<-watched
++	if err == nil && ctx.Err() != nil {
++		// a signal came too late for the start to see it: an instance whose context is
++		// cancelled would listen and fail every connection
++		instance.Close()
++		err = ctx.Err()
++	}
+ 	finishStart()
+ 	if err != nil {
+ 		cancel()
+@@ -186,18 +193,60 @@ func run() error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	osSignals := make(chan os.Signal, 1)
+-	signal.Notify(osSignals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+-	defer signal.Stop(osSignals)
++	// apart from each other, so that a stop is not lost behind a reload that waits
++	stopSignals, reloadSignals := make(chan os.Signal, 1), make(chan os.Signal, 1)
++	signal.Notify(stopSignals, os.Interrupt, syscall.SIGTERM)
++	signal.Notify(reloadSignals, syscall.SIGHUP)
++	defer signal.Stop(stopSignals)
++	defer signal.Stop(reloadSignals)
++	// running is the configuration of the instance a reload has closed: what check does not
++	// see (a rule that names a rule set that does not exist, a port in use) is found by the
++	// start of the new one, and then the old one is started again instead of ending the
++	// program. Empty before the first start. goingBack: the start that comes is that of the
++	// old one, there is no other way back.
++	var (
++		running   json.RawMessage
++		goingBack bool
++	)
+ 	for {
++		content := options.RawMessage
+ 		instance, cancel, createErr := create(ctx, options)
+ 		if createErr != nil {
+-			return createErr
++			switch {
++			case pending(stopSignals):
++				return createErr
++			case pending(reloadSignals):
++				// create gives a start up for any signal: this one asks for the configuration
++				// of now, and the one that was being started does when that cannot be read. The
++				// old one stays the way back, given up on its own start too.
++				goingBack = false
++				ctx = deprecated.ContextWithCollector(service.ExtendContext(globalCtx))
++				options, err = readConfigAndMerge(ctx)
++				if err != nil {
++					log.Error(E.Cause(err, "reload service"))
++					options, err = decodeOptions(ctx, content)
++				}
++			case len(running) == 0 || goingBack:
++				return createErr
++			default:
++				log.Error(E.Cause(createErr, "reload service: the new configuration does not start, going back to the old one"))
++				ctx = deprecated.ContextWithCollector(service.ExtendContext(globalCtx))
++				options, err = decodeOptions(ctx, running)
++				goingBack = true
++			}
++			if err != nil {
++				return E.Errors(createErr, err)
++			}
++			continue
+ 		}
++		running, goingBack = content, false
+ 		runtimeDebug.FreeOSMemory()
+ 		for {
+-			osSignal := <-osSignals
+-			if osSignal == syscall.SIGHUP {
++			var stop bool
++			select {
++			case <-stopSignals:
++				stop = true
++			case <-reloadSignals:
+ 				err = check()
+ 				if err != nil {
+ 					log.Error(E.Cause(err, "reload service"))
+@@ -209,7 +258,7 @@ func run() error {
+ 			go closeMonitor(closeCtx)
+ 			err = instance.Close()
+ 			closed()
+-			if osSignal != syscall.SIGHUP {
++			if stop {
+ 				if err != nil {
+ 					log.Error(E.Cause(err, "sing-box did not closed properly"))
+ 				}
+@@ -220,11 +269,37 @@ func run() error {
+ 		ctx = deprecated.ContextWithCollector(service.ExtendContext(globalCtx))
+ 		options, err = readConfigAndMerge(ctx)
+ 		if err != nil {
+-			return err
++			// changed since the check
++			log.Error(E.Cause(err, "reload service: going back to the old configuration"))
++			options, err = decodeOptions(ctx, running)
++			if err != nil {
++				return err
++			}
++			goingBack = true
+ 		}
+ 	}
+ }
+ 
++// decodeOptions reads a configuration that was read before: a start may have changed the
++// options made of it.
++func decodeOptions(ctx context.Context, content json.RawMessage) (option.Options, error) {
++	options, err := json.UnmarshalExtendedContext[option.Options](ctx, content)
++	if err != nil {
++		return option.Options{}, E.Cause(err, "decode the configuration again")
++	}
++	return options, nil
++}
++
++// pending takes a signal that came meanwhile and tells whether there was one.
++func pending(signals <-chan os.Signal) bool {
++	select {
++	case <-signals:
++		return true
++	default:
++		return false
++	}
++}
++
+ func closeMonitor(ctx context.Context) {
+ 	time.Sleep(C.FatalStopTimeout)
+ 	select {
+diff --git a/cmd/sing-box/cmd_run_reload_test.go b/cmd/sing-box/cmd_run_reload_test.go
+new file mode 100644
+index 000000000..a5250207a
+--- /dev/null
++++ b/cmd/sing-box/cmd_run_reload_test.go
+@@ -0,0 +1,156 @@
++//go:build unix
++
++package main
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"net"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/experimental/deprecated"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++type testOutput struct {
++	access  sync.Mutex
++	content bytes.Buffer
++}
++
++func (o *testOutput) Write(p []byte) (int, error) {
++	o.access.Lock()
++	defer o.access.Unlock()
++	return o.content.Write(p)
++}
++
++func (o *testOutput) String() string {
++	o.access.Lock()
++	defer o.access.Unlock()
++	return o.content.String()
++}
++
++// A reload with a configuration that passes the check and does not start leaves the old one
++// running; the next good one is taken as ever, and a stop is a stop.
++func TestReloadKeepsOldConfiguration(t *testing.T) {
++	ctx, paths, logger := globalCtx, configPaths, log.StdLogger()
++	t.Cleanup(func() {
++		globalCtx, configPaths = ctx, paths
++		log.SetStdLogger(logger)
++	})
++	output := &testOutput{}
++	factory := log.NewDefaultFactory(context.Background(), log.Formatter{DisableColors: true}, output, "", nil, false)
++	require.NoError(t, factory.Start())
++	log.SetStdLogger(factory.Logger())
++	path := filepath.Join(t.TempDir(), "config.json")
++	configPaths = []string{path}
++	globalCtx = include.Context(service.ContextWith(context.Background(), deprecated.NewStderrManager(log.StdLogger())))
++
++	free := func() int {
++		listener, err := net.Listen("tcp4", "127.0.0.1:0")
++		require.NoError(t, err)
++		defer listener.Close()
++		return listener.Addr().(*net.TCPAddr).Port
++	}
++	const missing = `, "route": {"rules": [{"rule_set": "missing", "outbound": "direct-out"}]}`
++	write := func(port int, more string) {
++		require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf(`{"log": {"disabled": true}, "inbounds": [{"type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": %d}], "outbounds": [{"type": "direct", "tag": "direct-out"}]%s}`, port, more)), 0o600))
++	}
++	listens := func(port int) bool {
++		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", port), time.Second)
++		if err != nil {
++			return false
++		}
++		conn.Close()
++		return true
++	}
++	const wait = 10 * time.Second
++
++	// nothing to go back to at the first start
++	first, second, third := free(), free(), free()
++	write(first, missing)
++	require.ErrorContains(t, run(), "missing")
++
++	write(first, "")
++	ended := make(chan error, 1)
++	go func() {
++		ended <- run()
++	}()
++	alive := func() {
++		select {
++		case err := <-ended:
++			t.Fatal("the program ended: ", err)
++		default:
++		}
++	}
++	// signals during a start, the first one and those after it: it is given up for the next
++	require.Eventually(t, func() bool { alive(); return listens(first) }, wait, time.Millisecond)
++	for range 30 {
++		require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++		time.Sleep(3 * time.Millisecond)
++	}
++	// started for good: the port answers for longer than a start takes
++	settles := func() {
++		since := time.Now()
++		require.Eventually(t, func() bool {
++			alive()
++			if !listens(first) {
++				since = time.Now()
++			}
++			return time.Since(since) > time.Second
++		}, wait, 10*time.Millisecond)
++	}
++	settles()
++	require.NotContains(t, output.String(), "reload service")
++
++	// refused by the check: nothing is closed
++	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
++	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++	require.Eventually(t, func() bool { alive(); return strings.Contains(output.String(), "reload service") }, wait, 10*time.Millisecond)
++	require.True(t, listens(first))
++	require.NotContains(t, output.String(), "going back")
++
++	// passes the check, does not start: twice, the way back is there each time
++	for count := 1; count <= 2; count++ {
++		write(second, missing)
++		require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++		require.Eventually(t, func() bool { alive(); return strings.Count(output.String(), "going back to the old one") == count }, wait, 10*time.Millisecond)
++		require.Eventually(t, func() bool { alive(); return listens(first) }, wait, 10*time.Millisecond)
++		require.False(t, listens(second))
++	}
++
++	// more reloads while the old one is started again, each start of it given up: it is the way
++	// back all the same
++	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++	require.Eventually(t, func() bool { alive(); return strings.Count(output.String(), "going back to the old one") > 2 }, wait, time.Millisecond)
++	for range 30 {
++		require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++		time.Sleep(3 * time.Millisecond)
++	}
++	settles()
++	require.False(t, listens(second))
++
++	write(third, "")
++	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++	require.Eventually(t, func() bool { alive(); return listens(third) }, wait, 10*time.Millisecond)
++	require.False(t, listens(first))
++
++	// a stop right behind a reload is not lost; one that meets the start is its error
++	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGHUP))
++	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
++	select {
++	case <-ended:
++	case <-time.After(wait):
++		t.Fatal("the program did not end")
++	}
++}
+diff --git a/cmd/sing-box/cmd_run_signal_test.go b/cmd/sing-box/cmd_run_signal_test.go
+new file mode 100644
+index 000000000..786d68fb0
+--- /dev/null
++++ b/cmd/sing-box/cmd_run_signal_test.go
+@@ -0,0 +1,112 @@
++//go:build unix
++
++package main
++
++import (
++	"context"
++	"fmt"
++	"net"
++	"os"
++	"os/signal"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/experimental/deprecated"
++	"github.com/sagernet/sing-box/include"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/json"
++	"github.com/sagernet/sing/service"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A signal that comes when the start is all but over gives the start up as any other does: an
++// instance whose context is cancelled goes on listening and fails every connection.
++func TestSignalAtTheEndOfAStart(t *testing.T) {
++	registry := include.Context(service.ContextWith(context.Background(), deprecated.NewStderrManager(log.StdLogger())))
++	listener, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	go func() {
++		for {
++			conn, err := listener.Accept()
++			if err != nil {
++				return
++			}
++			conn.Write([]byte("hello"))
++			conn.Close()
++		}
++	}()
++	free, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	port := free.Addr().(*net.TCPAddr).Port
++	free.Close()
++	var inbounds []string
++	for i := range 40 {
++		inbounds = append(inbounds, fmt.Sprintf(`{"type": "direct", "tag": "in%d", "listen": "127.0.0.1", "listen_port": %d, "network": "tcp", "override_address": "127.0.0.1", "override_port": %d}`, i, map[bool]int{true: port}[i == 0], listener.Addr().(*net.TCPAddr).Port))
++	}
++	content := []byte(`{"log": {"disabled": true}, "inbounds": [` + strings.Join(inbounds, ",") + `]}`)
++	signals := make(chan os.Signal, 1)
++	signal.Notify(signals, syscall.SIGHUP)
++	defer signal.Stop(signals)
++
++	start := func(delay time.Duration) (took time.Duration, signalled bool, serves bool, started bool) {
++		ctx := service.ExtendContext(registry)
++		options, err := json.UnmarshalExtendedContext[option.Options](ctx, content)
++		require.NoError(t, err)
++		since := time.Now()
++		if delay > 0 {
++			timer := time.AfterFunc(delay, func() { syscall.Kill(syscall.Getpid(), syscall.SIGHUP) })
++			defer timer.Stop()
++		}
++		instance, cancel, err := create(ctx, options)
++		took = time.Since(since)
++		select {
++		case <-signals:
++			signalled = true
++		default:
++		}
++		if err != nil {
++			return
++		}
++		conn, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
++		if err == nil {
++			conn.SetDeadline(time.Now().Add(5 * time.Second))
++			n, _ := conn.Read(make([]byte, 5))
++			serves = n == 5
++			conn.Close()
++		}
++		cancel()
++		require.NoError(t, instance.Close())
++		return took, signalled, serves, true
++	}
++	var usual time.Duration
++	for range 5 {
++		took, _, serves, started := start(0)
++		require.True(t, started && serves)
++		usual = max(usual, took)
++	}
++	var during, dead int
++	const tries = 300
++	for i := range tries {
++		_, signalled, serves, started := start(usual * time.Duration(i+1) / tries)
++		if signalled {
++			during++
++		} else {
++			// it comes after the start: not for this one
++			select {
++			case <-signals:
++			case <-time.After(usual):
++			}
++		}
++		if signalled && started && !serves {
++			dead++
++		}
++	}
++	t.Logf("a start takes %s; %d of %d signals came during one, %d of these left an instance that serves nothing", usual, during, tries, dead)
++	require.NotZero(t, during)
++	require.Zero(t, dead)
++}
+-- 
+2.53.0
+

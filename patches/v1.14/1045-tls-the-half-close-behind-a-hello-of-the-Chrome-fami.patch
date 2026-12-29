@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 01:09:05 +0300
+Subject: [PATCH] tls: the half close behind a hello of the Chrome family is a
+ FIN, not an alert
+
+When the client's side of a connection ends first, the engine half closes the
+connection to the server, and TLS says that with a close_notify alert. A proxy
+sees a closed browser tab and a half close as the same thing, so over plain TLS
+(VLESS, Trojan) the alert still ended every connection its client closed: a
+record Chrome never sends.
+
+Behind these hellos the FIN of the connection below says it now, which is what
+an observer sees of Chrome. Servers written in Go take a FIN between two
+records for the end, as they do the alert, so the download goes on after a half
+close as before. Firefox, Safari and a connection that cannot be half closed
+keep the alert. REALITY is not concerned, its half close is a Close.
+
+The FIN is for a socket of our own only. In a chain (detour) the connection
+below is another outbound's, and its half close is not a half close: over
+REALITY it closes the connection, over WebSocket it cuts the stream of frames,
+and an Xray server takes either for the end of both directions. There the alert
+stays, and nobody outside can see it.
+
+What this costs: a front that passes TLS on by its server name and ends both
+directions when one of them ends, as nginx does by default (ssl_preread with
+proxy_half_close off), took the alert for data and takes the FIN for the end. A
+client that ends its side before its download is complete loses the rest there.
+
+Pdk-Feature: utls-half-close
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1045
+---
+ common/tls/dial_fallback.go     |   9 ++
+ common/tls/utls_client.go       |  32 +++++-
+ common/tls/utls_records_test.go | 198 +++++++++++++++++++++++++++++++-
+ common/tls/utls_spec.go         |   3 +-
+ 4 files changed, 237 insertions(+), 5 deletions(-)
+
+diff --git a/common/tls/dial_fallback.go b/common/tls/dial_fallback.go
+index 14cd02610..2e2ae0587 100644
+--- a/common/tls/dial_fallback.go
++++ b/common/tls/dial_fallback.go
+@@ -32,6 +32,12 @@ import (
+ // once more over a new connection, the same one. A cut ClientHello is cut at other places
+ // each time, and a loss is seldom met twice in a row.
+ 
++// tunnelledConn is told that its connection was made inside that of another outbound: what it
++// may do to its own socket it must not do to that connection (utls_client.go).
++type tunnelledConn interface {
++	setTunnelled()
++}
++
+ func (d *defaultDialer) dialFallback(ctx context.Context, destination M.Socksaddr, baseConfig Config) (Conn, error) {
+ 	// Inside the connection of another outbound the socket is not the server's: there is
+ 	// no ClientHello of this client to watch on it, and a forged one would be sent to the
+@@ -97,6 +103,9 @@ func (d *defaultDialer) dialFallback(ctx context.Context, destination M.Socksadd
+ 				fallback.answered(tlsConn.ConnectionState().CipherSuite)
+ 			}
+ 			record(nil)
++			if tunnelled, isTunnelled := tlsConn.(tunnelledConn); tunnel && isTunnelled {
++				tunnelled.setTunnelled()
++			}
+ 			return withReadWait(tlsConn), nil
+ 		}
+ 		// after a failed REALITY verification the connection belongs to the request a browser
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index 28796fc72..2c33dfc9c 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/sagernet/sing/common"
+ 	E "github.com/sagernet/sing/common/exceptions"
+ 	"github.com/sagernet/sing/common/logger"
++	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/sing/common/ntp"
+ 	"github.com/sagernet/sing/service/filemanager"
+ 
+@@ -115,7 +116,7 @@ func (c *UTLSClientConfig) Client(conn net.Conn) (Conn, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &utlsALPNWrapper{utlsConnWrapper{uConn}, c.config.NextProtos, c.noMLKEM}, nil
++	return &utlsALPNWrapper{utlsConnWrapper{uConn, endsWithoutAlert(c.id)}, c.config.NextProtos, c.noMLKEM}, nil
+ }
+ 
+ func (c *UTLSClientConfig) SetSessionIDGenerator(generator func(clientHello []byte, sessionID []byte) error) {
+@@ -157,6 +158,16 @@ func (c *UTLSClientConfig) SetECHConfigList(EncryptedClientHelloConfigList []byt
+ 
+ type utlsConnWrapper struct {
+ 	*utls.UConn
++	// the browser of the hello ends its connections without an alert (endsWithoutAlert), and
++	// the connection below is a socket to the server
++	withoutAlert bool
++}
++
++// setTunnelled: inside the connection of another outbound the half close is the alert. The FIN
++// would be that outbound's: over REALITY its half close is a Close, over WebSocket it cuts the
++// stream of frames, and either way the download ends with the upload.
++func (c *utlsConnWrapper) setTunnelled() {
++	c.withoutAlert = false
+ }
+ 
+ func (c *utlsConnWrapper) ConnectionState() tls.ConnectionState {
+@@ -194,8 +205,25 @@ func (c *utlsConnWrapper) ReaderReplaceable() bool {
+ 	return true
+ }
+ 
++// CloseWrite tells the server that the upload is over. TLS has an alert for it, and a browser
++// that never sends one would be seen to send it on every connection its client's side ended
++// first: the half close is all a proxy knows of the close of an application. For such a hello
++// the FIN of the connection below tells it, which is how that browser ends. A server of Go
++// (Xray, sing-box) takes a FIN between two records for the end as it does the alert; the
++// download goes on. Without a connection that can be half closed, and inside the connection of
++// another outbound (setTunnelled), the alert is sent.
++func (c *utlsConnWrapper) CloseWrite() error {
++	if c.withoutAlert && c.UConn.ConnectionState().HandshakeComplete {
++		if below, canHalfClose := common.Cast[N.WriteCloser](c.NetConn()); canHalfClose {
++			return below.CloseWrite()
++		}
++	}
++	return c.UConn.CloseWrite()
++}
++
++// WriterReplaceable: a CloseWrite of its own has to be found.
+ func (c *utlsConnWrapper) WriterReplaceable() bool {
+-	return true
++	return !c.withoutAlert
+ }
+ 
+ type utlsALPNWrapper struct {
+diff --git a/common/tls/utls_records_test.go b/common/tls/utls_records_test.go
+index c36f0f4ce..0094514f5 100644
+--- a/common/tls/utls_records_test.go
++++ b/common/tls/utls_records_test.go
+@@ -10,6 +10,13 @@ import (
+ 	"testing"
+ 	"time"
+ 
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/dialer"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++
+ 	utls "github.com/metacubex/utls"
+ 	"github.com/stretchr/testify/require"
+ )
+@@ -24,6 +31,15 @@ func (c *recordedConn) Write(b []byte) (int, error) {
+ 	return c.Conn.Write(b)
+ }
+ 
++func (c *recordedConn) Upstream() any {
++	return c.Conn
++}
++
++// withoutHalfClose hides that the connection below can be half closed.
++type withoutHalfClose struct {
++	net.Conn
++}
++
+ // applicationRecords are the lengths of the records of the encrypted part, as their
+ // headers say them.
+ func (c *recordedConn) applicationRecords(t *testing.T) (lengths []int) {
+@@ -41,7 +57,7 @@ func (c *recordedConn) applicationRecords(t *testing.T) (lengths []int) {
+ 
+ // What follows the hello is the browser's as well: the records of an upload are full from
+ // the first one, and a connection behind a hello of the Chrome family ends without an
+-// alert. The half close is told to the server behind every hello.
++// alert. The half close of the library alone is an alert behind every hello.
+ func TestNewUClientRecordsAndEnd(t *testing.T) {
+ 	const (
+ 		fullRecord = 16384 + 1 + 16
+@@ -113,3 +129,183 @@ func TestNewUClientRecordsAndEnd(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// The half close of a connection made with a configuration: behind a hello of the Chrome family
++// no alert is seen, the FIN tells it, and the download goes on after it; behind the others, and
++// where the connection below cannot be half closed, the alert tells it.
++func TestUTLSHalfClose(t *testing.T) {
++	const (
++		alert    = 2 + 1 + 16
++		upload   = 1000
++		download = 300000
++	)
++	certificate := handshakeCertificate(t)
++	for _, test := range []struct {
++		fingerprint string
++		opaque      bool
++		alert       bool
++	}{
++		{fingerprint: "chrome"},
++		{fingerprint: "edge"},
++		{fingerprint: "chrome", opaque: true, alert: true},
++		{fingerprint: "firefox", alert: true},
++		{fingerprint: "safari", alert: true},
++	} {
++		listener, err := net.Listen("tcp", "127.0.0.1:0")
++		require.NoError(t, err)
++		done := make(chan error, 1)
++		go func() {
++			conn, err := listener.Accept()
++			if err != nil {
++				done <- err
++				return
++			}
++			defer conn.Close()
++			conn.SetDeadline(time.Now().Add(10 * time.Second))
++			server := stdtls.Server(conn, &stdtls.Config{Certificates: []stdtls.Certificate{certificate}, MinVersion: stdtls.VersionTLS13})
++			data, err := io.ReadAll(server)
++			if err == nil && len(data) != upload {
++				err = io.ErrUnexpectedEOF
++			}
++			if err == nil {
++				_, err = server.Write(make([]byte, download))
++			}
++			if err == nil {
++				err = server.CloseWrite()
++			}
++			done <- err
++		}()
++		raw, err := net.Dial("tcp", listener.Addr().String())
++		require.NoError(t, err)
++		raw.SetDeadline(time.Now().Add(10 * time.Second))
++		below := &recordedConn{Conn: raw}
++		if test.opaque {
++			below.Conn = &withoutHalfClose{raw}
++		}
++		id, err := uTLSClientHelloID(test.fingerprint)
++		require.NoError(t, err)
++		config := &UTLSClientConfig{ctx: context.Background(), config: &utls.Config{ServerName: "example.org", InsecureSkipVerify: true}, id: id, order: suitesOfFingerprint}
++		conn, err := config.Client(below)
++		require.NoError(t, err)
++		require.NoError(t, conn.HandshakeContext(context.Background()))
++		_, err = conn.Write(make([]byte, upload))
++		require.NoError(t, err)
++		duplex, isDuplex := N.UnwrapWriter(conn).(N.WriteCloser)
++		require.True(t, isDuplex)
++		require.NoError(t, duplex.CloseWrite())
++		received, err := io.ReadAll(conn)
++		require.NoError(t, err)
++		require.Len(t, received, download)
++		require.NoError(t, <-done)
++		require.NoError(t, conn.Close())
++		records := below.applicationRecords(t)
++		require.Equal(t, test.alert, records[len(records)-1] == alert, "%+v: %v", test, records)
++		listener.Close()
++	}
++}
++
++// tunnelOutbound is a detour whose connections end as those over REALITY do: a half close of
++// them is a Close. directTunnelOutbound is a direct outbound, its connection a socket.
++type tunnelOutbound struct {
++	adapter.Outbound
++	dialed *recordedConn
++}
++
++type directTunnelOutbound struct {
++	tunnelOutbound
++}
++
++func (o *directTunnelOutbound) IsEmpty() bool {
++	return false
++}
++
++func (o *directTunnelOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := net.Dial("tcp", destination.String())
++	o.dialed = &recordedConn{Conn: conn}
++	return o.dialed, err
++}
++
++type tunnelConn struct {
++	*recordedConn
++}
++
++func (c tunnelConn) CloseWrite() error {
++	return c.Close()
++}
++
++func (o *tunnelOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
++	conn, err := net.Dial("tcp", destination.String())
++	o.dialed = &recordedConn{Conn: conn}
++	return tunnelConn{o.dialed}, err
++}
++
++// Inside the connection of another outbound the half close is the alert behind every hello: the
++// outbound's own half close would end the download with the upload.
++func TestUTLSHalfCloseThroughDetour(t *testing.T) {
++	const (
++		alert    = 2 + 1 + 16
++		upload   = 1000
++		download = 300000
++	)
++	certificate := handshakeCertificate(t)
++	proxy, direct := &tunnelOutbound{}, &directTunnelOutbound{}
++	outbounds := detourOutbounds{outbounds: map[string]adapter.Outbound{"proxy": proxy, "direct": direct}}
++	for _, test := range []struct {
++		detour string
++		alert  bool
++	}{
++		{"proxy", true},
++		{"direct", false},
++	} {
++		listener, err := net.Listen("tcp", "127.0.0.1:0")
++		require.NoError(t, err)
++		done := make(chan error, 1)
++		go func() {
++			done <- func() error {
++				conn, err := listener.Accept()
++				if err != nil {
++					return err
++				}
++				defer conn.Close()
++				conn.SetDeadline(time.Now().Add(10 * time.Second))
++				server := stdtls.Server(conn, &stdtls.Config{Certificates: []stdtls.Certificate{certificate}, MinVersion: stdtls.VersionTLS13})
++				data, err := io.ReadAll(server)
++				if err != nil {
++					return err
++				}
++				if len(data) != upload {
++					return io.ErrUnexpectedEOF
++				}
++				_, err = server.Write(make([]byte, download))
++				if err != nil {
++					return err
++				}
++				return server.CloseWrite()
++			}()
++		}()
++		config, err := NewClient(context.Background(), log.NewNOPFactory().Logger(), "127.0.0.1", option.OutboundTLSOptions{
++			Enabled: true, ServerName: "example.org", Insecure: true, UTLS: &option.OutboundUTLSOptions{Enabled: true, Fingerprint: "chrome"},
++		})
++		require.NoError(t, err)
++		conn, err := NewDialer(dialer.NewDetour(outbounds, test.detour, false), config).DialTLSContext(context.Background(), M.SocksaddrFromNet(listener.Addr()))
++		require.NoError(t, err)
++		conn.SetDeadline(time.Now().Add(10 * time.Second))
++		_, err = conn.Write(make([]byte, upload))
++		require.NoError(t, err)
++		duplex, isDuplex := N.UnwrapWriter(conn).(N.WriteCloser)
++		require.True(t, isDuplex)
++		require.NoError(t, duplex.CloseWrite())
++		received, err := io.ReadAll(conn)
++		require.NoError(t, err, test.detour)
++		require.Len(t, received, download, test.detour)
++		require.NoError(t, <-done, test.detour)
++		require.NoError(t, conn.Close())
++		dialed := direct.dialed
++		if test.detour == "proxy" {
++			dialed = proxy.dialed
++		}
++		records := dialed.applicationRecords(t)
++		require.Equal(t, test.alert, records[len(records)-1] == alert, "%s: %v", test.detour, records)
++		listener.Close()
++	}
++}
+diff --git a/common/tls/utls_spec.go b/common/tls/utls_spec.go
+index a3781ebca..d348074da 100644
+--- a/common/tls/utls_spec.go
++++ b/common/tls/utls_spec.go
+@@ -94,8 +94,7 @@ func newUClient(conn net.Conn, config *utls.Config, id utls.ClientHelloID, order
+ // 162.0.1 sends the alert on a connection it gives up. The other hellos keep the alert as
+ // well: how Safari ends a connection was not recorded, and randomized is no browser's.
+ //
+-// It is about Close. The half close of a TLS connection (CloseWrite) goes on sending the
+-// alert, by which the server learns that the upload is over; no browser half closes one.
++// Close follows it in the library (CloseNotifyDisabled), the half close in utlsConnWrapper.
+ func endsWithoutAlert(id utls.ClientHelloID) bool {
+ 	switch id.Client {
+ 	case utls.HelloChrome_Auto.Client, utls.HelloEdge_Auto.Client, utls.Hello360_Auto.Client, utls.HelloQQ_Auto.Client:
+-- 
+2.53.0
+

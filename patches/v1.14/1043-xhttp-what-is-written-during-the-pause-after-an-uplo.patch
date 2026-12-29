@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Thu, 24 Dec 2026 23:58:30 +0300
+Subject: [PATCH] xhttp: what is written during the pause after an upload
+ request leaves in the next one
+
+In packet-up mode the uploader took what was pending and waited out
+sc_min_posts_interval_ms (30 ms) with it in hand, as Xray does. What the
+device wrote during that pause went out in the request after, behind a
+pause of its own: a third small write in a row waited twice. Now the
+pause comes first and the request carries all that was written until it
+leaves. Two writes in a row are as before: the first leaves at once, the
+second after the pause.
+
+The least time between two requests, the size of a request and their
+number in flight are unchanged.
+
+Pdk-Feature: xhttp-post-pause
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1043
+---
+ transport/v2rayxhttp/client_test.go       |  8 ++-
+ transport/v2rayxhttp/upload.go            | 61 +++++++++++-----
+ transport/v2rayxhttp/upload_pause_test.go | 84 +++++++++++++++++++++++
+ 3 files changed, 132 insertions(+), 21 deletions(-)
+ create mode 100644 transport/v2rayxhttp/upload_pause_test.go
+
+diff --git a/transport/v2rayxhttp/client_test.go b/transport/v2rayxhttp/client_test.go
+index f285d8584..b5fad992b 100644
+--- a/transport/v2rayxhttp/client_test.go
++++ b/transport/v2rayxhttp/client_test.go
+@@ -272,8 +272,13 @@ func TestXHTTPUploadFailureReleasesWrite(t *testing.T) {
+ 		for _, mode := range []string{modeStreamUp, modePacketUp} {
+ 			t.Run(name+"/"+mode, func(t *testing.T) {
+ 				client, _ := newTestPair(t, option.V2RayXHTTPOptions{Mode: mode}, "h2", configure)
++				var streamError http2.StreamError
+ 				conn, err := client.DialContext(context.Background())
+-				require.NoError(t, err)
++				if err != nil {
++					// The refusal of the upload came before the download had its connection.
++					require.False(t, errors.As(err, &streamError), "HTTP/2 error type escaped: %T", err)
++					return
++				}
+ 				defer conn.Close()
+ 				done := make(chan error, 1)
+ 				go func() {
+@@ -290,7 +295,6 @@ func TestXHTTPUploadFailureReleasesWrite(t *testing.T) {
+ 				case <-time.After(5 * time.Second):
+ 					t.Fatal("write still blocked after the upload failed")
+ 				}
+-				var streamError http2.StreamError
+ 				require.False(t, errors.As(err, &streamError), "HTTP/2 error type escaped: %T", err)
+ 				_, err = conn.Read(make([]byte, 1))
+ 				require.Error(t, err)
+diff --git a/transport/v2rayxhttp/upload.go b/transport/v2rayxhttp/upload.go
+index 014f3ae3d..6ae064e0e 100644
+--- a/transport/v2rayxhttp/upload.go
++++ b/transport/v2rayxhttp/upload.go
+@@ -204,6 +204,17 @@ func (u *uploader) run() {
+ 				return
+ 			}
+ 		}
++		if !u.hasPending() {
++			if closing {
++				return
++			}
++			continue
++		}
++		// The pause since the last request comes before what is pending is taken,
++		// so that a request carries all that was written until it leaves.
++		if !u.waitInterval(lastPost) {
++			return
++		}
+ 		u.access.Lock()
+ 		// The backlog never exceeds the request size, so all of it fits in one
+ 		// request and is handed over without a copy.
+@@ -217,27 +228,9 @@ func (u *uploader) run() {
+ 		}
+ 		u.access.Unlock()
+ 		if len(data) == 0 {
+-			if closing {
+-				return
+-			}
+-			continue
++			continue // interrupted during the pause
+ 		}
+ 		notify(u.writable)
+-		// As with Xray, a range that starts at zero means no waiting at all.
+-		if interval := u.client.up.minPostsIntervalMs.rand(); interval > 0 && u.client.up.minPostsIntervalMs.from > 0 {
+-			wait := time.Duration(interval)*time.Millisecond - time.Since(lastPost)
+-			if wait > 0 {
+-				timer := time.NewTimer(wait)
+-				select {
+-				case <-timer.C:
+-				case <-u.done:
+-					timer.Stop()
+-					u.inFlight.Add(-1)
+-					u.inFlightSize.Add(-int64(len(data)))
+-					return
+-				}
+-			}
+-		}
+ 		lastPost = time.Now()
+ 		client, err := u.nextClient()
+ 		if err != nil {
+@@ -259,6 +252,36 @@ func (u *uploader) run() {
+ 	}
+ }
+ 
++func (u *uploader) hasPending() bool {
++	u.access.Lock()
++	defer u.access.Unlock()
++	return len(u.pending) > 0
++}
++
++// waitInterval waits out what is left of the pause after the last request and
++// tells whether the uploader goes on. The writes of the session go on meanwhile:
++// Xray takes what is pending first and pauses then, so that a third small write
++// waits for a pause of its own.
++func (u *uploader) waitInterval(lastPost time.Time) bool {
++	interval := &u.client.up.minPostsIntervalMs
++	// As with Xray, a range that starts at zero means no waiting at all.
++	if interval.from <= 0 {
++		return true
++	}
++	wait := time.Duration(interval.rand())*time.Millisecond - time.Since(lastPost)
++	if wait <= 0 {
++		return true
++	}
++	timer := time.NewTimer(wait)
++	defer timer.Stop()
++	select {
++	case <-timer.C:
++		return true
++	case <-u.done:
++		return false
++	}
++}
++
+ // nextClient returns the client for the next upload with one running count
+ // for that upload: the current one while it has request budget, otherwise a
+ // new one from the pool, which becomes current.
+diff --git a/transport/v2rayxhttp/upload_pause_test.go b/transport/v2rayxhttp/upload_pause_test.go
+new file mode 100644
+index 000000000..8e2707f4f
+--- /dev/null
++++ b/transport/v2rayxhttp/upload_pause_test.go
+@@ -0,0 +1,84 @@
++package v2rayxhttp
++
++import (
++	"context"
++	"io"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/option"
++
++	"github.com/stretchr/testify/require"
++)
++
++// Small writes of one session during the pause after a request leave together in
++// the next one: not the first of them alone and the others a pause later.
++func TestXHTTPPostCollectsDuringThePause(t *testing.T) {
++	const interval = 400
++	options := option.V2RayXHTTPOptions{Mode: modePacketUp}
++	options.ScMinPostsIntervalMs = xrange(interval, interval)
++	client, server := newTestPair(t, options, "h2", nil)
++	conn, err := client.DialContext(context.Background())
++	require.NoError(t, err)
++	defer conn.Close()
++	start := time.Now()
++	_, err = conn.Write([]byte("a"))
++	require.NoError(t, err)
++	require.Eventually(t, func() bool { return server.requestCount("packet") == 1 }, 5*time.Second, time.Millisecond)
++	for _, piece := range []string{"b", "c", "d"} {
++		_, err = conn.Write([]byte(piece))
++		require.NoError(t, err)
++		time.Sleep(20 * time.Millisecond)
++	}
++	received := make([]byte, 4)
++	_, err = io.ReadFull(conn, received)
++	require.NoError(t, err)
++	require.Equal(t, "abcd", string(received))
++	require.Equal(t, 2, server.requestCount("packet"))
++	require.GreaterOrEqual(t, time.Since(start), interval*time.Millisecond, "the pause between two requests")
++}
++
++// Requests keep the pause between them, whenever a write comes.
++func TestXHTTPPostPauseIsKept(t *testing.T) {
++	const interval = 50
++	options := option.V2RayXHTTPOptions{Mode: modePacketUp}
++	options.ScMinPostsIntervalMs = xrange(interval, interval)
++	client, server := newTestPair(t, options, "h2", nil)
++	conn, err := client.DialContext(context.Background())
++	require.NoError(t, err)
++	defer conn.Close()
++	go io.Copy(io.Discard, conn)
++	start := time.Now()
++	var written int64
++	for time.Since(start) < time.Second {
++		_, err = conn.Write([]byte("x"))
++		require.NoError(t, err)
++		written++
++		time.Sleep(time.Duration(written%7) * time.Millisecond)
++	}
++	require.Eventually(t, func() bool { return server.received.Load() == written }, 5*time.Second, time.Millisecond)
++	most := int(time.Since(start).Milliseconds()/interval) + 1
++	require.LessOrEqual(t, server.requestCount("packet"), most)
++}
++
++// A session closed during the pause still sends what was written before.
++func TestXHTTPCloseDuringThePause(t *testing.T) {
++	options := option.V2RayXHTTPOptions{Mode: modePacketUp}
++	options.ScMinPostsIntervalMs = xrange(200, 200)
++	client, server := newTestPair(t, options, "h2", nil)
++	conn, err := client.DialContext(context.Background())
++	require.NoError(t, err)
++	_, err = conn.Write([]byte("first"))
++	require.NoError(t, err)
++	require.Eventually(t, func() bool { return server.received.Load() == 5 }, 5*time.Second, time.Millisecond)
++	_, err = conn.Write([]byte("last"))
++	require.NoError(t, err)
++	require.NoError(t, conn.Close())
++	require.Eventually(t, func() bool { return server.received.Load() == 9 }, 5*time.Second, time.Millisecond)
++	uploader := conn.(*session).packetUpload
++	select {
++	case <-uploader.finished:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the uploader goes on after the end of its session")
++	}
++}
+-- 
+2.53.0
+

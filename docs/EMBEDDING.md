@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r36 (not released yet; fork `837b71f36c87`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r36 (not released yet; fork `f02aa603c250`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -134,6 +134,7 @@ How the program reaches them, which decides how a change shows up:
   (1034). `adapter.OutboundChooser.ChooseOutbound` gets a context with the metadata of the connection
   (`adapter.ContextFrom`). With `udp_test` the UDP of a device can go by another member than its TCP, while the UDP
   of its own does not get through (1035).
+  The rest of r36 changes what a program sees at its connections and in the Clash API: [below](#by-behaviour-since-r36).
 - **By behaviour** of an object sing-box made: the metadata of a rule set no rule uses (a list of a
   rule that is off) stays when its rules are dropped (0402; upstream drops both since 1.14.5), and
   podkop-exp reads it for its firewall. A change still builds; the embedder test (0802) fails.
@@ -201,6 +202,31 @@ How the program reaches them, which decides how a change shows up:
   can be closed where they stood still before: after 30 s without a sign of life of an SSH server, and an
   unread NaiveProxy download when the others need its room.
 
+### By behaviour, since r36
+
+- **A reload of a box**: nothing changes for a program that closes one box and starts the next itself; what 1047 changes is the
+  command `sing-box run`.
+- **Hysteria2 with `io_mode`** (1051 to 1053): empty is the way of r35. In `one` the goroutine of the QUIC connection reads and
+  writes the TCP socket of the client itself, so while a transfer runs the goroutines of its copy sleep, and a program that wraps
+  the client's connection in a type of its own, one that hides the socket, gets the ordinary copy (as with `loop`). The counters of
+  `adapter.ConnectionTracker` and of the groups are called as before. An unknown word fails `box.New` (`UpdateOutbounds`) for that
+  outbound. It works on Linux only and is passed over in silence with a realm, with `obfs` and a `max_packet_size` above 1452,
+  and with a `detour`.
+- **TLS clients with a fingerprint** (1040, 1044, 1045): one call of the read waiter of a connection (`N.ReadWaiter`, by which the copy
+  loop reads) can bring the data of several records, up to the size of its buffer; `Read` is as before. Behind a hello of the Chrome family `Close` sends no close_notify, and `CloseWrite` closes the sending side of
+  the TCP connection below in its place. A test server that waits for the alert sees the end of the connection only.
+- **A TLS 1.2 server that asks for a new handshake** (1042) ends its connection with an error in place of a panic. The cure is in the uTLS
+  copy, so it reaches a program only with the new `replace` line.
+- **Sockets** (1048): the UDP sockets of listeners and of outbounds ask for a receive buffer of 2 MiB (`SO_RCVBUFFORCE`, without
+  CAP_NET_ADMIN what `net.core.rmem_max` allows). It is a limit; what the kernel counts as socket memory (`udp_mem`, which the
+  memory guard reads) grows only with packets that wait.
+- **BBR** of the QUIC copies has three corrections (1039). They reach every Hysteria2 client without a set speed and TUIC with `bbr`,
+  and also a server that a program runs with these packages.
+- **`adapter.QUICStats`** has two more fields, `PacketsDropped` and `DatagramsDropped` (1049), and the loss of a member over QUIC
+  leaves out what the connection dropped itself (1050).
+- **One processor** (1058): with one slot of Go (`GOMAXPROCS` 1) copies wait in the network once in a millisecond at the most. The engine
+  notices a changed number of slots by itself.
+
 ### A test of one member
 
 `TestMember` finds the group that holds the outbound, itself or through a group in it; for the tag of a group
@@ -242,6 +268,7 @@ by its `engine.Check`):
 | `tls.utls.cipher_order` (`aes_first`, `chacha20_first`; written only when the settings ask for it; `auto` acts on REALITY since r34 with the fingerprint fallback, since r35 always) | 0904, 1001 | r31 |
 | `tls.utls.fingerprint` `edge159` (from a link's `fp=edge159`) | 0915 | r34 |
 | `experimental.tor_unrestricted` (from podkop-exp 0.8.29 on) | 1012 | r35 |
+| hysteria2 `io_mode` (`off`, `batch`, `loop`, `one`; empty is `off`; from podkop-exp 0.8.30 on, which writes `one` unless its settings say otherwise) | 1051 | r36 |
 | selector `interrupt_exist_connections` (upstream's option; a server chosen by hand takes the open connections) | — | podkop-exp 0.8.25 |
 
 Through the links it reads (and the Xray JSON it turns into links), podkop-exp also relies on the
@@ -249,7 +276,8 @@ outbounds the decoder makes: the transport `xhttp` (0306, r11), VLESS `encryptio
 `finalmask` (0701, r28), `tls.certificate_sha256` (0102, r28), `tls.certificate_server_name`
 (0702, r28) and the `sb.*` parameters of the decoder (0307). Since r35 a VMess link that names no packet
 encoding gives `packet_encoding: "xudp"` (1009), and a NaiveProxy link an `insecure_concurrency` of 4 at
-most, with a warning (1014). That dialect is
+most, with a warning (1014). A link cannot set `io_mode` (r36): `sb.io_mode` is an error of the decoder ("is not for a link to
+set"), so the program writes the option itself, behind the decoder. That dialect is
 [LINKS.md](LINKS.md). The service type `podkop-bittorrent` in its configurations is podkop-exp's
 own, registered through the registries of `box.Context`; the engine knows nothing of it.
 
@@ -312,7 +340,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.11-pdk-r36`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.11-pdk-837b71f36c87`) and reads both up to `-pdk-`.
+(`1.14.11-pdk-f02aa603c250`) and reads both up to `-pdk-`.
 
 ## Clash API
 
@@ -332,7 +360,9 @@ group that holds it acts on it. Since r35 (1019) a failed `GET /proxies/{name}/d
 a result takes nothing away by itself: at rest the group tests the member with its own URLs, and while
 its rounds run they do. So a dead server is without a result up to about 30 s after the answer, and one
 that only the URL of the client does not reach keeps its own. The answer to the request is the same.
-`GET /group/{name}/delay` is as before.
+`GET /group/{name}/delay` is as before. Since r36 (1049) `/proxies` has `quic` for a hysteria2 or tuic outbound that has a
+connection: `connection` (another number with each new connection), `received`, `missing`, `dropped`, `datagramsDropped` and
+`rtt` (ms); an outbound without a connection has no `quic`.
 
 ## Build profile
 
@@ -347,15 +377,17 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   most of its packages with.
 - **GODEBUG** `multipathtcp=0,tlssha1=1`: the package sets `runtime.godebugDefault` with `-X`,
   podkop-exp has a `godebug` block in its `go.mod`.
-- **The `replace` lines** of the fork's `go.mod` (sing-vmess, quic-go and sing-quic of
-  podkop-net/FiyeroT, since r35 in new versions; since r35 also cronet-go, `github.com/sagernet/cronet-go =>
+- **The `replace` lines** of the fork's `go.mod` (sing-vmess `v0.2.9-pdk.6`, quic-go `v0.61.0-sing-box-mod.16-pdk.4` and
+  sing-quic `v0.7.2-pdk.7` of podkop-net/FiyeroT, in new versions since r36 (1039); since r35 also cronet-go, `github.com/sagernet/cronet-go =>
   github.com/podkop-net/cronet-go v0.0.0-pdk.1` (0002), which a program needs only when it builds NaiveProxy
   (`with_naive_outbound`): without the line that build ends with `unknown field StreamReceiveWindow`, and
   the modules `cronet-go/all` and `cronet-go/lib/…` stay upstream's; since r34 also uTLS,
   `github.com/metacubex/utls =>
-  github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2` (0002), and x/crypto, `golang.org/x/crypto =>
+  github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3` (0002, this version since r36: 1039), and x/crypto, `golang.org/x/crypto =>
   github.com/podkop-net/crypto v0.57.0-pdk.3` (0002)): a replace counts only in the main module, so
   the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
+  With the line of r35 for quic-go (`pdk.3`), sing-quic (`pdk.6`) or uTLS (`pdk.2`) the program does not build with r36; with that of
+  sing-vmess (`v0.2.9-pdk.5`) it builds, and one Vision connection in 256 still breaks (1039).
   With the sing-vmess line of r34 (`v0.2.9-pdk.4`) the padding of Vision and of VMess is old memory of the
   program, sent to the server (changelog of r35).
   Without the uTLS line the program builds stock uTLS, whose `firefox` fails against a server that

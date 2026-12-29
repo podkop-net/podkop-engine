@@ -185,6 +185,43 @@ hardware AES the cipher matters most: MT7621 (r11, 50 MB) gave 1.9 MB/s with `ut
 and `edge` offer ChaCha20 first on such a CPU, since r35 `firefox` too and all of them with REALITY:
 [cipher order](#cipher-order-of-chrome-and-edge).
 
+### io_mode of hysteria2
+
+```json
+{ "type": "hysteria2", "tag": "home", "server": "example.com", "server_port": 443, "io_mode": "one", … }
+```
+
+Chooses how many goroutines the data of a connection passes. Each hand-over between two of them can wake another thread, and
+on a small router with several cores that costs more than the work itself. Since r36:
+
+| `io_mode` | What it does |
+|---|---|
+| `off`, or not set | the way of r35: every step has a goroutine of its own |
+| `batch` | the same goroutines, but they hand over many packets at a time |
+| `loop` | the goroutine of the QUIC connection also reads and writes the UDP socket |
+| `one` | as `loop`, and it also moves the data to and from the TCP socket of the device where it can |
+
+`one` is the mode that was measured on routers, against r35: an MT7621 downloads at 8.1 in place of 3.9 MB/s; a Filogic 830
+moves an upload beside a download at 35 in place of 17.5 MB/s and answers a small question beside them after 31 in place of 42 ms;
+a Filogic 820 with a line of 100 Mbit/s spends 15 % less of its processor on a download. **On that router a small question beside an
+upload and a download at once waits longer, 69 in place of 62 ms**, and so do the packets of a call (67 against 62 ms, but
+fewer are lost). All the figures and what else is worse: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
+
+- The data of a connection is the same in every mode. Above `off` a packet may leave up to 2.5 ms later, together with the next ones.
+- It works on Linux, with port hopping (`server_ports`) and `obfs` too. It has no effect with `realm`, with a `max_packet_size` of `obfs`
+  above 1452, and for a server that is reached through another outbound (`detour`); these go the way of `off`.
+- Where the device's side of a connection is not a plain TCP socket (an inbound with TLS), `one` copies the data as `loop` does. `tproxy` and
+  `mixed` have a plain one.
+- A link cannot set it (`sb.io_mode` is refused with a message): it is about this device, not about the server. podkop-exp
+  sets `one` from 0.8.30 on and has a setting for it. In podkop 0.7 only a server written as JSON (Outbound Config) can have it. Releases
+  before r36 and other builds of sing-box refuse a configuration with the option.
+- The outbounds `tuic` and `hysteria` do not have the option.
+
+Whether a router keeps up shows in `/proxies` of the Clash API: since r36 a hysteria2 or tuic outbound with a connection has
+`"quic": {"connection", "received", "missing", "dropped", "datagramsDropped", "rtt"}`. `missing` are the server's packets that did not come,
+`dropped` and `datagramsDropped` those that came and were thrown away here because the engine was behind. In `loop` and `one` the engine
+has no queue for packets, so `dropped` stays 0 there: packets wait in the socket.
+
 ### VLESS Encryption
 
 `encryption` of a vless outbound is the client side of Xray's VLESS Encryption (ML-KEM-768 and
@@ -254,6 +291,8 @@ Chrome does; the shuffle of uTLS, which Xray-core and stock sing-box use, puts t
 from a copy in which `firefox` completes with a server that picks its P-256 key share and `safari` with a
 server that sends its certificate's OCSP and SCT in BoringSSL's order (r34). Chrome offers ML-DSA
 signatures, which uTLS cannot verify: a server with only an ML-DSA certificate fails the handshake.
+Since r36 an upload begins with full TLS records, as with every browser, and behind the hellos of the Chrome family (`chrome`,
+`edge159`, `edge`) a connection ends without the TLS message that Chrome does not send; `firefox`, `safari` and `randomized` send it.
 
 ### uTLS fingerprint fallback
 
@@ -712,7 +751,8 @@ from then, and a member that fails one leaves the balance. A member that passed 
 no member is in it.
 
 `loss_url` should serve 1 MiB or more. The probe counts the lost segments of its own TCP connection
-(packet socket, root). A hysteria2 or tuic member is counted by its QUIC packets (since r27) when
+(packet socket, root). A hysteria2 or tuic member is counted by its QUIC packets (since r27; since r36 without those that
+the engine threw away itself because the router was too slow) when
 `loss_url` takes a `bytes` parameter or HTTP Range; otherwise it goes by delay, as a member over a
 multiplexed transport does. The Clash API `/proxies` shows `mode`, `balance` and each member's `loss`
 over 1–24 hours. Since r24.
@@ -913,7 +953,7 @@ The last line of `sing-box version` (since r11) names what this build adds that 
 script may depend on: `urltest.fallbacks` and `urltest.download_url` (the options since r10),
 `transport.xhttp`, `tools.decode-link`, since r13 `tls.utls-fallback`, and since r28
 `dialer.finalmask`, `tls.certificate_sha256` and `tls.certificate_server_name`. A name is never removed
-and never changes its meaning; podkop does not write an option whose name is missing. r35 and r36 add no name. Options
+and never changes its meaning; podkop does not write an option whose name is missing. r35 and r36 add no name (`io_mode` of hysteria2 is told by the version). Options
 without a name are told by the version (`-pdk-rN`).
 
 Neither package has the API service. `podkop-engine` also has no `sing-box tools networkquality`,
@@ -929,6 +969,10 @@ In short; details in [CHANGELOG.md](../CHANGELOG.md) and [PATCHES.md](PATCHES.md
   draws it (r34).
 - A CPU without AES instructions: the fingerprints of Chrome, Edge and Firefox put ChaCha20-Poly1305 first,
   with TLS and with REALITY (r35).
+- Downloads over TLS, REALITY, WebSocket and XHTTP reach the device in fewer, larger writes: less processor time for each MB, the
+  most on routers whose processor is the limit ([figures](BENCHMARKS.md#the-protocols-over-tcp); r36).
+- UDP: the sockets of `tproxy` and of the outbounds hold a burst of some 460 packets in place of 39 (r36).
+- `sing-box run`: a SIGHUP with a configuration that does not start keeps the old one running (r36).
 - 32-bit MIPS: ChaCha20 and Poly1305 of x/crypto are faster (ChaCha20-Poly1305 on an MT7621: 35.1
   MB/s with the mipsle assembly against 13.4 with Go code); with ChaCha20 first for REALITY, r34
   moved REALITY, XHTTP and Hysteria2 on an MT7621 at 29–75 % less engine CPU a GB than r33.

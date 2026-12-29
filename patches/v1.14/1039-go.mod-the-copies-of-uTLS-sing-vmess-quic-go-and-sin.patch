@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Tue, 29 Dec 2026 11:10:31 +0300
+Subject: [PATCH] go.mod: the copies of uTLS, sing-vmess, quic-go and sing-quic
+ for r36
+
+The patches from 1040 on need what these versions add, so they come first. The replace lines are those of 0002; the
+versions of the originals that they stand on did not change. What comes with the copies themselves, without a patch here
+that says so:
+
+uTLS v1.9.0-alpha.1-pdk.3:
+  - A connection takes the buffer for the records of TLS for the moment of a read and waits without one. It kept 18 KiB
+    for its whole life after its first data. On Linux, with a socket below the connection.
+  - A TLS 1.2 server that asks for a new handshake is refused (1042 has the test).
+
+sing-vmess v0.2.9-pdk.6, mostly for Vision:
+  - Two faults that broke one connection in 256 are gone. One came when a server had cut a record of the inner connection
+    in two; the other when one write was so large, 8171 bytes, that it made several padded blocks, and showed as "bad
+    record MAC" at the site.
+  - The padding of an upload ends at the end of a record of the inner connection, as with Xray 26.12.22. What follows it
+    looks like a row of TLS records on the wire again.
+  - A connection that waits holds no buffer, also before the first answer of the server.
+
+quic-go v0.61.0-sing-box-mod.16-pdk.4: the work of a client connection on fewer goroutines (Config.IOMode, 1051 to 1053)
+and the counts of what was thrown away on this side (1049). The new ways are taken only by a connection that names a
+mode. In every mode a stream that was reset while a write waited does not stay in its connection any more.
+
+sing-quic v0.7.2-pdk.7: the clients of Hysteria2 with an IOMode, port hopping, Salamander and Gecko included, and three
+corrections of BBR. The latter hold for everything that sends with this BBR: Hysteria2 without a set speed, in every mode,
+as a client and as a server, and TUIC with "bbr".
+  - Uploads in pieces that do not fill the line made BBR forget how fast the line is, and a single loss then took its
+    place: now and then a row of small uploads was slow for seconds.
+  - BBR stops sending for 200 ms every ten seconds to look at the path. It does not when it has just seen it.
+  - An upload keeps less of a queue in front of the line, so a small question beside it is answered sooner. On an emulated
+    line of 100 Mbit/s with 30 ms half of the answers came after 33 ms with it and after 52 without (r35 41); on a
+    Filogic 820 router with its port at 100 Mbit/s after 35 ms, with r35 after 52. Both with io_mode one.
+
+test/go.mod names the same copies.
+
+Pdk-Feature: gomod
+Pdk-Zone: other
+Pdk-Layer: 10
+Pdk-Patch: 1039
+---
+ go.mod      | 19 ++++++++++++-------
+ go.sum      | 16 ++++++++--------
+ test/go.mod |  8 ++++----
+ test/go.sum | 16 ++++++++--------
+ 4 files changed, 32 insertions(+), 27 deletions(-)
+
+diff --git a/go.mod b/go.mod
+index ffc6262e2..f41011058 100644
+--- a/go.mod
++++ b/go.mod
+@@ -192,20 +192,25 @@ require (
+ 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
+ )
+ 
+-replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5
++// Vision: the copy loop reads the connection itself, a connection that waits holds no buffer, and the padding ends where
++// the server looks for its end
++replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.6
+ 
+ // Chrome's QUIC ClientHello in the order of the CPU: ChaCha20 first without AES hardware, as Chrome
+-// does; the count of the peer's packets of a connection (ConnectionStats)
+-replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
++// does; the count of the peer's packets of a connection, and of those thrown away on this side (ConnectionStats); the work
++// of a client connection on fewer goroutines (Config.IOMode)
++replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4
+ 
+ // the statistics of the current QUIC connection of a hysteria2 or tuic client; the port mapping of a
+-// realm left out of a build with podkop_slim
+-replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.6
++// realm left out of a build with podkop_slim; hysteria2 clients with an IOMode; BBR with uploads in pieces and with less of
++// a queue in front of the line
++replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.7
+ 
+ // a private key for every classical key share of a ClientHello (Firefox completes the handshake
+ // with a server that picks its P-256 share), the server's Certificate hashed as received (a server
+-// that sends signed_certificate_timestamp before status_request is verified)
+-replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2
++// that sends signed_certificate_timestamp before status_request is verified); a server that asks for a new handshake is
++// refused; a read of all the records that are there, with a buffer for the moment of the read; a close without an alert
++replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3
+ 
+ // 32-bit MIPS only: Poly1305 on 26-bit limbs (one 32 x 32 -> 64-bit multiply per product) and a
+ // ChaCha20 quarter round the compiler inlines, and on mipsle the assembly of both from Go CL 585755
+diff --git a/go.sum b/go.sum
+index 15ff9f0ad..f4339bbca 100644
+--- a/go.sum
++++ b/go.sum
+@@ -10,8 +10,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
+ filippo.io/hpke v0.4.0 h1:p575VVQ6ted4pL+it6M00V/f2qTZITO0zgmdKCkd5+A=
+ filippo.io/hpke v0.4.0/go.mod h1:EmAN849/P3qdeK+PCMkDpDm83vRHM5cDipBJ8xbQLVY=
+ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
+-github.com/FiyeroT/sing-vmess v0.2.9-pdk.5 h1:ovztZR4QruTbyR4A6OPEA0ux/AGHrJKdowOhXdmrIuI=
+-github.com/FiyeroT/sing-vmess v0.2.9-pdk.5/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.6 h1:UbfyzI07ejO/IarfFovJSGI6HlO18bryONFi3be6MbQ=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.6/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
+ github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
+ github.com/RyuaNerin/go-krypto v1.3.0/go.mod h1:9R9TU936laAIqAmjcHo/LsaXYOZlymudOAxjaBf62UM=
+ github.com/RyuaNerin/testingutil v0.1.0 h1:IYT6JL57RV3U2ml3dLHZsVtPOP6yNK7WUVdzzlpNrss=
+@@ -224,12 +224,12 @@ github.com/podkop-net/cronet-go v0.0.0-pdk.1 h1:DDi17+J69SuHCC1XuRXHml7uz2wujEa6
+ github.com/podkop-net/cronet-go v0.0.0-pdk.1/go.mod h1:AvxQMXY0QF4aJPiDbR7LR7NMGi4xiPWSZEgnWYIwJHU=
+ github.com/podkop-net/crypto v0.57.0-pdk.3 h1:PzDeE+NwqRR5gCfpEFGkyybbEQku+Ifr0Pb9XUxFPMg=
+ github.com/podkop-net/crypto v0.57.0-pdk.3/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
+-github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
+-github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
+-github.com/podkop-net/sing-quic v0.7.2-pdk.6 h1:QHeox+wMglqpiPDmBndUwDc32/v6Zv5OKNOt5VYeMas=
+-github.com/podkop-net/sing-quic v0.7.2-pdk.6/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
+-github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2 h1:bDiuT0JGdJTjgauito/XesAdvTMeDqEHWn0ds352oJE=
+-github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4 h1:m7MgriBjJErc6bGxlYxHb+Nf4EC0Cup1oRFBCuf8GZs=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
++github.com/podkop-net/sing-quic v0.7.2-pdk.7 h1:9xUxCwXzFEYw5rzOslhn2dIXmAkXA3/kH1XIH7rO7Rk=
++github.com/podkop-net/sing-quic v0.7.2-pdk.7/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
++github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3 h1:V3HAyaES4lqACEOeftkCy5Ua3f8nwrXXGKbGT08X3Fc=
++github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
+ github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
+ github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
+ github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
+diff --git a/test/go.mod b/test/go.mod
+index 65b68f522..bbc74c27a 100644
+--- a/test/go.mod
++++ b/test/go.mod
+@@ -8,13 +8,13 @@ replace github.com/sagernet/sing-box => ../
+ 
+ // The modules sing-box is built with here (../go.mod says what for): Go reads the replaces of the main module
+ // alone, which is this one in the tests. Kept equal to those of ../go.mod.
+-replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5
++replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.6
+ 
+-replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3
++replace github.com/sagernet/quic-go => github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4
+ 
+-replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.6
++replace github.com/sagernet/sing-quic => github.com/podkop-net/sing-quic v0.7.2-pdk.7
+ 
+-replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2
++replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3
+ 
+ replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3
+ 
+diff --git a/test/go.sum b/test/go.sum
+index c9daacb48..7a29275d6 100644
+--- a/test/go.sum
++++ b/test/go.sum
+@@ -6,8 +6,8 @@ filippo.io/edwards25519 v1.2.0/go.mod h1:xzAOLCNug/yB62zG1bQ8uziwrIqIuxhctzJT18Q
+ github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1 h1:UQHMgLO+TxOElx5B5HZ4hJQsoJ/PvUvKRhJHDQXO8P8=
+ github.com/Azure/go-ansiterm v0.0.0-20210617225240-d185dfc1b5a1/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
+ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
+-github.com/FiyeroT/sing-vmess v0.2.9-pdk.5 h1:ovztZR4QruTbyR4A6OPEA0ux/AGHrJKdowOhXdmrIuI=
+-github.com/FiyeroT/sing-vmess v0.2.9-pdk.5/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.6 h1:UbfyzI07ejO/IarfFovJSGI6HlO18bryONFi3be6MbQ=
++github.com/FiyeroT/sing-vmess v0.2.9-pdk.6/go.mod h1:p4DQwEZY8sZpWWaHhff7wNKnJ9rWQ/k3++We/SEkoI4=
+ github.com/Microsoft/go-winio v0.6.1 h1:9/kr64B9VUZrLm5YYwbGtUJnMgqWVOdUAXu6Migciow=
+ github.com/Microsoft/go-winio v0.6.1/go.mod h1:LRdKpFKfdobln8UmuiYcKPot9D2v6svN5+sAH+4kjUM=
+ github.com/RyuaNerin/go-krypto v1.3.0 h1:smavTzSMAx8iuVlGb4pEwl9MD2qicqMzuXR2QWp2/Pg=
+@@ -238,12 +238,12 @@ github.com/podkop-net/cronet-go v0.0.0-pdk.1 h1:DDi17+J69SuHCC1XuRXHml7uz2wujEa6
+ github.com/podkop-net/cronet-go v0.0.0-pdk.1/go.mod h1:AvxQMXY0QF4aJPiDbR7LR7NMGi4xiPWSZEgnWYIwJHU=
+ github.com/podkop-net/crypto v0.57.0-pdk.3 h1:PzDeE+NwqRR5gCfpEFGkyybbEQku+Ifr0Pb9XUxFPMg=
+ github.com/podkop-net/crypto v0.57.0-pdk.3/go.mod h1:Fdz0i5U6CoizGwLda9DttjSk6qlZo25zYNtR+ycvuZA=
+-github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3 h1:FVrZWD4Xzr4AABsI2TGAdJPivfoFAe/X7bphGGJOuRE=
+-github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.3/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
+-github.com/podkop-net/sing-quic v0.7.2-pdk.6 h1:QHeox+wMglqpiPDmBndUwDc32/v6Zv5OKNOt5VYeMas=
+-github.com/podkop-net/sing-quic v0.7.2-pdk.6/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
+-github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2 h1:bDiuT0JGdJTjgauito/XesAdvTMeDqEHWn0ds352oJE=
+-github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4 h1:m7MgriBjJErc6bGxlYxHb+Nf4EC0Cup1oRFBCuf8GZs=
++github.com/podkop-net/quic-go v0.61.0-sing-box-mod.16-pdk.4/go.mod h1:hmLC8GJPp+BrpBgrgJnacvI4fZGIhasuy1ROJJ8GR4E=
++github.com/podkop-net/sing-quic v0.7.2-pdk.7 h1:9xUxCwXzFEYw5rzOslhn2dIXmAkXA3/kH1XIH7rO7Rk=
++github.com/podkop-net/sing-quic v0.7.2-pdk.7/go.mod h1:UosVu7aIq9mn6AFJrMRXLkAYDTF+W/iYXDsr9fJ4Xe4=
++github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3 h1:V3HAyaES4lqACEOeftkCy5Ua3f8nwrXXGKbGT08X3Fc=
++github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3/go.mod h1:kncGGVhFaoGn5M3pFe3SXhZCzsbCJayNOH4UEqTKTko=
+ github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
+ github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
+ github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
+-- 
+2.53.0
+

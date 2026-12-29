@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 01:59:42 +0300
+Subject: [PATCH] urltest: what the QUIC connection threw away itself is not
+ the loss of the server
+
+The loss test of a member over QUIC takes the packet numbers that did not come
+for lost on the path. Packets that came and found the connection's queue full
+are among them: on an OpenWrt machine with one processor a download through
+Hysteria2 lost 3.5 to 6.5 % of the server's packets there and nothing on the path,
+so a test beside a download counted a good server as a lossy one.
+
+They count as come now (ConnectionStats.PacketsDropped). Drops of the system's
+receive buffers were known already: a test beside them is not counted.
+
+Pdk-Feature: urltest-quic-drops
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1050
+---
+ common/urltest/loss_quic.go      |  7 +++++++
+ common/urltest/loss_quic_test.go | 31 +++++++++++++++++++++++++++++--
+ 2 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/common/urltest/loss_quic.go b/common/urltest/loss_quic.go
+index c8be2141c..b3617e44b 100644
+--- a/common/urltest/loss_quic.go
++++ b/common/urltest/loss_quic.go
+@@ -169,6 +169,13 @@ func LossProbeQUIC(ctx context.Context, link string, size int64, detour N.Dialer
+ 	if after.PeerPacketsMissing > before.PeerPacketsMissing {
+ 		lost = after.PeerPacketsMissing - before.PeerPacketsMissing
+ 	}
++	// a packet that came and found the queue of the connection full is missing as well, but the
++	// path brought it: a download beside the probe on a slow router drops some packets in a
++	// hundred there
++	if after.PacketsDropped > before.PacketsDropped {
++		dropped := min(after.PacketsDropped-before.PacketsDropped, lost)
++		came, lost = came+dropped, lost-dropped
++	}
+ 	// the connection carried more than the probe (the member in use): as many packets as the probe
+ 	// took, at the share the connection lost, or one busy probe would outweigh the rest of a window
+ 	// of hours (lossMinSegments of the group)
+diff --git a/common/urltest/loss_quic_test.go b/common/urltest/loss_quic_test.go
+index 1362119c9..7ee54c7a3 100644
+--- a/common/urltest/loss_quic_test.go
++++ b/common/urltest/loss_quic_test.go
+@@ -32,8 +32,10 @@ func (s *quicCounterStub) QUICStats() (adapter.QUICStats, bool) {
+ 	if s.none {
+ 		return adapter.QUICStats{}, false
+ 	}
+-	return adapter.QUICStats{Connection: s.connection.Load(), PeerPacketsReceived: s.received.Load(),
+-		PeerPacketsMissing: s.missing.Load(), MinRTT: 7 * time.Millisecond}, true
++	return adapter.QUICStats{
++		Connection: s.connection.Load(), PeerPacketsReceived: s.received.Load(),
++		PeerPacketsMissing: s.missing.Load(), MinRTT: 7 * time.Millisecond,
++	}, true
+ }
+ 
+ func plainDialer() DialerFunc {
+@@ -86,6 +88,31 @@ func TestLossProbeQUICWindows(t *testing.T) {
+ 	require.Equal(t, 7*time.Millisecond, sample.RTT)
+ }
+ 
++// droppingCounter is a counter whose connection threw some of its missing packets away itself.
++type droppingCounter struct {
++	*quicCounterStub
++	of uint64 // every of-th
++}
++
++func (c *droppingCounter) QUICStats() (adapter.QUICStats, bool) {
++	stats, active := c.quicCounterStub.QUICStats()
++	stats.PacketsDropped = stats.PeerPacketsMissing / c.of
++	return stats, active
++}
++
++// What came and was dropped on this side is not the loss of the path: it counts as come.
++func TestLossProbeQUICDropped(t *testing.T) {
++	windows := (LossProbeSmall + probesock.Window - 1) / probesock.Window
++	for _, of := range []uint64{1, 2} {
++		counter := &droppingCounter{&quicCounterStub{}, of}
++		server, _ := rangeServer(t, LossProbeSmall, counter.quicCounterStub)
++		sample, err := LossProbeQUIC(context.Background(), server.URL, LossProbeSmall, plainDialer(), counter)
++		require.NoError(t, err)
++		require.Equal(t, 16*windows, sample.Segments)
++		require.Equal(t, windows-windows/int(of), sample.Lost)
++	}
++}
++
+ // A body shorter than asked is counted as it is.
+ func TestLossProbeQUICShortBody(t *testing.T) {
+ 	counter := &quicCounterStub{}
+-- 
+2.53.0
+

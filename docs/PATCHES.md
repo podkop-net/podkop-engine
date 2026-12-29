@@ -1,8 +1,8 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.11` plus the 105 patches of `patches/v1.14`: the commit
-`837b71f36c87ce0491301314e5b30b2c1748e2b0` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+nothing else. The 1.14 line is `v1.14.11` plus the 125 patches of `patches/v1.14`: the commit
+`f02aa603c2501faf7224b3f630c4c914e1b96a6a` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -25,8 +25,10 @@ sat in the patch of another feature moved home. That step changed no byte of wha
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
 library (cronet-go), and 27 new features and corrections came, from 1001 to 1032. No release has a
-patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 at the end and
-changes no other file, so the branch of the fork went on from the commit of r35. The next new patch is 1036.
+patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 and 1039 to 1058 at the end and
+changes no other file, so the branch of the fork went on from the commit of r35. For that reason the new versions of the
+copied libraries are a patch of their own (1039) and not a change of 0002. 1036 to 1038 are left out, too. The next new patch is
+1059.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -40,7 +42,7 @@ changes no other file, so the branch of the fork went on from the commit of r35.
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1035 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034), their UDP past a server that passes none (1035); same form as 05 |
+| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1035, 1039–1058 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034), their UDP past a server that passes none (1035), new versions of four copied libraries (1039), less work for each MB over TLS, WebSocket, XHTTP (1040, 1041, 1054–1057) and Hysteria2 (1051–1053), TLS as the browser of the hello (1042, 1044, 1045), UDP and its counts (1046, 1048–1050), a reload (1047), devices with one processor (1058); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -64,7 +66,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.11 — 105 patches
+## 1.14.11 — 125 patches
 
 ### Layer 00: build
 
@@ -91,6 +93,8 @@ and is named under **embedding:** in the changelog entry of the release.
   main module. `scripts/check-fork.sh` checks that a copy is based on the version the fork requires.
 - r35: `test/go.mod`, the module of the end-to-end tests, has the same `replace` lines: without them the
   tests of naive, hysteria2 and tuic do not compile. `go mod tidy` in `test/` writes the rest of it.
+
+The versions below are those that this patch names, the ones of r35. Since r36 four of the copies have a newer one: 1039.
 
 **sing-vmess** (since r9)
 - `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5`: under
@@ -1575,8 +1579,8 @@ small features are whole in this layer and follow the list.
 
 The beds of the tests are named, because none of them is a router: "container" is sing-box beside its
 servers in Docker containers, "VM" OpenWrt in an x86-64 virtual machine, "qemu" the mipsle program
-under qemu-user, which Go takes for a CPU without AES instructions. A figure of a router is of an
-earlier run and says so.
+under qemu-user, which Go takes for a CPU without AES instructions. A figure of a router names the
+router and the day.
 
 #### 1001 common/tls: ChaCha20-Poly1305 first on a CPU without AES, and the hello every REALITY server takes is searched for
 `tls-chacha-first` · since r35 · [patch](../patches/v1.14/1001-common-tls-ChaCha20-Poly1305-first-on-a-CPU-without-.patch)
@@ -2123,6 +2127,228 @@ earlier run and says so.
   connections had an answer again within 200 s, and all of them had one 20 s after a device began to open new ones. With r35,
   whose one member was cut, all 24 stayed without an answer, also after that.
 
+#### 1039 go.mod: the copies of uTLS, sing-vmess, quic-go and sing-quic for r36
+`gomod` · since r36 · [patch](../patches/v1.14/1039-go.mod-the-copies-of-uTLS-sing-vmess-quic-go-and-sin.patch)
+- The `replace` lines of 0002 with new versions, in `go.mod` and `test/go.mod`. The versions of the originals below the
+  copies did not change. It comes before the patches that need what is new in them. What the copies bring without a
+  patch of their own here:
+- uTLS `v1.9.0-alpha.1-pdk.3`: a connection takes the buffer for TLS records for the moment of a read and waits without
+  one (Linux, with a socket below); before, it kept 18 KiB for its whole life after its first data. A TLS 1.2 server that
+  asks for a new handshake is refused (1042). A read of all the records that are there (1040), a close without an alert
+  (1044).
+- sing-vmess `v0.2.9-pdk.6`, for Vision: two faults that broke one connection in 256 are gone. One came when a server had
+  cut a record of the inner connection in two, the other when one write was so large (8171 bytes) that it made several
+  padded blocks; a site showed it as "bad record MAC". The padding of an upload ends at the end of a record of the inner
+  connection, as with Xray 26.12.22, so what follows it looks like a row of TLS records on the wire again. A connection
+  that waits holds no buffer, also before the first answer of the server.
+- quic-go `v0.61.0-sing-box-mod.16-pdk.4`: the work of a client connection on fewer goroutines (`Config.IOMode`, 1051 to
+  1053) and the counts of what was thrown away on this side (1049). Only a connection that names a mode takes the new
+  ways. In every mode a stream that was reset while a write waited no longer stays in its connection.
+- sing-quic `v0.7.2-pdk.7`: the clients of Hysteria2 with a mode, port hopping, Salamander and Gecko included, and three
+  corrections of BBR. The corrections hold for all that sends with this BBR: Hysteria2 without a set speed, in every mode,
+  as a client and as a server, and TUIC with `bbr`. Uploads in pieces that do not fill the line no longer make BBR forget how
+  fast the line is; before, a single loss could then make a row of small uploads slow for seconds. The pause of 200 ms
+  every ten seconds, in which BBR looks at the path, is left out when it has just seen the path. An upload keeps less of a queue
+  in front of the line: on an emulated line of 100 Mbit/s with 30 ms half of the answers to a small question beside an
+  upload came after 33 ms with this and after 52 without it (r35: 41); on a Filogic 820 router with its port at 100
+  Mbit/s after 35 ms (r35: 52). Both with `io_mode` `one`.
+
+#### 1040 badtls: a read takes all the records that are there
+`tls-drain` · since r36 · [patch](../patches/v1.14/1040-badtls-a-read-takes-all-the-records-that-are-there.patch)
+- A read of the copy loop took one TLS record, and a server sends records of 8 or 16 KiB, so each became a write of its
+  own to the client: a walk through the network stack of the router and a turn of the loop. Now a read also takes the
+  data of the complete records that already wait behind the first, as far as they fit into its buffer. A call that has
+  data never reads the socket, so nothing waits longer than before. From 512 KiB of a download on, uTLS reads 128 KiB
+  ahead and gives that buffer back when the connection waits (sixteen such buffers at most).
+- It holds for uTLS, REALITY included. Go's own TLS has no such call: a read takes one record there, as before.
+- Vision has to stop at the last padded record, because raw records follow it: sing-vmess holds the connection
+  (`SetReadHold`) while the blocks are padded.
+- An MT7621 router, 25 December 2026, with an early form of this patch and of the buffers in uTLS: one REALITY download
+  took 116 s of the processor a GB in place of 147 and ran at 12.7 in place of 9.8 MB/s (medians of four passes). A small
+  question beside it was answered as soon as before.
+- Tests: records of all lengths, cut at each border, without data, with key updates and alerts among them, damaged ones
+  behind sound ones; Vision with every byte around its switch once the last one of a read; random streams of all that a
+  server may send, cut anywhere.
+
+#### 1041 v2raywebsocket: a wait for the next frame holds no buffer
+`ws-read-waiter` · since r36 · [patch](../patches/v1.14/1041-v2raywebsocket-a-wait-for-the-next-frame-holds-no-bu.patch)
+- The copy loop took its buffer of up to 64 KiB before each read of a WebSocket connection, so a quiet connection held
+  one until its next data came. Behind a CDN, where a phone keeps some tens of them open, that is a megabyte or two. Now
+  the connection reads the headers up to the next frame with data and takes the buffer then; one with early data waits
+  for its upgrade in the same way.
+- 1054 puts a reader of its own in the place of the one used here; the wait without a buffer stays.
+
+#### 1042 tls: a TLS 1.2 server that asks for a new handshake does not end the process
+`utls-no-renegotiation` · since r36 · [patch](../patches/v1.14/1042-tls-a-TLS-1.2-server-that-asks-for-a-new-handshake-d.patch)
+- The hellos of the browsers in uTLS allowed a new handshake. Since r9 a server that sent a HelloRequest after a TLS 1.2
+  handshake made the engine panic, and with it the whole process ended, through the copy loop as well as through the
+  transports, the group tests and DNS over TLS and HTTPS. Only who holds the keys of the connection can send it: the
+  proxy server, or whoever ends TLS in front of it. REALITY is TLS 1.3 only and has no such request; Go's own TLS and the
+  fingerprint `android` refused it before.
+- The client answers `no_renegotiation` now and the connection ends with an error. The cure is in the uTLS copy
+  (`v1.9.0-alpha.1-pdk.3`, 1039), so a program that embeds the engine needs that version in its own `go.mod`; the patch has
+  the test, a HelloRequest to every fingerprint.
+
+#### 1043 xhttp: what is written during the pause after an upload request leaves in the next one
+`xhttp-post-pause` · since r36 · [patch](../patches/v1.14/1043-xhttp-what-is-written-during-the-pause-after-an-uplo.patch)
+- In mode `packet-up` the uploader took what was pending and then waited out `sc_min_posts_interval_ms` (30 ms) with it in
+  hand, as Xray does. What the device wrote during that pause left one request and one more pause later: a third small
+  write in a row waited twice. Now the pause comes first and the request carries all that was written until it leaves.
+  Two writes in a row are as before.
+- The least time between two requests, the size of a request and the number of them in flight did not change.
+
+#### 1044 tls: full records and the end of a connection as the browser of the hello has them
+`utls-records` · since r36 · [patch](../patches/v1.14/1044-tls-full-records-and-the-end-of-a-connection-as-the-.patch)
+- Two traits of Go's TLS were left behind a browser's hello, and both can be seen without a key. The first 128 KiB of an
+  upload went out in records that grow by the size of a packet (1203, 2389, 3575 bytes and on), where every browser begins
+  with full ones; now every uTLS client does. And a connection ended with an alert (close_notify), a record of 19 bytes
+  before the FIN, which Chrome and the browsers made from it never send; behind a hello of that family it is not
+  sent any more.
+- Firefox does send the alert, so its hello keeps it, and so do `safari`, which was not recorded, and `randomized`.
+- Recorded on 24 December 2026 from Chrome 159, Edge 159 and Firefox 162.0.1.
+
+#### 1045 tls: the half close behind a hello of the Chrome family is a FIN, not an alert
+`utls-half-close` · since r36 · [patch](../patches/v1.14/1045-tls-the-half-close-behind-a-hello-of-the-Chrome-fami.patch)
+- When the client's side of a connection ends first, the engine half closes the connection to the server, and TLS says
+  that with the same alert. Over plain TLS (VLESS, Trojan) it still ended every connection that its client closed.
+  Behind the hellos of the Chrome family the FIN of the TCP connection says it now. Servers written in Go take a FIN
+  between two records for the end, as they do the alert, so a download goes on after the half close as before.
+- Firefox, Safari and a connection through a `detour` keep the alert. With REALITY nothing changes, its half close is a
+  close.
+- What it costs: a front that passes TLS on by its server name and ends both directions when one of them ends, as nginx
+  does by default (`ssl_preread` with `proxy_half_close off`), took the alert for data and takes the FIN for the end. A
+  client that ends its side before its download is complete loses the rest behind such a front.
+
+#### 1046 listener: the room for a batch of packets grows with what comes
+`listener-batch-room` · since r36 · [patch](../patches/v1.14/1046-listener-the-room-for-a-batch-of-packets-grows-with-.patch)
+- A UDP listener that takes packets in batches (the `direct` inbound, for example the one for DNS) held 16 KiB for each
+  of the 64 packets a read may bring, all the time: 1 MiB on a router that gets one packet at a time. It begins with room
+  for 4 now, doubles it when a read fills it, up to 64 as before, and halves it after 64 reads in a row that a quarter of it
+  would have held. What does not fit waits in the socket for the next read.
+
+#### 1047 run: a reload does not end the program
+`run-reload` · since r36 · [patch](../patches/v1.14/1047-run-a-reload-does-not-end-the-program.patch)
+- On SIGHUP `sing-box run` checks the new configuration, closes the running instance and starts the new one. What the
+  check does not see and the start finds, a rule that names a rule-set that does not exist or a port in use, ended the
+  program with the old instance gone. Now the old configuration is started again and the log says why.
+- A second SIGHUP while an instance starts ended the program too ("start service: context canceled"); now the
+  configuration is read again. Of the signals sent during the start of a small configuration 5 % came in its last moment
+  and left an instance that listened and failed every connection; such a start is given up and made again.
+- A first start that fails, an old configuration that does not start any more and a stop are as before.
+
+#### 1048 listener, dialer: a receive buffer for UDP that holds a burst
+`udp-receive-buffer` · since r36 · [patch](../patches/v1.14/1048-listener-dialer-a-receive-buffer-for-UDP-that-holds-.patch)
+- The UDP sockets of `tproxy` and those that outbounds receive with had the kernel's default, 212,992 bytes. The kernel
+  charges a packet with all the memory it takes: on an OpenWrt VM the default held 39 datagrams of 1200 bytes. A
+  burst of 64 lost 40 % of them, an even stream of 10,000 a second (96 Mbit/s) 0.2 to 4 %. The listener is one socket for
+  all devices, so one that sends fast took the small packets of the others with it, half of them and more.
+- They get 2 MiB now, with `SO_RCVBUFFORCE`, which passes over `net.core.rmem_max`; without CAP_NET_ADMIN as much as that
+  limit allows. It held a burst of 460. It is a limit, not memory set aside, and a socket that has more keeps it.
+
+#### 1049 clash api: what the QUIC connection of an outbound counted
+`quic-drop-counters` · since r36 · [patch](../patches/v1.14/1049-clash-api-what-the-QUIC-connection-of-an-outbound-co.patch)
+- `/proxies` shows `quic` for an outbound over QUIC (hysteria2, tuic) that has a connection: `connection` (a number that
+  changes with each new one), `received` and `missing`, the server's packets that came and those that did not, `rtt` in
+  ms, and `dropped` and `datagramsDropped`, what came and was thrown away on this side because the program was
+  behind. quic-go dropped these without a trace, so a slow router looked like a lossy path.
+- With `io_mode` `loop` or `one` (1051) the connection reads its socket itself and has no queue for packets: there only
+  datagrams, the UDP of the devices, can be dropped, and packets wait in the socket.
+- The counts are read when a client asks for them; nothing runs in between.
+
+#### 1050 urltest: what the QUIC connection threw away itself is not the loss of the server
+`urltest-quic-drops` · since r36 · [patch](../patches/v1.14/1050-urltest-what-the-QUIC-connection-threw-away-itself-i.patch)
+- The loss test of a member over QUIC (0603) takes the packet numbers that did not come for lost on the path. Packets
+  that came and found the connection's queue full were among them: on an OpenWrt VM with one processor a Hysteria2 download
+  lost 3.5 to 6.5 % of the server's packets there and none on the path, so a test beside a download counted a good server as
+  a lossy one. They count as come now.
+
+#### 1051 hysteria2: io_mode, how many goroutines the data of a connection passes
+`hysteria2-io-mode` · since r36 · [patch](../patches/v1.14/1051-hysteria2-io_mode-how-many-goroutines-the-data-of-a-.patch)
+- A connection of the outbound had a goroutine for each step: one reads the UDP socket, one is the connection, one writes
+  the UDP socket, and two copy each stream. Each hand-over can wake a thread, which on a MIPS router with four hardware
+  threads costs more than the work. `io_mode` chooses how far these steps are put together: `batch` hands over many
+  packets at a time, `loop` lets the goroutine of the connection read and write the UDP socket itself, and `one` lets it
+  move the data between the UDP socket and the client's TCP socket too (1052, 1053). Empty or `off` is as before.
+- The data of a stream is the same in every mode, the moment a packet leaves is not. Above `off` the timer of the pacer
+  waits for two packets that are at most 2.5 ms apart, and a stream that begins to send takes turns with those that have
+  been sending. In `loop` and `one` what acknowledgements give room for is gathered for up to 2 ms; a second goroutine
+  seals and sends while one cannot keep up with an upload, as long as that is faster; and if the processor is the limit
+  of a download, the server is asked for no more than can be handled, so that a small answer does not wait behind it in
+  the socket.
+- With `one` against r35 on three routers (29 December 2026): an MT7621 downloads at 8.1 in place of 3.9 MB/s, a Filogic 830
+  takes 13 in place of 27 ms of the processor a MB; on a Filogic 820 with a line of 100 Mbit/s a small question beside an
+  upload and a download at once is answered after 69 in place of 62 ms. All the figures, the worse ones too, are in
+  [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
+- Linux only. A realm, `obfs` with a `max_packet_size` above 1452 and a server reached through another outbound (`detour`)
+  keep the way of `off`. An unknown word is an error. A link does not set it (0307): it is about this device, not
+  about the server. The TUIC outbound and DNS over QUIC do not have it.
+
+#### 1052 route: a download over a stream that writes to the client itself
+`relay-download` · since r36 · [patch](../patches/v1.14/1052-route-a-download-over-a-stream-that-writes-to-the-cl.patch)
+- The copy of a connection gives a QUIC stream of a Hysteria2 outbound with `io_mode` `one` the socket of the client, once
+  the first data went the usual way, and sleeps while the socket takes everything. The counters of the Clash API and of
+  the group are called as the copy would call them.
+- A client that is not a plain socket (TLS, Vision) and a stream of any other mode or protocol keep the usual copy. 1056
+  gives an XHTTP download over HTTP/2 the same way.
+
+#### 1053 route: an upload over a stream that reads the socket of the client itself
+`relay-upload` · since r36 · [patch](../patches/v1.14/1053-route-an-upload-over-a-stream-that-reads-the-socket-.patch)
+- The other direction of 1052: the goroutine of the QUIC connection reads the socket of the client while it has room to
+  send. The copy waits for the socket without a buffer and sleeps meanwhile. What a sniffer has read before goes
+  first, with an ordinary write.
+
+#### 1054 websocket: all the frames that are at hand go to the client in one write
+`websocket-frames` · since r36 · [patch](../patches/v1.14/1054-websocket-all-the-frames-that-are-at-hand-go-to-the-.patch)
+- Servers send WebSocket messages of 4 KiB, the size of a buffer of Xray and sing-box, and each went to the client with a
+  write of its own, 244 for a MB. A small parser takes the frames apart now, so one read takes all that TLS has at hand (1040)
+  and one write hands it on: 57 for a MB. It waits for nothing but the first byte. Control frames are answered in
+  their place; fragmented messages, masks, early data and the close codes are as they were, compared with the reader of
+  the library for 3000 random streams.
+- An ARM64 machine: one download takes 5.7 ms of the processor a MB in place of 7.4 without this patch, eight at once
+  4.2 in place of 7.3 (r35: 8.3 and 8.3).
+
+#### 1055 xhttp: an upload over HTTP/2 gives each of its frames one record, one write and one hand-over
+`xhttp-upload-frames` · since r36 · [patch](../patches/v1.14/1055-xhttp-an-upload-over-HTTP-2-gives-each-of-its-frames.patch)
+- The HTTP/2 client puts a header of 9 bytes before each 16 KiB of a request body, more than a TLS record takes, so every
+  frame of an upload left in two records and two writes. The body gives it 9 bytes less now. A streamed upload
+  (`stream-one`, `stream-up`) wakes its writer once for each write, no longer for each frame.
+- 78 writes to the server for a MB in place of 122 over `stream-one`. An ARM64 machine: 6.2 ms of the processor a MB
+  in place of 6.8 over REALITY.
+
+#### 1056 xhttp: the data of a download over HTTP/2 does not pass the HTTP/2 client
+`xhttp-download-frames` · since r36 · [patch](../patches/v1.14/1056-xhttp-the-data-of-a-download-over-HTTP-2-does-not-pa.patch)
+- The HTTP/2 client of golang.org/x/net copies the data of each DATA frame twice, wakes the goroutine that reads the body
+  for it, and tells the server of every 4 KiB that were read, with a frame, a record and a write each. The connection below
+  the client is the engine's own and follows the frames of both directions now: it takes the data of a session out
+  and writes it to the socket of the client where the copy allows it (1052). What the socket does not take waits in a queue
+  that the window of the stream bounds, so a device that does not read stops its own stream only. The client keeps
+  everything else, and the server hears of what was read when it is a sixteenth of the window.
+- An ARM64 machine: 7.0 ms of the processor for 10^6 bytes in place of 9.5 (plain REALITY 4.5), with eight at once 4.7 in
+  place of 5.5.
+- When the connection below cannot wait for data without a buffer, the data goes through the client as before.
+
+#### 1057 xhttp: the data of a packet-up request is gathered in pieces
+`xhttp-upload-pieces` · since r36 · [patch](../patches/v1.14/1057-xhttp-the-data-of-a-packet-up-request-is-gathered-in.patch)
+- A `packet-up` session gathers its writes until the next request leaves, up to a megabyte. They went into one slice that
+  grew a quarter at a time, so on a busy upload every byte was copied several times. The data stays in pieces now, and
+  the request reads them one after the other.
+- An ARM64 machine: one upload takes 6.2 ms of the processor a MB in place of 9.4, eight at once 5.2 in place of 6.1.
+
+#### 1058 route, badtls: a copy ends its turn in the network when Go has one slot
+`copy-turn` · since r36 · [patch](../patches/v1.14/1058-route-badtls-a-copy-ends-its-turn-in-the-network-whe.patch)
+- On a device with one processor Go's scheduler asks the network for readable sockets only when no goroutine can run. A
+  copy that finds data at every read never waits, so a small question on another connection stood still until the
+  runtime's watchdog looked, 10 ms after the last time, and its answer waited in the same way. The more a read takes
+  (1040), the longer such a turn is.
+- Now the copy itself waits in the network, once in a millisecond at the most, for an eventfd that is readable already
+  (`common/copyturn`). With two processors or more nothing is added.
+- An emulated MIPS 24Kc with one processor, half and nine of ten answers to a small question beside a transfer at full
+  speed, r35 against r36, in ms: one REALITY download 3.4 / 11.8 against 3.0 / 4.2, four downloads 17.9 / 47.4 against 9.3 /
+  13.6, one upload 17.8 / 28.7 against 13.9 / 15.9, four uploads 104.2 / 124.6 against 43.8 / 57.3. Without this patch the rest of r36
+  would have been far behind r35 there (four downloads 104.8 / 154.2). One WebSocket download is the exception: half of
+  the answers beside it come after 4.2 ms, with r35 after 3.5, nine of ten sooner than with r35.
+- With one slowed ARM64 processor a REALITY download is 2 to 8 % slower than without this patch (still about twice as fast as
+  with r35) and an XHTTP upload 6 %, REALITY uploads are 3 to 17 % faster. No router with one processor has run it.
 
 ## 1.12.25 — 2 patches
 
@@ -2145,7 +2371,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | Feature | Patches | Summary |
 |---|---|---|
 | `build-slim` | 0001 | `podkop_slim` and `podkop_full` sets of protocols |
-| `gomod` | 0002 | the copies of sing-vmess, quic-go, sing-quic, uTLS, cronet-go (r35) and x/crypto |
+| `gomod` | 0002, 1039 | the copies of sing-vmess, quic-go, sing-quic, uTLS, cronet-go (r35) and x/crypto; four of them in new versions (r36) |
 | `backport-certificate-sha256` | 0102 | `certificate_sha256` and `client_certificate_sha256` of sing-box 1.15 |
 | `dns-udp` | 0201, 0301 | a UDP socket per DNS query, resent at 1 s and 3 s |
 | `dns-nat` | 0202, 0302 | DNS of NAT sessions answered by a handler |
@@ -2235,6 +2461,22 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `balance-source` | 1033 | the mode `balance` tells the devices apart when the router asks it for a member |
 | `balance-spread` | 1034 | the devices of a balance spread evenly over members whose tags differ at the end |
 | `balance-udp-down` | 1035 | the UDP of a device in a balance goes by another member while that of its own does not get through |
+| `tls-drain` | 1040 | a read of a uTLS connection takes all the TLS records that are there |
+| `ws-read-waiter` | 1041 | a WebSocket connection that waits holds no buffer |
+| `utls-no-renegotiation` | 1042 | a TLS 1.2 server that asks for a new handshake no longer ends the process |
+| `xhttp-post-pause` | 1043 | what is written during the pause between two XHTTP uploads leaves in the next one |
+| `utls-records` | 1044 | full TLS records from the start, no alert at the end behind a hello of the Chrome family |
+| `utls-half-close` | 1045 | the half close behind these hellos is a FIN |
+| `listener-batch-room` | 1046 | the buffers of a UDP listener grow with what comes |
+| `run-reload` | 1047 | `sing-box run`: a SIGHUP with a configuration that does not start keeps the old one |
+| `udp-receive-buffer` | 1048 | UDP receive buffers of 2 MiB |
+| `quic-drop-counters` | 1049 | `quic` in `/proxies`: the packets of the current QUIC connection |
+| `urltest-quic-drops` | 1050 | packets the connection dropped itself are not the loss of the server |
+| `hysteria2-io-mode` | 1051 | `io_mode` of the hysteria2 outbound |
+| `relay-download`, `relay-upload` | 1052, 1053 | the goroutine of a QUIC connection moves the data of the client itself |
+| `websocket-frames` | 1054 | all WebSocket frames at hand in one write to the client |
+| `xhttp-upload-frames`, `xhttp-download-frames`, `xhttp-upload-pieces` | 1055, 1056, 1057 | fewer writes, copies and hand-overs for XHTTP over HTTP/2 |
+| `copy-turn` | 1058 | small questions beside a transfer on a device with one processor |
 
 ## Retired numbers
 

@@ -1,0 +1,301 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 01:09:14 +0300
+Subject: [PATCH] listener, dialer: a receive buffer for UDP that holds a burst
+
+The UDP sockets that carry clients' packets, the listener's (tproxy) and those
+outbounds receive with, had the kernel's default, 212992 bytes, the same on
+OpenWrt 24.10 and 25.12. The kernel charges a packet with all the memory it
+takes: on an OpenWrt machine the default held 39 datagrams of 1200 bytes. A
+burst of 64 lost 40 % of them, an even stream of 10000 a second (96 Mbit/s)
+0.2 to 4 %, and since the listener is one socket for all clients, a client that
+sends fast took the small packets of the others with it: half and more of them.
+
+They get 2 MiB now, with SO_RCVBUFFORCE, which passes over net.core.rmem_max;
+without CAP_NET_ADMIN as much as that limit allows. It held a burst of 460. It
+is a limit, not memory set aside. A socket that has more keeps it (quic-go
+sets its own).
+
+Pdk-Feature: udp-receive-buffer
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1048
+---
+ common/dialer/default.go                 |  7 ++-
+ common/dialer/udp_buffer.go              |  7 +++
+ common/dialer/udp_buffer_linux_test.go   | 59 ++++++++++++++++++++
+ common/listener/listener_udp.go          |  1 +
+ common/listener/udp_buffer.go            | 11 ++++
+ common/listener/udp_buffer_linux.go      | 29 ++++++++++
+ common/listener/udp_buffer_linux_test.go | 69 ++++++++++++++++++++++++
+ common/listener/udp_buffer_other.go      |  9 ++++
+ 8 files changed, 190 insertions(+), 2 deletions(-)
+ create mode 100644 common/dialer/udp_buffer.go
+ create mode 100644 common/dialer/udp_buffer_linux_test.go
+ create mode 100644 common/listener/udp_buffer.go
+ create mode 100644 common/listener/udp_buffer_linux.go
+ create mode 100644 common/listener/udp_buffer_linux_test.go
+ create mode 100644 common/listener/udp_buffer_other.go
+
+diff --git a/common/dialer/default.go b/common/dialer/default.go
+index 182e8c5f3..29fe6d458 100644
+--- a/common/dialer/default.go
++++ b/common/dialer/default.go
+@@ -215,9 +215,12 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 		dialer.Control = control.Append(dialer.Control, control.DisableUDPFragment())
+ 		listener.Control = control.Append(listener.Control, control.DisableUDPFragment())
+ 	}
++	udpDialer := dialer
++	udpDialer.Control = control.Append(udpDialer.Control, controlUDPReceiveBuffer)
++	listener.Control = control.Append(listener.Control, controlUDPReceiveBuffer)
+ 	var (
+ 		dialer4    = dialer
+-		udpDialer4 = dialer
++		udpDialer4 = udpDialer
+ 		udpAddr4   string
+ 	)
+ 	if options.Inet4BindAddress != nil {
+@@ -231,7 +234,7 @@ func NewDefault(ctx context.Context, options option.DialerOptions) (*DefaultDial
+ 	}
+ 	var (
+ 		dialer6    = dialer
+-		udpDialer6 = dialer
++		udpDialer6 = udpDialer
+ 		udpAddr6   string
+ 	)
+ 	if options.Inet6BindAddress != nil {
+diff --git a/common/dialer/udp_buffer.go b/common/dialer/udp_buffer.go
+new file mode 100644
+index 000000000..f0c490972
+--- /dev/null
++++ b/common/dialer/udp_buffer.go
+@@ -0,0 +1,7 @@
++package dialer
++
++import "github.com/sagernet/sing-box/common/listener"
++
++// controlUDPReceiveBuffer gives the sockets of outbounds the receive buffer of the listener's:
++// what a download brings waits in them.
++var controlUDPReceiveBuffer = listener.UDPReceiveBuffer
+diff --git a/common/dialer/udp_buffer_linux_test.go b/common/dialer/udp_buffer_linux_test.go
+new file mode 100644
+index 000000000..d52836d33
+--- /dev/null
++++ b/common/dialer/udp_buffer_linux_test.go
+@@ -0,0 +1,59 @@
++package dialer
++
++import (
++	"context"
++	"net"
++	"syscall"
++	"testing"
++
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/control"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
++)
++
++func testReceiveBuffer(t *testing.T, conn any) (size int) {
++	syscallConn, isSyscallConn := conn.(syscall.Conn)
++	require.True(t, isSyscallConn, "%T", conn)
++	require.NoError(t, control.Conn(syscallConn, func(fd uintptr) (err error) {
++		size, err = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
++		return
++	}))
++	return
++}
++
++// The sockets of UDP, dialed and listening, get the larger buffer; TCP keeps the system's,
++// which grows by itself.
++func TestUDPReceiveBuffer(t *testing.T) {
++	t.Parallel()
++	server, err := net.ListenPacket("udp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer server.Close()
++	system := testReceiveBuffer(t, server)
++	dialer, err := NewDefault(context.Background(), option.DialerOptions{})
++	require.NoError(t, err)
++	destination := M.SocksaddrFromNet(server.LocalAddr())
++
++	conn, err := dialer.udpDialer4.Dial("udp4", destination.String())
++	require.NoError(t, err)
++	defer conn.Close()
++	require.Greater(t, testReceiveBuffer(t, conn), system)
++
++	packetConn, err := dialer.udpListener.ListenPacket(context.Background(), "udp4", "")
++	require.NoError(t, err)
++	defer packetConn.Close()
++	require.Greater(t, testReceiveBuffer(t, packetConn), system)
++
++	tcpServer, err := net.Listen("tcp4", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer tcpServer.Close()
++	plainTCP, err := net.Dial("tcp4", tcpServer.Addr().String())
++	require.NoError(t, err)
++	defer plainTCP.Close()
++	tcpConn, err := dialer.dialer4.Dialer.Dial("tcp4", tcpServer.Addr().String())
++	require.NoError(t, err)
++	defer tcpConn.Close()
++	require.Equal(t, testReceiveBuffer(t, plainTCP), testReceiveBuffer(t, tcpConn))
++}
+diff --git a/common/listener/listener_udp.go b/common/listener/listener_udp.go
+index 23de6f90e..4dc499c6f 100644
+--- a/common/listener/listener_udp.go
++++ b/common/listener/listener_udp.go
+@@ -68,6 +68,7 @@ func (l *Listener) ListenUDPWithConfig(listenConfig net.ListenConfig) (net.Packe
+ 			})
+ 		})
+ 	}
++	listenConfig.Control = control.Append(listenConfig.Control, UDPReceiveBuffer)
+ 	udpConn, err := ListenNetworkNamespace[net.PacketConn](l.ctx, l.listenOptions.NetNs, func() (net.PacketConn, error) {
+ 		return listenConfig.ListenPacket(l.ctx, M.NetworkFromNetAddr(N.NetworkUDP, bindAddr.Addr), bindAddr.String())
+ 	})
+diff --git a/common/listener/udp_buffer.go b/common/listener/udp_buffer.go
+new file mode 100644
+index 000000000..e642b5b96
+--- /dev/null
++++ b/common/listener/udp_buffer.go
+@@ -0,0 +1,11 @@
++package listener
++
++// udpReceiveBuffer is the receive buffer of the UDP sockets that carry clients' packets, as
++// the kernel accounts it (sk_rcvbuf): of the listener and of the dialers' sockets. What
++// arrives while the engine is busy or not scheduled waits there, and what finds it full is
++// dropped without a word. Each packet is charged with all the memory it takes, a page and more
++// with many network cards, so the default of 212992 bytes held 39 datagrams of 1200 bytes on
++// an OpenWrt machine: 4 ms of a stream of 100 Mbit/s, less than the pauses of a busy router,
++// and less than one burst of a QUIC sender (64 datagrams). This one held 460. It is a limit,
++// not memory set aside.
++const udpReceiveBuffer = 2 << 20
+diff --git a/common/listener/udp_buffer_linux.go b/common/listener/udp_buffer_linux.go
+new file mode 100644
+index 000000000..4cb99a469
+--- /dev/null
++++ b/common/listener/udp_buffer_linux.go
+@@ -0,0 +1,29 @@
++package listener
++
++import (
++	"syscall"
++
++	"github.com/sagernet/sing/common/control"
++
++	"golang.org/x/sys/unix"
++)
++
++// UDPReceiveBuffer raises the receive buffer of a UDP socket to udpReceiveBuffer; a larger
++// one stays. It is a control function of a dialer or of a listen configuration and never
++// fails: with the system's buffer the socket works as before. SO_RCVBUFFORCE passes over
++// net.core.rmem_max (212992 on routers) for a process with CAP_NET_ADMIN; without it the
++// buffer gets as large as that limit allows.
++func UDPReceiveBuffer(network, address string, conn syscall.RawConn) error {
++	_ = control.Raw(conn, func(fd uintptr) error {
++		current, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
++		if err != nil || current >= udpReceiveBuffer {
++			return err
++		}
++		// the kernel doubles the value it is given
++		if unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, udpReceiveBuffer/2) == nil {
++			return nil
++		}
++		return unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, udpReceiveBuffer/2)
++	})
++	return nil
++}
+diff --git a/common/listener/udp_buffer_linux_test.go b/common/listener/udp_buffer_linux_test.go
+new file mode 100644
+index 000000000..651292453
+--- /dev/null
++++ b/common/listener/udp_buffer_linux_test.go
+@@ -0,0 +1,69 @@
++package listener
++
++import (
++	"context"
++	"net"
++	"net/netip"
++	"os"
++	"strconv"
++	"strings"
++	"syscall"
++	"testing"
++
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	"github.com/sagernet/sing/common/control"
++	"github.com/sagernet/sing/common/json/badoption"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
++)
++
++func testReceiveBuffer(t *testing.T, conn syscall.Conn) (size int) {
++	require.NoError(t, control.Conn(conn, func(fd uintptr) (err error) {
++		size, err = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
++		return
++	}))
++	return
++}
++
++// leastReceiveBuffer is what a process without CAP_NET_ADMIN gets as well.
++func leastReceiveBuffer(t *testing.T) int {
++	content, err := os.ReadFile("/proc/sys/net/core/rmem_max")
++	require.NoError(t, err)
++	limit, err := strconv.Atoi(strings.TrimSpace(string(content)))
++	require.NoError(t, err)
++	return min(udpReceiveBuffer, 2*limit)
++}
++
++func TestUDPReceiveBuffer(t *testing.T) {
++	t.Parallel()
++	plain, err := net.ListenPacket("udp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer plain.Close()
++	least := leastReceiveBuffer(t)
++	require.Less(t, testReceiveBuffer(t, plain.(*net.UDPConn)), least)
++
++	listenAddr := badoption.Addr(netip.AddrFrom4([4]byte{127, 0, 0, 1}))
++	listener := New(Options{
++		Context:       context.Background(),
++		Logger:        log.NewNOPFactory().NewLogger("test"),
++		Network:       []string{N.NetworkUDP},
++		Listen:        option.ListenOptions{Listen: &listenAddr},
++		PacketHandler: &testPacketHandler{},
++	})
++	require.NoError(t, listener.Start())
++	defer listener.Close()
++	require.GreaterOrEqual(t, testReceiveBuffer(t, listener.UDPConn()), least)
++
++	// a buffer that is larger already stays
++	raw, err := listener.UDPConn().SyscallConn()
++	require.NoError(t, err)
++	if unix.Geteuid() == 0 && control.Raw(raw, func(fd uintptr) error {
++		return unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, udpReceiveBuffer)
++	}) == nil {
++		require.NoError(t, UDPReceiveBuffer("udp", "", raw))
++		require.Equal(t, 2*udpReceiveBuffer, testReceiveBuffer(t, listener.UDPConn()))
++	}
++}
+diff --git a/common/listener/udp_buffer_other.go b/common/listener/udp_buffer_other.go
+new file mode 100644
+index 000000000..da98ed281
+--- /dev/null
++++ b/common/listener/udp_buffer_other.go
+@@ -0,0 +1,9 @@
++//go:build !linux
++
++package listener
++
++import "syscall"
++
++func UDPReceiveBuffer(network, address string, conn syscall.RawConn) error {
++	return nil
++}
+-- 
+2.53.0
+

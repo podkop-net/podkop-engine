@@ -55,6 +55,10 @@ Who uses it:
 - **Memory:** the Go memory limit follows the memory the system can still give. Idle TLS, QUIC
   and gRPC connections wait for data without holding a buffer. When the system runs short of
   memory, the relayed connections idle longest are closed.
+- **Less work for a small router** (r36). Downloads over TLS, WebSocket and XHTTP reach the device in fewer, larger
+  writes. The option `io_mode` of a hysteria2 outbound (off by default, on in podkop-exp) lets one goroutine do the work of
+  five: an MT7621 downloaded at 8.1 in place of 3.9 MB/s, but on a Filogic 820 small questions beside a
+  busy line in both directions wait a little longer ([figures](docs/BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026)).
 - **Sniffers:** BitTorrent is recognized by uTP and the DHT, and a WireGuard tunnel is no longer
   taken for BitTorrent. A crafted packet cannot crash sing-box: a sniffer that fails ends only its
   connection.
@@ -63,8 +67,8 @@ Who uses it:
   service stops podkop so that the router gets its DNS back.
 - **Fixes** in DNS, the v2ray transports, the Clash API and more: see the [changelog](CHANGELOG.md).
 
-Every option is described in [docs/FEATURES.md](docs/FEATURES.md); the measured effect against
-vanilla sing-box is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Every option is described in [docs/FEATURES.md](docs/FEATURES.md); what was measured against
+vanilla sing-box and on routers is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Packages
 
@@ -97,12 +101,12 @@ to OpenWrt's sing-box are in [docs/INSTALL.md](docs/INSTALL.md).
 
 - Tags are `v<sing-box version>-r<revision>`, for example `v1.14.11-r36`. The revision is the
   release of podkop-engine; one revision covers every line built in it.
-- **1.14** is the line that is maintained (sing-box 1.14.11, 105 patches). 1.12.25 had one release
+- **1.14** is the line that is maintained (sing-box 1.14.11, 125 patches). 1.12.25 had one release
   (r1, two patches). The 1.13 line ended with `v1.13.21-r18`.
 - `sing-box version` prints `1.14.11-pdk-r36` and a `Features:` line with what this build adds.
 - The fork is the upstream tag plus [the patches](docs/PATCHES.md) and nothing else: branch
   `podkop-engine-1.14` of [podkop-net/sing-box](https://github.com/podkop-net/sing-box).
-- Built with Go 1.26.12 from openwrt/packages, `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
+- Built with Go 1.26.12 from openwrt/packages, with two changes of its runtime (`openwrt/golang-patches/`), `.ipk` in the SDK of OpenWrt 24.10 and `.apk` in the
   SDK of 25.12, for every architecture OpenWrt builds sing-box for.
 
 ## Compatibility with servers
@@ -120,7 +124,7 @@ without the fallback, such a server refuses the connection when its cover site c
 | [CHANGELOG.md](CHANGELOG.md) | what changed in each release, r1 … r36 |
 | [docs/FEATURES.md](docs/FEATURES.md) | the options and tools this build adds, with examples |
 | [docs/PATCHES.md](docs/PATCHES.md) | every patch to sing-box and what it changes |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | measurements against vanilla sing-box |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | measurements against vanilla sing-box, and r36 against r35 on routers |
 | [docs/LINKS.md](docs/LINKS.md) | the share links `decode-link` reads, key by key (in Russian) |
 | [docs/EMBEDDING.md](docs/EMBEDDING.md) | for programs that embed the engine (podkop-exp): the Go API, options, environment and texts they rely on |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | the layout of this repository, building, checks |

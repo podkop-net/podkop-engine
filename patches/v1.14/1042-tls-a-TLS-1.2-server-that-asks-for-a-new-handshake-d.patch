@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 07:07:30 +0300
+Subject: [PATCH] tls: a TLS 1.2 server that asks for a new handshake does not
+ end the process
+
+The hellos of the browsers in uTLS allowed a new handshake. Since r9 a server that sends a
+HelloRequest after a TLS 1.2 handshake made the engine panic, and nothing recovers a panic there.
+The read waiter, which the connections of the TLS dialer have since r9 and with which the copy loop
+reads, came to the locked session controller of uTLS. Read, with which the transports, the group
+tests and DNS over TLS and HTTPS read, came to the Client Hello that releaseHandshakeState drops
+since r9 (a nil pointer). Only who holds the keys of the connection can send the request: the
+proxy server, or whoever ends TLS in front of it. REALITY is TLS 1.3 only and has no such request,
+crypto/tls and the android fingerprint refuse it.
+
+The cure is in the uTLS copy (podkop-net/utls, "a server that asks for a new handshake is refused,
+not followed"), v1.9.0-alpha.1-pdk.3, which go.mod names since 1039: the client answers
+no_renegotiation and the connection ends with an error. This commit has the test and the comment
+of releaseHandshakeState. A program that links these packages, as podkop-exp does, needs the same
+version in its own go.mod.
+
+Test: a HelloRequest to every fingerprint, read through the waiter and through Read. With uTLS
+v1.9.0-alpha.1-pdk.2 the test process ends.
+
+Pdk-Feature: utls-no-renegotiation
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1042
+---
+ common/tls/utls_client.go             |  5 +-
+ common/tls/utls_renegotiation_test.go | 79 +++++++++++++++++++++++++++
+ 2 files changed, 82 insertions(+), 2 deletions(-)
+ create mode 100644 common/tls/utls_renegotiation_test.go
+
+diff --git a/common/tls/utls_client.go b/common/tls/utls_client.go
+index b2ab01a9c..28796fc72 100644
+--- a/common/tls/utls_client.go
++++ b/common/tls/utls_client.go
+@@ -259,8 +259,9 @@ func (c *utlsALPNWrapper) HandshakeContext(ctx context.Context) error {
+ 
+ // releaseHandshakeState drops what only the handshake reads: the ClientHello, the private
+ // keys of the key shares (an ML-KEM-768 decapsulation key takes ~8 KiB) and the extension
+-// objects. The connection keeps them for its whole life otherwise; after the handshake
+-// uTLS works through the embedded Conn, which does not use them.
++// objects. The connection keeps them for its whole life otherwise. After the handshake
++// uTLS would need them for a new handshake only, which the uTLS copy refuses
++// (TestHelloRequestIsRefused).
+ func releaseHandshakeState(uConn *utls.UConn) {
+ 	uConn.HandshakeState.Hello = nil
+ 	uConn.HandshakeState.ServerHello = nil
+diff --git a/common/tls/utls_renegotiation_test.go b/common/tls/utls_renegotiation_test.go
+new file mode 100644
+index 000000000..f1b1d7fa5
+--- /dev/null
++++ b/common/tls/utls_renegotiation_test.go
+@@ -0,0 +1,79 @@
++//go:build with_utls && go1.25 && badlinkname
++
++package tls
++
++import (
++	"context"
++	stdtls "crypto/tls"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/common/badtls"
++	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing-box/option"
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// A TLS 1.2 server may ask for a new handshake (HelloRequest). With the hello of a browser it
++// is refused, the read ends with an error, and the process goes on: through the read waiter,
++// with which the copy loop reads, and through Read, with which the transports read. The
++// handshake state is released by then (releaseHandshakeState). Before the uTLS copy refused
++// it, the read waiter ended in a panic of the session controller and Read in a nil pointer.
++func TestHelloRequestIsRefused(t *testing.T) {
++	certificate := handshakeCertificate(t)
++	for _, name := range []string{
++		"chrome", "firefox", "edge", "edge159", "safari", "ios", "android", "360", "qq", "random", "randomized",
++	} {
++		for _, reader := range []string{"waiter", "read"} {
++			t.Run(name+"/"+reader, func(t *testing.T) {
++				listener, err := net.Listen("tcp", "127.0.0.1:0")
++				require.NoError(t, err)
++				defer listener.Close()
++				accepted := make(chan *stdtls.Conn, 1)
++				go func() {
++					serverSide, acceptErr := listener.Accept()
++					if acceptErr != nil {
++						return
++					}
++					server := stdtls.Server(serverSide, &stdtls.Config{
++						Certificates: []stdtls.Certificate{certificate}, MaxVersion: stdtls.VersionTLS12,
++					})
++					_ = server.Handshake()
++					accepted <- server
++				}()
++				config, err := NewUTLSClient(context.Background(), log.NewNOPFactory().Logger(), "test", option.OutboundTLSOptions{
++					Enabled: true, Insecure: true, UTLS: &option.OutboundUTLSOptions{Enabled: true, Fingerprint: name},
++				})
++				require.NoError(t, err)
++				clientSide, err := net.Dial("tcp", listener.Addr().String())
++				require.NoError(t, err)
++				defer clientSide.Close()
++				require.NoError(t, clientSide.SetDeadline(time.Now().Add(10*time.Second)))
++				client, err := ClientHandshake(context.Background(), clientSide, config)
++				require.NoError(t, err)
++				require.Equal(t, uint16(stdtls.VersionTLS12), client.ConnectionState().Version)
++				server := <-accepted
++				defer server.Close()
++
++				raw, err := badtls.NewRawConn(server)
++				require.NoError(t, err)
++				raw.Out.Lock()
++				_, err = raw.WriteRecordLocked(22, []byte{0, 0, 0, 0})
++				raw.Out.Unlock()
++				require.NoError(t, err)
++				if reader == "waiter" {
++					waiter, isReadWaiter := client.(N.ReadWaiter)
++					require.True(t, isReadWaiter)
++					waiter.InitializeReadWaiter(N.ReadWaitOptions{})
++					_, err = waiter.WaitReadBuffer()
++				} else {
++					_, err = client.Read(make([]byte, 16))
++				}
++				require.ErrorContains(t, err, "no renegotiation")
++			})
++		}
++	}
++}
+-- 
+2.53.0
+

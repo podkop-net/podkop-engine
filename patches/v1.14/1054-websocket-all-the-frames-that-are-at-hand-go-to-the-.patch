@@ -1,0 +1,1391 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 22:47:33 +0300
+Subject: [PATCH] websocket: all the frames that are at hand go to the client
+ in one write
+
+Servers send WebSocket messages of 4 KiB (Xray, sing-box: the size of a buffer of theirs), and each of them went to
+the client with a write of its own: 244 for a MB. On a router every write to a client is a walk through the network
+stack, the dearest step of a download after the cipher.
+
+A small parser takes the frames apart now. It is fed with pieces that may end anywhere and never reads itself, so the
+connection can take everything that TLS has at hand (several records, with the large read of its read waiter), move
+the data together in the same buffer and hand that on. It waits for nothing but the first byte, and without a buffer,
+as before. A control frame is answered in its place: data that came before it goes out first, and what came behind it
+waits until the answer is written. Fragmented messages, text messages, the masks of a client's frames, early data and
+the close codes are as they were; a test compares data, answers and errors with the reader of the library for 3000
+random streams.
+
+A download makes 57 writes to the client for a MB now. On an ARM64 machine one download takes 5.7 ms of the processor for
+a MB in place of 7.4, eight at once 4.2 in place of 7.3 (r35 8.3 and 8.3).
+
+Pdk-Feature: websocket-frames
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1054
+---
+ transport/v2raywebsocket/conn.go              | 244 ++++++---
+ transport/v2raywebsocket/evil_test.go         | 360 +++++++++++++
+ transport/v2raywebsocket/frame_reader.go      | 179 +++++++
+ transport/v2raywebsocket/frame_reader_test.go | 484 ++++++++++++++++++
+ 4 files changed, 1203 insertions(+), 64 deletions(-)
+ create mode 100644 transport/v2raywebsocket/evil_test.go
+ create mode 100644 transport/v2raywebsocket/frame_reader.go
+ create mode 100644 transport/v2raywebsocket/frame_reader_test.go
+
+diff --git a/transport/v2raywebsocket/conn.go b/transport/v2raywebsocket/conn.go
+index 6b69a7dd1..74dd2be45 100644
+--- a/transport/v2raywebsocket/conn.go
++++ b/transport/v2raywebsocket/conn.go
+@@ -15,8 +15,6 @@ import (
+ 	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/common/buf"
+ 	"github.com/sagernet/sing/common/bufio"
+-	"github.com/sagernet/sing/common/debug"
+-	E "github.com/sagernet/sing/common/exceptions"
+ 	N "github.com/sagernet/sing/common/network"
+ 	"github.com/sagernet/ws"
+ 	"github.com/sagernet/ws/wsutil"
+@@ -25,13 +23,17 @@ import (
+ type WebsocketConn struct {
+ 	net.Conn
+ 	*Writer
+-	state          ws.State
+-	reader         *wsutil.Reader
+-	controlHandler wsutil.FrameHandlerFunc
+-	remoteAddr     net.Addr
+-	// inFrame tells that the next read is payload. It is false when a header comes next.
+-	inFrame         bool
++	state      ws.State
++	frames     frameReader
++	remoteAddr net.Addr
++	// readError was found behind data that had to be given out first. The connection is over with it.
++	readError error
++
+ 	readWaitOptions N.ReadWaitOptions
++	// readWaiter is the one of the connection below, nil as long as that has none.
++	readWaiter N.ReadWaiter
++	// rest is what came behind a control frame that had to wait for the data before it.
++	rest *buf.Buffer
+ }
+ 
+ func NewConn(conn net.Conn, remoteAddr net.Addr, state ws.State) *WebsocketConn {
+@@ -43,17 +45,11 @@ func NewConn(conn net.Conn, remoteAddr net.Addr, state ws.State) *WebsocketConn
+ 		return defaultControlHandler(header, reader)
+ 	}
+ 	return &WebsocketConn{
+-		Conn:  conn,
+-		state: state,
+-		reader: &wsutil.Reader{
+-			Source:          conn,
+-			State:           state,
+-			SkipHeaderCheck: !debug.Enabled,
+-			OnIntermediate:  controlHandler,
+-		},
+-		controlHandler: controlHandler,
+-		remoteAddr:     remoteAddr,
+-		Writer:         NewWriter(conn, state),
++		Conn:       conn,
++		state:      state,
++		frames:     frameReader{state: state, control: controlHandler},
++		remoteAddr: remoteAddr,
++		Writer:     NewWriter(conn, state),
+ 	}
+ }
+ 
+@@ -71,78 +67,196 @@ func (c *WebsocketConn) Close() error {
+ }
+ 
+ func (c *WebsocketConn) Read(b []byte) (n int, err error) {
++	if len(b) == 0 {
++		return 0, nil
++	}
+ 	for {
+-		n, err = c.reader.Read(b)
+-		if err == io.EOF || err == wsutil.ErrNoFrameAdvance {
+-			c.inFrame = false
+-		}
+-		if n > 0 {
+-			err = nil
+-			return
++		err = c.answer()
++		if err != nil {
++			return 0, err
+ 		}
+-		if !E.IsMulti(err, io.EOF, wsutil.ErrNoFrameAdvance) {
+-			err = wrapWsError(err)
+-			return
++		var data []byte
++		if c.rest != nil {
++			data, err = c.takeRest(len(b))
++			if len(data) > 0 {
++				n = copy(b, data)
++				c.releaseRest()
++				return n, nil
++			}
++			c.releaseRest()
++		} else {
++			// Only what belongs to one frame: what follows it stays below, where it can be waited for.
++			n, err = c.Conn.Read(b[:min(int64(len(b)), c.frames.want())])
++			if n == 0 {
++				if err != nil {
++					return 0, c.frames.ended(err)
++				}
++				continue
++			}
++			data, _, err = c.frames.take(b[:n], n)
++			if len(data) > 0 {
++				return len(data), nil
++			}
+ 		}
+-		err = c.nextData()
+ 		if err != nil {
+-			return
++			c.readError = err
+ 		}
+ 	}
+ }
+ 
+-// nextData reads up to the payload of the next frame with data.
+-func (c *WebsocketConn) nextData() error {
++// answer answers the control frame that has come, if one has. A close, or an error, ends the reading.
++func (c *WebsocketConn) answer() error {
++	if c.readError == nil && c.frames.controlReady {
++		c.readError = wrapWsError(c.frames.answer())
++	}
++	if c.readError != nil && c.rest != nil {
++		c.rest.Release()
++		c.rest = nil
++	}
++	return c.readError
++}
++
++func (c *WebsocketConn) takeRest(limit int) (data []byte, err error) {
++	data, rest, err := c.frames.take(c.rest.Bytes(), limit)
++	c.rest.Advance(c.rest.Len() - len(rest))
++	return
++}
++
++func (c *WebsocketConn) releaseRest() {
++	if c.rest.IsEmpty() {
++		c.rest.Release()
++		c.rest = nil
++	}
++}
++
++func (c *WebsocketConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
++	c.readWaitOptions = options
++	if c.rest != nil { // was made for the options before
++		c.rest = options.Copy(c.rest)
++	}
++	if c.readWaiter != nil {
++		// Also for the size of the reads: TLS takes more from the socket when the copy loop does.
++		c.readWaiter.InitializeReadWaiter(options)
++	}
++	return false
++}
++
++// WaitReadBuffer returns the data of all the frames that the connection below has at hand: a server
++// sends frames of a few KiB, and each write to the client costs a walk through the network stack. It
++// waits for the first one only, and without a buffer.
++func (c *WebsocketConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
+ 	for {
+-		header, err := wrapWsError0(c.reader.NextFrame())
++		err = c.answer()
+ 		if err != nil {
+-			return err
++			return nil, err
+ 		}
+-		if header.OpCode.IsControl() {
+-			err = wrapWsError(c.controlHandler(header, c.reader))
++		if c.rest != nil {
++			buffer, c.rest = c.rest, nil
++		} else if c.findReadWaiter() {
++			buffer, err = c.readWaiter.WaitReadBuffer()
+ 			if err != nil {
+-				return err
++				return nil, c.frames.ended(err)
+ 			}
+-			continue
++		} else {
++			return c.waitReadBuffer()
+ 		}
+-		if header.OpCode&ws.OpBinary == 0 {
+-			err = wrapWsError(c.reader.Discard())
+-			if err != nil {
+-				return err
+-			}
+-			continue
++		err = c.unwrap(buffer)
++		if err != nil {
++			c.readError = err
+ 		}
+-		c.inFrame = true
+-		return nil
++		if !buffer.IsEmpty() {
++			return buffer, nil
++		}
++		buffer.Release()
+ 	}
+ }
+ 
+-func (c *WebsocketConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
+-	c.readWaitOptions = options
+-	return false
++// findReadWaiter reports whether the connection below can wait for data without a buffer.
++func (c *WebsocketConn) findReadWaiter() bool {
++	if c.readWaiter != nil {
++		return true
++	}
++	// Behind the answer to the upgrade there may be data in between, until it has been read.
++	readWaiter, isReadWaiter := bufio.CreateReadWaiter(c.Conn)
++	if !isReadWaiter || readWaiter.InitializeReadWaiter(c.readWaitOptions) {
++		return false
++	}
++	c.readWaiter = readWaiter
++	return true
+ }
+ 
+-// WaitReadBuffer waits for the header of a frame without a buffer: a quiet connection would hold
+-// the 64 KiB of the copy loop.
+-func (c *WebsocketConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
+-	if !c.inFrame {
+-		err = c.nextData()
++// unwrap makes of the frames in buffer their data, in one piece. An error, or a control frame, waits
++// for the data before it to be given out: the answer to it may have to wait.
++func (c *WebsocketConn) unwrap(buffer *buf.Buffer) error {
++	content := buffer.Bytes()
++	rest := content
++	var start, end int
++	for len(rest) > 0 {
++		var (
++			data []byte
++			err  error
++		)
++		data, rest, err = c.frames.take(rest, len(rest))
++		if err == nil && c.frames.controlReady && end == start {
++			err = wrapWsError(c.frames.answer())
++		}
+ 		if err != nil {
+-			return
++			buffer.Advance(start)
++			buffer.Truncate(end - start)
++			return err
++		}
++		if len(data) > 0 {
++			if end == start { // the first data stays where it is
++				start = len(content) - len(rest) - len(data)
++				end = start
++			}
++			end += copy(content[end:], data)
++		}
++		if c.frames.controlReady {
++			if len(rest) > 0 {
++				c.rest = c.readWaitOptions.NewBufferSize(len(rest))
++				c.rest.Write(rest)
++				c.readWaitOptions.PostReturn(c.rest)
++			}
++			break
+ 		}
+ 	}
+-	buffer = c.readWaitOptions.NewBuffer()
+-	for buffer.IsEmpty() {
+-		var n int
+-		n, err = c.Read(buffer.FreeBytes())
++	buffer.Advance(start)
++	buffer.Truncate(end - start)
++	return nil
++}
++
++// waitReadBuffer is WaitReadBuffer over a connection without a read waiter. It waits for the header of
++// a frame without a buffer: a quiet connection would hold the 64 KiB of the copy loop.
++func (c *WebsocketConn) waitReadBuffer() (buffer *buf.Buffer, err error) {
++	var small [ws.MaxControlFramePayloadSize]byte
++	for !c.frames.inData() {
++		err = c.answer()
+ 		if err != nil {
+-			buffer.Release()
+ 			return nil, err
+ 		}
+-		buffer.Truncate(n)
++		var n int
++		n, err = c.Conn.Read(small[:min(int64(len(small)), c.frames.want())])
++		if n == 0 {
++			if err != nil {
++				return nil, c.frames.ended(err)
++			}
++			continue
++		}
++		_, _, err = c.frames.take(small[:n], n)
++		if err != nil {
++			c.readError = err
++		}
++	}
++	buffer = c.readWaitOptions.NewBuffer()
++	n, err := c.Read(buffer.FreeBytes())
++	if err != nil {
++		buffer.Release()
++		return nil, err
+ 	}
++	buffer.Truncate(n)
+ 	c.readWaitOptions.PostReturn(buffer)
+-	return
++	return buffer, nil
+ }
+ 
+ func (c *WebsocketConn) Write(p []byte) (n int, err error) {
+@@ -205,7 +319,9 @@ func (c *EarlyWebsocketConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
+ 	if err != nil {
+ 		return
+ 	}
+-	conn.InitializeReadWaiter(c.readWaitOptions)
++	if conn.readWaitOptions != c.readWaitOptions {
++		conn.InitializeReadWaiter(c.readWaitOptions)
++	}
+ 	return wrapWsError0(conn.WaitReadBuffer())
+ }
+ 
+diff --git a/transport/v2raywebsocket/evil_test.go b/transport/v2raywebsocket/evil_test.go
+new file mode 100644
+index 000000000..2ad19717e
+--- /dev/null
++++ b/transport/v2raywebsocket/evil_test.go
+@@ -0,0 +1,360 @@
++package v2raywebsocket
++
++import (
++	"bytes"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"io"
++	"math/rand"
++	"net"
++	"os"
++	"strconv"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	E "github.com/sagernet/sing/common/exceptions"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/ws"
++	"github.com/sagernet/ws/wsutil"
++
++	"github.com/stretchr/testify/require"
++)
++
++// libraryConn reads as WebsocketConn did before it took the frames apart itself: with the reader of
++// the library.
++type libraryConn struct {
++	reader  *wsutil.Reader
++	control wsutil.FrameHandlerFunc
++}
++
++func newLibraryConn(conn net.Conn, state ws.State) *libraryConn {
++	handler := wsutil.ControlFrameHandler(conn, state)
++	control := func(header ws.Header, reader io.Reader) error {
++		if header.Length > ws.MaxControlFramePayloadSize {
++			return ws.ErrProtocolControlPayloadOverflow
++		}
++		return handler(header, reader)
++	}
++	return &libraryConn{&wsutil.Reader{Source: conn, State: state, SkipHeaderCheck: true, OnIntermediate: control}, control}
++}
++
++func (c *libraryConn) Read(b []byte) (n int, err error) {
++	for {
++		n, err = c.reader.Read(b)
++		if n > 0 {
++			return n, nil
++		}
++		if !E.IsMulti(err, io.EOF, wsutil.ErrNoFrameAdvance) {
++			return 0, wrapWsError(err)
++		}
++		for {
++			header, nextErr := wrapWsError0(c.reader.NextFrame())
++			if nextErr != nil {
++				return 0, nextErr
++			}
++			if header.OpCode.IsControl() {
++				err = wrapWsError(c.control(header, c.reader))
++			} else if header.OpCode&ws.OpBinary == 0 {
++				err = wrapWsError(c.reader.Discard())
++			} else {
++				break
++			}
++			if err != nil {
++				return 0, err
++			}
++		}
++	}
++}
++
++type evilFrames struct {
++	// What the library makes something else of, which a server that keeps to the rules never sends:
++	// a control frame in fragments, which it takes for the begin of a message.
++	fragmentedControl bool
++	// The library does not see the end of the connection inside of a frame that it throws away.
++	noData bool
++
++	steps  []string
++	stream []byte
++	end    error
++}
++
++func (f *evilFrames) add(random *rand.Rand, name string, first, masks byte, length []byte, payload []byte) {
++	f.steps = append(f.steps, name)
++	f.stream = append(f.stream, first, masks|length[0])
++	f.stream = append(f.stream, length[1:]...)
++	if masks != 0 {
++		mask := [4]byte{byte(random.Intn(256)), byte(random.Intn(256)), byte(random.Intn(256)), byte(random.Intn(256))}
++		f.stream = append(f.stream, mask[:]...)
++		payload = bytes.Clone(payload)
++		ws.Cipher(payload, mask, 0)
++	}
++	f.stream = append(f.stream, payload...)
++}
++
++func evilLength(random *rand.Rand, n int) []byte {
++	form := random.Intn(12)
++	switch {
++	case n > 0xffff || form == 0: // longer than it has to be
++		return binary.BigEndian.AppendUint64([]byte{127}, uint64(n))
++	case n > 125 || form == 1:
++		return binary.BigEndian.AppendUint16([]byte{126}, uint16(n))
++	default:
++		return []byte{byte(n)}
++	}
++}
++
++func newEvilFrames(random *rand.Rand, wild bool) *evilFrames {
++	f := &evilFrames{end: io.EOF}
++	if random.Intn(3) == 0 {
++		f.end = &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}
++	}
++	fragmented := false
++	for range 1 + random.Intn(30) {
++		opCode, fin := ws.OpBinary, random.Intn(3) > 0
++		if fragmented {
++			opCode = ws.OpContinuation
++		} else if random.Intn(6) == 0 {
++			opCode = ws.OpText
++		}
++		size := []int{0, 1, 125, 126, 1000, 65535, 65536, 5, 5, 5}[random.Intn(10)]
++		isControl := random.Intn(4) == 0
++		if isControl {
++			opCode, fin = []ws.OpCode{ws.OpPing, ws.OpPing, ws.OpPong}[random.Intn(3)], true
++			size = []int{0, 1, 30, 125}[random.Intn(4)]
++		}
++		var masks, rsv byte
++		if wild {
++			if random.Intn(8) == 0 {
++				masks = 0x80
++			}
++			switch random.Intn(60) {
++			case 0:
++				rsv = byte(1+random.Intn(7)) << 4
++			case 1:
++				opCode = ws.OpCode(random.Intn(16))
++				isControl = opCode.IsControl()
++			case 2:
++				size = 126 + random.Intn(300)
++			case 3:
++				fin = !fin
++			case 4: // a length that never comes
++				f.add(random, "endless", 0x82, 0, binary.BigEndian.AppendUint64([]byte{127}, []uint64{1 << 62, 1<<63 - 1, 1 << 63, 1<<64 - 1, 1 << 32}[random.Intn(5)]), nil)
++			}
++		}
++		payload := make([]byte, size)
++		random.Read(payload)
++		first := byte(opCode) | rsv
++		if fin {
++			first |= 0x80
++		}
++		if !isControl {
++			fragmented = !fin
++		}
++		f.fragmentedControl = f.fragmentedControl || isControl && !fin
++		f.noData = f.noData || !isControl && opCode&ws.OpBinary == 0
++		f.add(random, fmt.Sprintf("opcode %x fin %v rsv %x mask %x, %d", opCode, fin, rsv>>4, masks, size), first, masks, evilLength(random, size), payload)
++	}
++	if random.Intn(2) == 0 {
++		var reason []byte
++		switch random.Intn(5) {
++		case 0:
++		case 1:
++			reason = []byte{3} // half a code
++		case 2:
++			reason = ws.NewCloseFrameBody(ws.StatusCode([]int{0, 999, 1005, 1006, 1015, 2999, 5000, 65535}[random.Intn(8)]), "")
++		case 3:
++			reason = ws.NewCloseFrameBody(ws.StatusCode([]int{1001, 1002, 1009, 1011, 3000, 4999}[random.Intn(6)]), "a reason")
++		case 4:
++			reason = ws.NewCloseFrameBody(ws.StatusNormalClosure, "\xff\xfe no text")
++		}
++		f.add(random, fmt.Sprintf("close %q", reason), 0x88, 0, []byte{byte(len(reason))}, reason)
++		f.add(random, "behind the close", 0x82, 0, []byte{4}, []byte("data"))
++	}
++	if random.Intn(4) == 0 {
++		f.stream = f.stream[:random.Intn(len(f.stream)+1)]
++		f.steps = append(f.steps, "cut")
++	}
++	return f
++}
++
++func evilPieces(random *rand.Rand, stream []byte) (pieces [][]byte) {
++	most := []int{3, 50, 1500, 16384, 64000}[random.Intn(5)]
++	for len(stream) > 0 {
++		size := min(len(stream), 1+random.Intn(most))
++		pieces = append(pieces, bytes.Clone(stream[:size]))
++		stream = stream[size:]
++	}
++	return
++}
++
++func evilError(err error) string {
++	for _, one := range []error{io.ErrUnexpectedEOF, io.EOF, syscall.ECONNRESET} {
++		if errors.Is(err, one) {
++			return one.Error()
++		}
++	}
++	return err.Error()
++}
++
++// The new way has to give what the library gives for whatever the other side sends: the data, the
++// answers to it and the kind of the end. EVIL_SEEDS=1-4000 runs more scripts: two
++// minutes, half an hour with the race detector.
++func TestEvilFrames(t *testing.T) {
++	from, to := int64(1), int64(300)
++	if first, last, isRange := strings.Cut(os.Getenv("EVIL_SEEDS"), "-"); isRange {
++		from, _ = strconv.ParseInt(first, 10, 64)
++		to, _ = strconv.ParseInt(last, 10, 64)
++	}
++	differences := make(map[string]int)
++	ends := make(map[string]int)
++	for seed := from; seed <= to; seed++ {
++		random := rand.New(rand.NewSource(seed))
++		state := []ws.State{ws.StateClientSide, ws.StateServerSide}[seed&1]
++		frames := newEvilFrames(random, seed%4 > 1)
++
++		below := &piecesConn{pieces: evilPieces(random, frames.stream), end: frames.end}
++		library := newLibraryConn(below, state)
++		var want []byte
++		var wantErr error
++		b := make([]byte, 40000)
++		for wantErr == nil {
++			var n int
++			n, wantErr = library.Read(b)
++			want = append(want, b[:n]...)
++		}
++		wantAnswers := joined(below.written)
++		ends[evilError(wantErr)]++
++
++		for how := range 3 { // read, wait over a waiter, wait over none
++			below = &piecesConn{pieces: evilPieces(random, frames.stream), end: frames.end}
++			var conn net.Conn = below
++			if how == 1 {
++				conn = waitingPiecesConn{below}
++			}
++			tested := NewConn(conn, nil, state)
++			options := N.ReadWaitOptions{FrontHeadroom: random.Intn(2) * 9, RearHeadroom: random.Intn(2) * 11}
++			tested.InitializeReadWaiter(options)
++			var got []byte
++			var err error
++			for err == nil {
++				if how == 0 {
++					var n int
++					n, err = tested.Read(b[:1+random.Intn(len(b))])
++					got = append(got, b[:n]...)
++					continue
++				}
++				if random.Intn(10) == 0 {
++					options = N.ReadWaitOptions{FrontHeadroom: random.Intn(2) * 9, RearHeadroom: random.Intn(2) * 11}
++					tested.InitializeReadWaiter(options)
++				}
++				var buffer *buf.Buffer
++				buffer, err = tested.WaitReadBuffer()
++				if err == nil {
++					if buffer.IsEmpty() || buffer.Start() < options.FrontHeadroom || buffer.FreeLen() < options.RearHeadroom {
++						differences["a buffer without data or headroom"]++
++					}
++					got = append(got, buffer.Bytes()...)
++					buffer.Release()
++				}
++			}
++			var again error
++			if how == 0 {
++				_, again = tested.Read(b)
++			} else {
++				_, again = tested.WaitReadBuffer()
++			}
++			gotAnswers := joined(below.written)
++			key := ""
++			switch {
++			case frames.fragmentedControl: // that it ends without a panic is enough
++			case evilError(wantErr) == "EOF" && frames.noData && evilError(err) == "unexpected EOF" && bytes.Equal(want, got):
++			case !bytes.Equal(want, got):
++				key = "data"
++			case errors.Is(wantErr, io.ErrUnexpectedEOF) && errors.Is(err, io.ErrUnexpectedEOF) && bytes.HasPrefix(wantAnswers, gotAnswers) && bytes.Equal(want, got):
++				// The library answers a ping whose end does not come with what has come.
++			case len(wantAnswers) != len(gotAnswers), !strings.Contains(err.Error(), "status code") && !strings.Contains(err.Error(), "utf8") && !bytes.Equal(wantAnswers, gotAnswers):
++				// The library answers a wrong close with the reason masked and without the mask.
++				key = "answers"
++			case evilError(wantErr) != evilError(err):
++				key = "error " + evilError(wantErr) + " / " + evilError(err)
++			case again == nil:
++				key = "goes on behind the end"
++			}
++			if key != "" {
++				if differences[key] < 3 {
++					t.Logf("seed %d, way %d, %s:\n  library %d bytes, %d bytes of answers, %v\n  own     %d bytes, %d bytes of answers, %v\n  %s", seed, how, key, len(want), len(wantAnswers), wantErr, len(got), len(gotAnswers), err, strings.Join(frames.steps, "\n  "))
++				}
++				differences[key]++
++			}
++		}
++	}
++	t.Log("ends:", ends)
++	if len(differences) > 0 {
++		t.Error("differences:", differences)
++	}
++}
++
++// joined is what was written, without the masks, which are random.
++func joined(written [][]byte) (all []byte) {
++	reader := bytes.NewReader(bytes.Join(written, nil))
++	for reader.Len() > 0 {
++		frame, err := ws.ReadFrame(reader)
++		if err != nil {
++			return append(all, "NO FRAME"...)
++		}
++		if frame.Header.Masked {
++			frame = ws.UnmaskFrame(frame)
++		}
++		frame.Header.Masked, frame.Header.Mask = false, [4]byte{}
++		all = append(all, ws.MustCompileFrame(frame)...)
++	}
++	return
++}
++
++// What is left behind a control frame has the headroom of the options that are asked for later.
++func TestEvilHeadroomOfRest(t *testing.T) {
++	random := rand.New(rand.NewSource(1))
++	frames := &evilFrames{}
++	for _, opCode := range []ws.OpCode{ws.OpBinary, ws.OpPing, ws.OpBinary} {
++		frames.add(random, "", 0x80|byte(opCode), 0, []byte{5}, []byte("12345"))
++	}
++	below := &piecesConn{pieces: [][]byte{frames.stream}, end: io.EOF}
++	conn := NewConn(waitingPiecesConn{below}, nil, ws.StateClientSide)
++	conn.InitializeReadWaiter(N.ReadWaitOptions{})
++	buffer, err := conn.WaitReadBuffer()
++	require.NoError(t, err)
++	buffer.Release()
++	conn.InitializeReadWaiter(N.ReadWaitOptions{FrontHeadroom: 100, RearHeadroom: 50})
++	buffer, err = conn.WaitReadBuffer()
++	require.NoError(t, err)
++	require.Equal(t, "12345", string(buffer.Bytes()))
++	require.GreaterOrEqual(t, buffer.Start(), 100)
++	require.GreaterOrEqual(t, buffer.FreeLen(), 50)
++}
++
++// Many pings at once, with an other side that does not read the answers: the reader has to wait, and
++// may not collect them.
++func TestEvilPings(t *testing.T) {
++	random := rand.New(rand.NewSource(1))
++	frames := &evilFrames{}
++	for range 100000 {
++		frames.add(random, "", 0x89, 0, []byte{0}, nil)
++	}
++	frames.add(random, "", 0x82, 0, []byte{4}, []byte("data"))
++	below := &piecesConn{end: io.EOF}
++	for stream := frames.stream; len(stream) > 0; {
++		size := min(16384, len(stream))
++		below.pieces = append(below.pieces, stream[:size])
++		stream = stream[size:]
++	}
++	conn := NewConn(waitingPiecesConn{below}, nil, ws.StateClientSide)
++	started := time.Now()
++	buffer, err := conn.WaitReadBuffer()
++	require.NoError(t, err)
++	require.Equal(t, "data", string(buffer.Bytes()))
++	t.Logf("%d answers in %v", len(below.written), time.Since(started))
++}
+diff --git a/transport/v2raywebsocket/frame_reader.go b/transport/v2raywebsocket/frame_reader.go
+new file mode 100644
+index 000000000..5ef44b6ef
+--- /dev/null
++++ b/transport/v2raywebsocket/frame_reader.go
+@@ -0,0 +1,179 @@
++package v2raywebsocket
++
++import (
++	"bytes"
++	"encoding/binary"
++	"io"
++
++	"github.com/sagernet/sing/common/debug"
++	"github.com/sagernet/ws"
++	"github.com/sagernet/ws/wsutil"
++)
++
++// frameReader takes the frames that the other side sends apart (podkop-engine).
++//
++// It is given the bytes as they come, in pieces that may end anywhere, and never reads itself: so the
++// connection can take all the frames that are at hand without waiting for one more. It holds what has
++// come of a header and of a control frame, and nothing else.
++type frameReader struct {
++	state   ws.State // with ws.StateFragmented between the first and the last frame of a message
++	control wsutil.FrameHandlerFunc
++
++	header       [ws.MaxHeaderSize]byte
++	headerLength int
++
++	// The frame whose payload comes next.
++	frame     ws.Header
++	inPayload bool
++	left      int64 // what has not come of the payload
++	// What the message is counts for its fragments: they carry no type of their own.
++	isData bool
++
++	content       [ws.MaxControlFramePayloadSize]byte // of a control frame
++	contentLength int
++	// controlReady tells that a control frame is complete. Whoever reads calls answer before it goes on.
++	controlReady bool
++}
++
++// want is how many bytes can come next that belong together: what is missing of a header, or of a
++// payload. It is never 0.
++func (r *frameReader) want() int64 {
++	if r.inPayload {
++		return r.left
++	}
++	return int64(r.headerSize() - r.headerLength)
++}
++
++// headerSize is the size of the header as far as it is known.
++func (r *frameReader) headerSize() int {
++	size := ws.MinHeaderSize
++	if r.headerLength < size {
++		return size
++	}
++	switch r.header[1] & 0x7f {
++	case 126:
++		size += 2
++	case 127:
++		size += 8
++	}
++	if r.header[1]&0x80 != 0 {
++		size += 4
++	}
++	return size
++}
++
++// inData tells that the payload of a frame with data comes next.
++func (r *frameReader) inData() bool {
++	return r.inPayload && r.isData && !r.frame.OpCode.IsControl()
++}
++
++// take takes from the front of b until there is data, at most limit bytes of it, or a control frame is
++// complete, or nothing is left. The data is a part of b, unmasked in place.
++func (r *frameReader) take(b []byte, limit int) (data []byte, rest []byte, err error) {
++	for len(b) > 0 && !r.controlReady {
++		if !r.inPayload {
++			n := copy(r.header[r.headerLength:r.headerSize()], b)
++			r.headerLength += n
++			b = b[n:]
++			if r.headerLength == r.headerSize() { // the first two bytes tell that there is more of it
++				err = r.headerDone()
++				if err != nil {
++					return nil, b, err
++				}
++			}
++			continue
++		}
++		isData := r.inData()
++		size := int(min(r.left, int64(len(b))))
++		if isData {
++			size = min(size, limit)
++		}
++		piece := b[:size]
++		b = b[size:]
++		if r.frame.Masked {
++			ws.Cipher(piece, r.frame.Mask, int((r.frame.Length-r.left)&3))
++		}
++		if r.frame.OpCode.IsControl() {
++			r.contentLength += copy(r.content[r.contentLength:], piece)
++		}
++		r.left -= int64(size)
++		if r.left == 0 {
++			r.payloadDone()
++		}
++		if isData {
++			return piece, b, nil
++		}
++	}
++	return nil, b, nil
++}
++
++func (r *frameReader) headerDone() error {
++	r.headerLength = 0
++	header := ws.Header{
++		Fin:    r.header[0]&0x80 != 0,
++		Rsv:    r.header[0] & 0x70 >> 4,
++		OpCode: ws.OpCode(r.header[0] & 0x0f),
++		Masked: r.header[1]&0x80 != 0,
++		Length: int64(r.header[1] & 0x7f),
++	}
++	extension := r.header[ws.MinHeaderSize:]
++	switch header.Length {
++	case 126:
++		header.Length = int64(binary.BigEndian.Uint16(extension))
++		extension = extension[2:]
++	case 127:
++		if extension[0]&0x80 != 0 {
++			return ws.ErrHeaderLengthMSB
++		}
++		header.Length = int64(binary.BigEndian.Uint64(extension))
++		extension = extension[8:]
++	}
++	if header.Masked {
++		copy(header.Mask[:], extension)
++	}
++	if debug.Enabled {
++		err := ws.CheckHeader(header, r.state)
++		if err != nil {
++			return err
++		}
++	}
++	if header.OpCode.IsControl() {
++		if header.Length > ws.MaxControlFramePayloadSize {
++			return ws.ErrProtocolControlPayloadOverflow
++		}
++		r.contentLength = 0
++	} else if !r.state.Fragmented() {
++		r.isData = header.OpCode&ws.OpBinary != 0
++	}
++	r.frame, r.left, r.inPayload = header, header.Length, true
++	if r.left == 0 {
++		r.payloadDone()
++	}
++	return nil
++}
++
++func (r *frameReader) payloadDone() {
++	r.inPayload = false
++	switch {
++	case r.frame.OpCode.IsControl():
++		r.controlReady = true
++	case r.frame.Fin:
++		r.state = r.state.Clear(ws.StateFragmented)
++	default:
++		r.state = r.state.Set(ws.StateFragmented)
++	}
++}
++
++// answer hands the control frame that is complete to its handler.
++func (r *frameReader) answer() error {
++	r.controlReady = false
++	return r.control(r.frame, bytes.NewReader(r.content[:r.contentLength]))
++}
++
++// ended tells what the end of the connection is: only between two messages it is one.
++func (r *frameReader) ended(err error) error {
++	if err == io.EOF && (r.inPayload || r.headerLength > 0 || r.state.Fragmented()) {
++		return io.ErrUnexpectedEOF
++	}
++	return err
++}
+diff --git a/transport/v2raywebsocket/frame_reader_test.go b/transport/v2raywebsocket/frame_reader_test.go
+new file mode 100644
+index 000000000..8ca163adb
+--- /dev/null
++++ b/transport/v2raywebsocket/frame_reader_test.go
+@@ -0,0 +1,484 @@
++package v2raywebsocket
++
++import (
++	"bytes"
++	"errors"
++	"io"
++	mRand "math/rand"
++	"net"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/ws"
++	"github.com/sagernet/ws/wsutil"
++
++	"github.com/stretchr/testify/require"
++)
++
++// piecesConn is the connection below a WebSocket: each read gives one of the pieces, or the end. It
++// has a read waiter, as a TLS connection has, if waits is set.
++type piecesConn struct {
++	net.Conn // nil: nothing else is called
++	pieces   [][]byte
++	end      error
++	written  [][]byte
++	options  N.ReadWaitOptions
++	taken    int // the pieces that were read
++	onWrite  func()
++}
++
++func (c *piecesConn) next() ([]byte, error) {
++	if len(c.pieces) == 0 {
++		return nil, c.end
++	}
++	piece := c.pieces[0]
++	c.pieces = c.pieces[1:]
++	c.taken++
++	return piece, nil
++}
++
++func (c *piecesConn) Read(b []byte) (int, error) {
++	piece, err := c.next()
++	if err != nil {
++		return 0, err
++	}
++	n := copy(b, piece)
++	if n < len(piece) {
++		c.pieces = append([][]byte{piece[n:]}, c.pieces...)
++		c.taken--
++	}
++	return n, nil
++}
++
++func (c *piecesConn) Write(b []byte) (int, error) {
++	c.written = append(c.written, bytes.Clone(b))
++	if c.onWrite != nil {
++		c.onWrite()
++	}
++	return len(b), nil
++}
++
++type waitingPiecesConn struct{ *piecesConn }
++
++func (c waitingPiecesConn) InitializeReadWaiter(options N.ReadWaitOptions) bool {
++	c.options = options
++	return false
++}
++
++func (c waitingPiecesConn) WaitReadBuffer() (*buf.Buffer, error) {
++	piece, err := c.next()
++	if err != nil {
++		return nil, err
++	}
++	buffer := c.options.NewBufferSize(len(piece))
++	buffer.Write(piece)
++	c.options.PostReturn(buffer)
++	return buffer, nil
++}
++
++func cut(stream []byte, at ...int) (pieces [][]byte) {
++	start := 0
++	for _, end := range append(at, len(stream)) {
++		if end > start {
++			pieces = append(pieces, bytes.Clone(stream[start:end])) // it is unmasked in place
++			start = end
++		}
++	}
++	return
++}
++
++// readAlternately reads with a read waiter and with a plain read in turns.
++func readAlternately(random *mRand.Rand, conn *WebsocketConn) (data []byte, err error) {
++	conn.InitializeReadWaiter(N.ReadWaitOptions{FrontHeadroom: 7, RearHeadroom: 9})
++	for {
++		if random.Intn(2) == 0 {
++			var buffer *buf.Buffer
++			buffer, err = conn.WaitReadBuffer()
++			if err != nil {
++				return
++			}
++			if buffer.IsEmpty() || buffer.Start() < 7 || buffer.FreeLen() < 9 {
++				return data, errors.New("a buffer without data or headroom")
++			}
++			data = append(data, buffer.Bytes()...)
++			buffer.Release()
++		} else {
++			b := make([]byte, 1+random.Intn(300))
++			var n int
++			n, err = conn.Read(b)
++			if err != nil {
++				return
++			}
++			data = append(data, b[:n]...)
++		}
++	}
++}
++
++func masked(random *mRand.Rand, frame ws.Frame) ws.Frame {
++	return ws.MaskFrameWith(frame, [4]byte{byte(random.Intn(256)), byte(random.Intn(256)), byte(random.Intn(256)), byte(random.Intn(256))})
++}
++
++// everyKind has each kind of a frame once, with each form of the length.
++func everyKind(random *mRand.Rand, masks bool) (stream []byte, data []byte) {
++	add := func(opCode ws.OpCode, fin bool, payload []byte) {
++		frame := ws.NewFrame(opCode, fin, payload)
++		if masks {
++			frame = masked(random, frame)
++		}
++		stream = append(stream, ws.MustCompileFrame(frame)...)
++	}
++	content := func(n int) []byte {
++		b := make([]byte, n)
++		random.Read(b)
++		data = append(data, b...)
++		return b
++	}
++	add(ws.OpBinary, true, content(5))
++	add(ws.OpPing, true, []byte("first"))
++	add(ws.OpBinary, false, content(130))
++	add(ws.OpPing, true, nil)
++	add(ws.OpContinuation, false, nil)
++	add(ws.OpPong, true, []byte("unasked"))
++	add(ws.OpContinuation, true, content(1))
++	add(ws.OpText, false, []byte("not data"))
++	add(ws.OpPing, true, []byte("second"))
++	add(ws.OpContinuation, true, []byte("nor this"))
++	add(ws.OpBinary, true, nil)
++	add(ws.OpBinary, true, content(300))
++	add(ws.OpClose, true, ws.NewCloseFrameBody(ws.StatusNormalClosure, ""))
++	add(ws.OpBinary, true, []byte("behind the end"))
++	return
++}
++
++// answers are the frames that were sent back, unmasked.
++func answers(t *testing.T, written [][]byte) (frames []string) {
++	reader := bytes.NewReader(bytes.Join(written, nil))
++	for reader.Len() > 0 {
++		frame, err := ws.ReadFrame(reader)
++		require.NoError(t, err)
++		if frame.Header.Masked {
++			frame = ws.UnmaskFrame(frame)
++		}
++		frames = append(frames, string(rune('0'+frame.Header.OpCode))+string(frame.Payload))
++	}
++	return
++}
++
++// The pieces of the connection below may end at every place of a frame, whoever reads, on both sides.
++func TestFramesCutEverywhere(t *testing.T) {
++	random := mRand.New(mRand.NewSource(1))
++	for _, state := range []ws.State{ws.StateClientSide, ws.StateServerSide} {
++		stream, want := everyKind(random, state == ws.StateServerSide)
++		for first := range len(stream) + 1 {
++			for _, second := range []int{first, first + 1, first + 3, first + 1 + random.Intn(200)} {
++				below := &piecesConn{pieces: cut(stream, first, min(second, len(stream))), end: errors.New("nothing may be read behind the close")}
++				var conn net.Conn = below
++				if random.Intn(3) > 0 {
++					conn = waitingPiecesConn{below}
++				}
++				tested := NewConn(conn, nil, state)
++				data, err := readAlternately(random, tested)
++				require.ErrorIs(t, err, io.EOF, "%d %d", first, second)
++				require.Equal(t, want, data, "%d %d", first, second)
++				require.Equal(t, []string{":first", ":", ":second", "8\x03\xe8"}, answers(t, below.written))
++			}
++		}
++	}
++}
++
++// All frames of a read below come out together, those of a message in fragments and without data too;
++// what is not there is not waited for.
++func TestWaitReadBufferTakesAllFrames(t *testing.T) {
++	random := mRand.New(mRand.NewSource(2))
++	var stream, want []byte
++	for i := range 16 {
++		content := make([]byte, 4096)
++		random.Read(content)
++		stream = append(stream, ws.MustCompileFrame(ws.NewFrame([]ws.OpCode{ws.OpBinary, ws.OpContinuation}[i%2], i%2 == 1, content))...)
++		want = append(want, content...)
++	}
++	for _, last := range []int{0, 1, 4, 100, 5000} { // of the last frames that have not come yet
++		below := &piecesConn{pieces: [][]byte{bytes.Clone(stream[:len(stream)-last])}, end: errors.New("it was read once more")}
++		conn := NewConn(waitingPiecesConn{below}, nil, ws.StateClientSide)
++		conn.InitializeReadWaiter(N.ReadWaitOptions{})
++		buffer, err := conn.WaitReadBuffer()
++		require.NoError(t, err)
++		require.Equal(t, 1, below.taken)
++		missing := min(last, 4096) + max(0, last-4100)
++		require.True(t, bytes.Equal(want[:len(want)-missing], buffer.Bytes()), "%d", last)
++		buffer.Release()
++		below.pieces = [][]byte{bytes.Clone(stream[len(stream)-last:])}
++		if last > 0 {
++			buffer, err = conn.WaitReadBuffer()
++			require.NoError(t, err)
++			require.True(t, bytes.Equal(want[len(want)-missing:], buffer.Bytes()), "%d", last)
++			buffer.Release()
++		}
++		require.Nil(t, conn.rest)
++	}
++}
++
++// The answer to a ping may have to wait for the upload: the data before the ping is given out first,
++// and what follows the ping is not lost.
++func TestAnswerWaitsForData(t *testing.T) {
++	var stream []byte
++	for _, frame := range []ws.Frame{
++		ws.NewBinaryFrame([]byte("before")), ws.NewPingFrame([]byte("1")), ws.NewPingFrame([]byte("2")),
++		ws.NewBinaryFrame([]byte("between")), ws.NewPongFrame([]byte("3")), ws.NewBinaryFrame([]byte("after")),
++		ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusGoingAway, "gone")), ws.NewBinaryFrame([]byte("never")),
++	} {
++		stream = append(stream, ws.MustCompileFrame(frame)...)
++	}
++	below := &piecesConn{pieces: [][]byte{stream}, end: errors.New("it was read once more")}
++	conn := NewConn(waitingPiecesConn{below}, nil, ws.StateClientSide)
++	conn.InitializeReadWaiter(N.ReadWaitOptions{FrontHeadroom: 100, RearHeadroom: 50})
++	for i, want := range []string{"before", "between", "after"} {
++		buffer, err := conn.WaitReadBuffer()
++		require.NoError(t, err)
++		require.Equal(t, want, string(buffer.Bytes()))
++		require.GreaterOrEqual(t, buffer.Start(), 100)
++		require.GreaterOrEqual(t, buffer.FreeLen(), 50)
++		buffer.Release()
++		require.Equal(t, [][]string{nil, {":1", ":2"}, {":1", ":2"}}[i], answers(t, below.written))
++	}
++	for range 2 { // the end stays the end
++		_, err := conn.WaitReadBuffer()
++		var closed wsutil.ClosedError
++		require.ErrorAs(t, err, &closed)
++		require.Equal(t, wsutil.ClosedError{Code: ws.StatusGoingAway, Reason: "gone"}, closed)
++	}
++	require.Equal(t, []string{":1", ":2", "8\x03\xe9"}, answers(t, below.written))
++	require.Nil(t, conn.rest)
++	require.Equal(t, 1, below.taken)
++}
++
++// What is no frame ends the connection, behind the data before it.
++func TestInvalidFrames(t *testing.T) {
++	good := ws.MustCompileFrame(ws.NewBinaryFrame([]byte("good")))
++	for name, invalid := range map[string]struct {
++		stream string
++		err    string
++	}{
++		"length":         {"\x82\x7f\x80\x00\x00\x00\x00\x00\x00\x01", ws.ErrHeaderLengthMSB.Error()},
++		"control length": {"\x89\x7e\x00\x7e" + strings.Repeat("x", 126), ws.ErrProtocolControlPayloadOverflow.Error()},
++		"control type":   {"\x8b\x00", wsutil.ErrNotControlFrame.Error()},
++		"close body":     {"\x88\x01x", ws.ErrProtocolStatusCodeNotInUse.Error()},
++	} {
++		for _, waits := range []bool{true, false} {
++			for _, before := range []string{"", string(good)} {
++				below := &piecesConn{pieces: [][]byte{[]byte(before + invalid.stream + string(good))}, end: io.EOF}
++				var conn net.Conn = below
++				if waits {
++					conn = waitingPiecesConn{below}
++				}
++				data, err := readAll(t, NewConn(conn, nil, ws.StateClientSide))
++				require.ErrorContains(t, err, invalid.err, name)
++				require.Equal(t, before != "", string(data) == "good", name)
++			}
++		}
++	}
++}
++
++// The end of the connection is one only between two messages.
++func TestEndInsideOfMessage(t *testing.T) {
++	frame := ws.MustCompileFrame(ws.NewBinaryFrame(make([]byte, 200)))
++	fragment := ws.MustCompileFrame(ws.NewFrame(ws.OpBinary, false, []byte("abc")))
++	for _, stream := range [][]byte{frame[:1], frame[:2], frame[:3], frame[:4], frame[:5], frame[:203], fragment} {
++		for _, waits := range []bool{true, false} {
++			below := &piecesConn{pieces: [][]byte{bytes.Clone(stream)}, end: io.EOF}
++			var conn net.Conn = below
++			if waits {
++				conn = waitingPiecesConn{below}
++			}
++			_, err := readAll(t, NewConn(conn, nil, ws.StateClientSide))
++			require.ErrorIs(t, err, io.ErrUnexpectedEOF, "%d", len(stream))
++		}
++	}
++	data, err := readAll(t, NewConn(waitingPiecesConn{&piecesConn{pieces: [][]byte{bytes.Clone(frame)}, end: io.EOF}}, nil, ws.StateClientSide))
++	require.ErrorIs(t, err, io.EOF)
++	require.Len(t, data, 200)
++}
++
++// referenceReader reads as the connection did with the reader of the library.
++type referenceReader struct {
++	reader  *wsutil.Reader
++	control wsutil.FrameHandlerFunc
++}
++
++func (r *referenceReader) readAll() (data []byte, err error) {
++	b := make([]byte, 1000)
++	for {
++		var n int
++		n, err = r.reader.Read(b)
++		data = append(data, b[:n]...)
++		if n > 0 || err == nil {
++			continue
++		}
++		if !errors.Is(err, io.EOF) && !errors.Is(err, wsutil.ErrNoFrameAdvance) {
++			return
++		}
++		for {
++			var header ws.Header
++			header, err = r.reader.NextFrame()
++			if err != nil {
++				return
++			}
++			if header.OpCode.IsControl() {
++				err = r.control(header, r.reader)
++				if err != nil {
++					return
++				}
++				continue
++			}
++			if header.OpCode&ws.OpBinary == 0 {
++				err = r.reader.Discard()
++				if err != nil {
++					return
++				}
++				continue
++			}
++			break
++		}
++	}
++}
++
++func hasControlFragment(stream []byte) bool {
++	reader := bytes.NewReader(stream)
++	for {
++		header, err := ws.ReadHeader(reader)
++		if err != nil {
++			return false
++		}
++		if header.OpCode.IsControl() && !header.Fin {
++			return true
++		}
++		_, err = io.CopyN(io.Discard, reader, header.Length)
++		if err != nil {
++			return false
++		}
++	}
++}
++
++// The same data and the same answers as with the reader of the library, for streams of frames with
++// faults at random places.
++func TestFramesAsLibrary(t *testing.T) {
++	for seed := range int64(3000) {
++		random := mRand.New(mRand.NewSource(seed))
++		state := []ws.State{ws.StateClientSide, ws.StateServerSide}[random.Intn(2)]
++		var stream []byte
++		for range 1 + random.Intn(12) {
++			content := make([]byte, []int{0, 1, 2, 125, 126, 127, 700, 65535, 65536}[random.Intn(9)])
++			random.Read(content)
++			opCode := []ws.OpCode{ws.OpBinary, ws.OpBinary, ws.OpContinuation, ws.OpText, ws.OpPing, ws.OpPong, ws.OpClose}[random.Intn(7)]
++			if opCode.IsControl() {
++				content = content[:min(len(content), random.Intn(126))]
++			}
++			frame := ws.NewFrame(opCode, opCode.IsControl() || random.Intn(3) > 0, content)
++			if random.Intn(4) > 0 == (state == ws.StateServerSide) {
++				frame = masked(random, frame)
++			}
++			stream = append(stream, ws.MustCompileFrame(frame)...)
++		}
++		if random.Intn(3) == 0 {
++			stream[random.Intn(len(stream))] ^= 1 << random.Intn(8)
++		}
++		if random.Intn(3) == 0 {
++			stream = stream[:random.Intn(len(stream)+1)]
++		}
++		if hasControlFragment(stream) {
++			continue // not allowed; the library takes what follows for a part of a message
++		}
++		reference := &piecesConn{pieces: [][]byte{bytes.Clone(stream)}, end: io.EOF}
++		control := NewConn(reference, nil, state).frames.control
++		want, wantErr := (&referenceReader{&wsutil.Reader{Source: reference, State: state, SkipHeaderCheck: true, OnIntermediate: control}, control}).readAll()
++
++		var at []int
++		for place := range len(stream) {
++			if random.Intn(1000) == 0 {
++				at = append(at, place)
++			}
++		}
++		below := &piecesConn{pieces: cut(stream, at...), end: io.EOF}
++		var conn net.Conn = below
++		if random.Intn(3) > 0 {
++			conn = waitingPiecesConn{below}
++		}
++		tested := NewConn(conn, nil, state)
++		data, err := readAlternately(random, tested)
++		require.True(t, bytes.Equal(want, data), "seed %d: %d bytes, not %d", seed, len(data), len(want))
++		wantAnswers, gotAnswers := answers(t, reference.written), answers(t, below.written)
++		if errors.As(wantErr, new(ws.ProtocolError)) && len(wantAnswers) > 0 {
++			// The library masks the text of this answer, but does not say so in its header.
++			last := len(wantAnswers) - 1
++			require.Len(t, gotAnswers, last+1)
++			require.Len(t, gotAnswers[last], len(wantAnswers[last]))
++			wantAnswers, gotAnswers = wantAnswers[:last], gotAnswers[:last]
++		}
++		if frames := &tested.frames; frames.inPayload && frames.frame.OpCode == ws.OpPing && len(wantAnswers) == len(gotAnswers)+1 {
++			// The library answers the half of a ping that came before the connection ended.
++			require.Len(t, wantAnswers[len(gotAnswers)], 1+frames.contentLength)
++			wantAnswers = wantAnswers[:len(gotAnswers)]
++		}
++		require.Equal(t, strings.Join(wantAnswers, "|"), strings.Join(gotAnswers, "|"), "seed %d: %v, not %v", seed, err, wantErr)
++		if errors.Is(wantErr, io.EOF) && err != nil && errors.Is(err, io.ErrUnexpectedEOF) {
++			continue // the library takes an end behind the first two bytes of a header for a clean one
++		}
++		require.Equal(t, wrapWsError(wantErr).Error(), err.Error(), "seed %d", seed)
++	}
++}
++
++// A connection that waits for the next frame holds no buffer, whatever it has read before.
++func TestWaitHoldsNoBuffer(t *testing.T) {
++	client, server := net.Pipe()
++	defer server.Close()
++	below := &pipeWaiter{Conn: client}
++	conn := NewConn(below, nil, ws.StateClientSide)
++	conn.InitializeReadWaiter(N.ReadWaitOptions{IncreaseBuffer: true})
++	require.True(t, below.options.IncreaseBuffer || conn.readWaiter == nil)
++	got := make(chan string)
++	go func() {
++		for {
++			buffer, err := conn.WaitReadBuffer()
++			if err != nil {
++				close(got)
++				return
++			}
++			got <- string(buffer.Bytes())
++			buffer.Release()
++		}
++	}()
++	frame := ws.MustCompileFrame(ws.NewBinaryFrame([]byte("0123456789")))
++	server.Write(append(frame, frame[:5]...))
++	require.Equal(t, "0123456789012", <-got)
++	time.Sleep(20 * time.Millisecond)
++	require.Nil(t, conn.rest)
++	require.True(t, below.options.IncreaseBuffer, "the options of the copy loop reach the connection below")
++	server.Write(frame[5:])
++	require.Equal(t, "3456789", <-got)
++	client.Close()
++	<-got
++}
++
++type pipeWaiter struct {
++	net.Conn
++	options N.ReadWaitOptions
++}
++
++func (c *pipeWaiter) InitializeReadWaiter(options N.ReadWaitOptions) bool {
++	c.options = options
++	return false
++}
++
++func (c *pipeWaiter) WaitReadBuffer() (*buf.Buffer, error) {
++	buffer := c.options.NewBuffer()
++	n, err := c.Conn.Read(buffer.FreeBytes())
++	if err != nil {
++		buffer.Release()
++		return nil, err
++	}
++	buffer.Truncate(n)
++	return buffer, nil
++}
+-- 
+2.53.0
+

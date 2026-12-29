@@ -1,0 +1,1248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 00:15:23 +0300
+Subject: [PATCH] badtls: a read takes all the records that are there
+
+A read of the copy loop took one record of TLS, and a server sends records of 8 or 16 KiB. Each one became a write to
+the client of its own, with a walk through the network stack of the router and a turn of the loop.
+
+WaitReadBuffer adds the application data of the complete records that already wait in the raw input, as far as they fit
+into the buffer of the copy loop. A call that has data never reads the socket. ReadRecord is no help there: it skips a
+record that brings nothing and goes on to the next one, and in TLS 1.3 only the decryption shows which record is one of
+these (an empty one and an alert to ignore can be padded to any length), so the data would wait for whatever the server
+sends next. Our copy of uTLS has ReadBufferedRecord for this, which takes one record that is there and comes back behind
+it. An error of a later record ends the next call, behind the data; the alert to the server and the limits are those of
+the library.
+
+crypto/tls has no such call, so a read takes one record there, as before; its raw input holds hardly more than two full
+records anyway. The look for an alert behind the data is gone for both: its result was not used, and behind a warning
+alert of TLS 1.2 it waited for the next record with the data in hand.
+
+From 512 KiB on, when the copy loop takes 64 KiB at once, our copy of uTLS is asked to read ahead 128 KiB; it gives the
+buffer back when the connection waits.
+
+Vision has to stop at the last padded record: behind the command "direct" the raw records of the inner connection wait
+in the same input and look like more of the outer one. SetReadHold makes a call take one record and leave the rest
+alone. sing-vmess holds the connection while the blocks are padded.
+
+On an MT7621 router one REALITY download took 22 % less processor time and ran 30 % faster than with r35 (116 against
+147 s for a GB, 12.7 against 9.8 MB/s, medians of four passes on 25 December 2026, with an early form of this patch and of
+the buffers in uTLS; the same program with the old way of reading was as r35). A small question beside it was answered as
+soon as before.
+
+Tests: with crypto/tls and uTLS, TLS 1.3 and 1.2: records of all lengths against checksums, a record in two parts at
+each border, records without data behind the data (padded and not, whole and in part), a request for a new handshake
+behind it, key updates with and without an answer among records that wait together, more of them than may come without
+data between them, a damaged record behind sound ones and the alert for it, the close right behind the data; Vision with
+every byte around its switch once the last one of a read, 797 places behind the command "direct" and 885 behind the end
+of the padding, and 480 KB of raw records behind the last padded one. Without the hold the transfer is broken. Random
+streams of everything a server may send, cut anywhere and read by a random mixture of the calls of the copy loop and
+Read (FUZZ=N for more of them). Forty connections that nobody reads on hold the sixteen large buffers of uTLS, the
+others go on with the small one.
+
+Pdk-Feature: tls-drain
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1040
+---
+ common/badtls/raw_conn.go            |  18 ++
+ common/badtls/read_wait.go           |  76 ++++-
+ common/badtls/read_wait_fuzz_test.go | 276 +++++++++++++++++
+ common/badtls/read_wait_test.go      | 436 +++++++++++++++++++++++++++
+ common/badtls/registry.go            |   8 +
+ common/badtls/registry_utls.go       |  20 +-
+ protocol/vless/vision_drain_test.go  | 247 +++++++++++++++
+ 7 files changed, 1072 insertions(+), 9 deletions(-)
+ create mode 100644 common/badtls/read_wait_fuzz_test.go
+ create mode 100644 common/badtls/read_wait_test.go
+ create mode 100644 protocol/vless/vision_drain_test.go
+
+diff --git a/common/badtls/raw_conn.go b/common/badtls/raw_conn.go
+index 15cfdde07..8aca77099 100644
+--- a/common/badtls/raw_conn.go
++++ b/common/badtls/raw_conn.go
+@@ -163,10 +163,28 @@ func NewRawConn(rawTLSConn tls.Conn) (*RawConn, error) {
+ 	return conn, nil
+ }
+ 
++// SetReadAhead asks for a large raw input for the next reads of the socket, where the library
++// gives it back when the connection waits.
++func (c *RawConn) SetReadAhead(enabled bool) {
++	if c.methods.setReadAhead != nil {
++		c.methods.setReadAhead(c.pointer, enabled)
++	}
++}
++
+ func (c *RawConn) ReadRecord() error {
+ 	return c.methods.readRecord(c.pointer)
+ }
+ 
++// ReadBufferedRecord handles the next record if all of it is in the raw input. It never reads the
++// socket, also not behind a record that brings nothing. handled is false when the record is not
++// whole, and always when the library has no such call.
++func (c *RawConn) ReadBufferedRecord() (handled bool, err error) {
++	if c.methods.readBufferedRecord == nil {
++		return false, nil
++	}
++	return c.methods.readBufferedRecord(c.pointer)
++}
++
+ func (c *RawConn) HandlePostHandshakeMessage() error {
+ 	return c.methods.handlePostHandshakeMessage(c.pointer)
+ }
+diff --git a/common/badtls/read_wait.go b/common/badtls/read_wait.go
+index 0922323de..dd7c2b2b5 100644
+--- a/common/badtls/read_wait.go
++++ b/common/badtls/read_wait.go
+@@ -14,6 +14,8 @@ type ReadWaitConn struct {
+ 	tls.Conn
+ 	rawConn         *RawConn
+ 	readWaitOptions N.ReadWaitOptions
++	readHold        bool
++	readError       error // found by drain behind the data that it returned
+ }
+ 
+ func NewReadWaitConn(conn tls.Conn) (tls.Conn, error) {
+@@ -32,9 +34,19 @@ func NewReadWaitConn(conn tls.Conn) (tls.Conn, error) {
+ 
+ func (c *ReadWaitConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
+ 	c.readWaitOptions = options
++	if options.IncreaseBuffer {
++		// The copy loop has moved 512 kB and takes 64 KiB at once from now on.
++		c.rawConn.SetReadAhead(true)
++	}
+ 	return false
+ }
+ 
++// SetReadHold makes a call take one record at most and leave what is behind it alone (hold), or
++// all complete records that are there, as far as they fit (the default). See vless.ReadHolder.
++func (c *ReadWaitConn) SetReadHold(hold bool) {
++	c.readHold = hold
++}
++
+ func (c *ReadWaitConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
+ 	//err = c.HandshakeContext(context.Background())
+ 	//if err != nil {
+@@ -42,6 +54,10 @@ func (c *ReadWaitConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
+ 	//}
+ 	c.rawConn.In.Lock()
+ 	defer c.rawConn.In.Unlock()
++	if err = c.readError; err != nil {
++		c.readError = nil
++		return
++	}
+ 	for c.rawConn.Input.Len() == 0 {
+ 		err = c.rawConn.ReadRecord()
+ 		if err != nil {
+@@ -61,18 +77,64 @@ func (c *ReadWaitConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
+ 		return
+ 	}
+ 	buffer.Truncate(n)
+-
+-	if n != 0 && c.rawConn.Input.Len() == 0 && c.rawConn.RawInput.Len() > 0 &&
+-		// recordType(c.RawInput.Bytes()[0]) == recordTypeAlert {
+-		c.rawConn.RawInput.Bytes()[0] == 21 {
+-		_ = c.rawConn.ReadRecord()
+-		// return n, err // will be io.EOF on closeNotify
++	if c.readHold {
++		c.readWaitOptions.PostReturn(buffer)
++		return
+ 	}
+-
++	c.drain(buffer)
+ 	c.readWaitOptions.PostReturn(buffer)
+ 	return
+ }
+ 
++const (
++	recordTypeAlert           = 21
++	recordTypeApplicationData = 23
++	handshakeHeaderLen        = 4
++)
++
++// drain adds to buffer the application data of the complete records that are already in the raw
++// input, so that the copy loop writes them on in one piece: a server sends records of 8 or 16 KiB,
++// and each write to the client costs a walk through the network stack.
++//
++// It has data in hand, so nothing in it may wait for the socket. What a record of TLS 1.3 brings
++// is known only when it is decrypted: one of any length may be empty but for its padding, or be an
++// alert to ignore, and ReadRecord goes on to the next one then. ReadBufferedRecord does not. Only
++// our copy of uTLS has it: with crypto/tls, whose raw input holds hardly more than two full
++// records, a call takes one.
++//
++// Whatever ends the connection stays in it and ends the next call, behind the data.
++func (c *ReadWaitConn) drain(buffer *buf.Buffer) {
++	for buffer.FreeLen() > 0 && c.rawConn.Input.Len() == 0 && c.rawConn.RawInput.Len() > 0 {
++		switch c.rawConn.RawInput.Bytes()[0] {
++		case recordTypeApplicationData, recordTypeAlert:
++		default:
++			return // a new handshake of TLS 1.2 reads the socket
++		}
++		handled, err := c.rawConn.ReadBufferedRecord()
++		if !handled || err != nil {
++			return
++		}
++		// A session ticket or a key update. Half of a message stays until its other half is here.
++		for c.handshakeMessageComplete() {
++			c.readError = c.rawConn.HandlePostHandshakeMessage()
++			if c.readError != nil {
++				return
++			}
++		}
++		n, _ := c.rawConn.Input.Read(buffer.FreeBytes())
++		buffer.Truncate(buffer.Len() + n)
++	}
++}
++
++func (c *ReadWaitConn) handshakeMessageComplete() bool {
++	hand := c.rawConn.Hand.Bytes()
++	if len(hand) < handshakeHeaderLen {
++		return false
++	}
++	length := int(hand[1])<<16 | int(hand[2])<<8 | int(hand[3])
++	return len(hand) >= handshakeHeaderLen+length
++}
++
+ func (c *ReadWaitConn) Upstream() any {
+ 	return c.Conn
+ }
+diff --git a/common/badtls/read_wait_fuzz_test.go b/common/badtls/read_wait_fuzz_test.go
+new file mode 100644
+index 000000000..3ccbdb9d8
+--- /dev/null
++++ b/common/badtls/read_wait_fuzz_test.go
+@@ -0,0 +1,276 @@
++//go:build go1.25 && badlinkname
++
++package badtls
++
++import (
++	"bytes"
++	"crypto/rand"
++	"crypto/tls"
++	"errors"
++	"io"
++	mrand "math/rand/v2"
++	"net"
++	"os"
++	"runtime"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++	_ "unsafe"
++
++	N "github.com/sagernet/sing/common/network"
++
++	"github.com/stretchr/testify/require"
++)
++
++// writeRaw puts one record of any type and any padding (TLS 1.3) into the server's stream.
++func writeRaw(t *testing.T, server *RawConn, out io.Writer, version uint16, typ byte, content []byte, padding int) {
++	header := []byte{typ, 3, 3, 0, 0}
++	if version == tls.VersionTLS13 {
++		header[0] = 0 // the encryption writes the content, a type and zeros as they are
++		content = append(append(append([]byte{}, content...), typ), make([]byte, padding)...)
++	}
++	header[3], header[4] = byte(len(content)>>8), byte(len(content))
++	server.Out.Lock()
++	defer server.Out.Unlock()
++	record, err := stdEncrypt(server.Out.pointer, header, content, rand.Reader)
++	require.NoError(t, err)
++	_, err = out.Write(record)
++	require.NoError(t, err)
++}
++
++// A random stream of everything a server may send, cut at random places, read by a random mixture
++// of the calls of the copy loop and Read, with every kind of end. FUZZ is the number of streams for
++// each library.
++func TestDrainRandom(t *testing.T) {
++	rounds, _ := strconv.Atoi(os.Getenv("FUZZ"))
++	if rounds == 0 {
++		rounds = 30
++	}
++	forLibraries(t, func(t *testing.T, library library) {
++		var total, reads, records int
++		for round := range rounds {
++			seed := uint64(round)<<8 | uint64(library.version&3)
++			r := mrand.New(mrand.NewPCG(seed, 7))
++			pair := newDrainPair(t, library, false)
++			server, err := NewRawConn(pair.server)
++			require.NoError(t, err)
++			pair.gate.shut = true
++			var want []byte
++			tls13 := library.version == tls.VersionTLS13
++			useless := 0
++			for range 1 + r.IntN(80) {
++				records++
++				kind := r.IntN(12)
++				if useless >= 10 {
++					kind = 0
++				}
++				switch {
++				case kind < 6 || !tls13 && kind > 8:
++					size := []int{r.IntN(20) + 1, r.IntN(1400) + 1, r.IntN(16384) + 1, 16384, r.IntN(70000) + 1}[r.IntN(5)]
++					data := pattern(size)
++					want = append(want, data...)
++					_, err = pair.server.Write(data)
++					require.NoError(t, err)
++					useless = 0
++				case kind == 6: // empty
++					writeRaw(t, server, pair.gate, library.version, recordTypeApplicationData, nil, r.IntN(2)*r.IntN(16000))
++					useless++
++				case kind == 7 && tls13: // user_canceled
++					writeRaw(t, server, pair.gate, library.version, recordTypeAlert, []byte{1, 90}, r.IntN(2)*r.IntN(300))
++					useless++
++				case kind == 7:
++					writeRaw(t, server, pair.gate, library.version, recordTypeAlert, []byte{1, 90}, 0)
++					useless++
++				case kind == 8 && tls13: // data with padding, the record as large as one may be
++					data := pattern(r.IntN(16383) + 1)
++					want = append(want, data...)
++					writeRaw(t, server, pair.gate, library.version, recordTypeApplicationData, data, r.IntN(16384-len(data)))
++					useless = 0
++				case kind == 8: // empty and data
++					writeRaw(t, server, pair.gate, library.version, recordTypeApplicationData, nil, 0)
++					useless++
++				case kind == 9:
++					sendKeyUpdate(t, pair.server, r.IntN(4) == 0)
++					useless++
++				default: // a ticket, whole or in two records
++					nonce, ticket := pattern(8), pattern(r.IntN(300)+1)
++					body := append([]byte{0, 0, 14, 16, 1, 2, 3, 4, 8}, nonce...)
++					body = append(append(body, byte(len(ticket)>>8), byte(len(ticket))), ticket...)
++					body = append(body, 0, 0)
++					message := append([]byte{4, 0, byte(len(body) >> 8), byte(len(body))}, body...)
++					if r.IntN(2) == 0 {
++						writeRaw(t, server, pair.gate, library.version, 22, message, 0)
++					} else {
++						cut := 1 + r.IntN(len(message)-1)
++						writeRaw(t, server, pair.gate, library.version, 22, message[:cut], r.IntN(2)*r.IntN(300))
++						writeRaw(t, server, pair.gate, library.version, 22, message[cut:], 0)
++					}
++					useless++
++				}
++			}
++			end := r.IntN(4) // 0 the alert and a FIN, 1 a FIN alone, 2 the alert, 3 a FIN in the middle of a record
++			if end == 0 || end == 2 {
++				require.NoError(t, pair.server.CloseWrite())
++				pair.gate.Conn.SetWriteDeadline(time.Time{})
++			}
++			stream := pair.gate.queued
++			if end == 3 {
++				last := pattern(5000)
++				_, err = pair.server.Write(last)
++				require.NoError(t, err)
++				stream = pair.gate.queued[:len(pair.gate.queued)-1-r.IntN(5000)]
++			}
++			style := r.IntN(3)
++			go func() {
++				w := mrand.New(mrand.NewPCG(seed, 8))
++				for len(stream) > 0 {
++					n := len(stream)
++					switch style {
++					case 1:
++						n = min(n, 1+w.IntN(3000))
++					case 2:
++						n = min(n, 1+w.IntN(200_000))
++					}
++					if _, err := pair.gate.Conn.Write(stream[:n]); err != nil {
++						return
++					}
++					stream = stream[n:]
++					if w.IntN(8) == 0 {
++						time.Sleep(time.Duration(w.IntN(300)) * time.Microsecond)
++					}
++				}
++				if end != 2 {
++					pair.gate.Conn.(*net.TCPConn).CloseWrite()
++				}
++			}()
++			go io.Copy(io.Discard, pair.server)
++			var got []byte
++			for {
++				if r.IntN(20) == 0 {
++					pair.client.InitializeReadWaiter(N.ReadWaitOptions{IncreaseBuffer: r.IntN(3) > 0, FrontHeadroom: r.IntN(2) * 80, RearHeadroom: r.IntN(2) * 40})
++				}
++				if r.IntN(20) == 0 {
++					pair.client.SetReadHold(r.IntN(3) == 0)
++				}
++				if r.IntN(30) == 0 {
++					_, err = pair.client.Write([]byte("up"))
++					require.NoError(t, err)
++				}
++				if r.IntN(4) == 0 {
++					p := make([]byte, 1+r.IntN(40000))
++					var n int
++					n, err = pair.client.Read(p)
++					got = append(got, p[:n]...)
++				} else {
++					buffer, waitErr := pair.client.WaitReadBuffer()
++					err = waitErr
++					if err == nil {
++						require.False(t, buffer.IsEmpty(), "seed %d: an empty buffer", seed)
++						got = append(got, buffer.Bytes()...)
++						buffer.Release()
++					}
++				}
++				reads++
++				if err != nil {
++					break
++				}
++			}
++			if end == 3 {
++				require.True(t, errors.Is(err, io.ErrUnexpectedEOF), "seed %d: %v", seed, err)
++				require.True(t, bytes.HasPrefix(got, want) && len(got) < len(want)+5000, "seed %d: %d of %d bytes", seed, len(got), len(want))
++			} else {
++				require.True(t, errors.Is(err, io.EOF), "seed %d, end %d: %v, %d of %d bytes", seed, end, err, len(got), len(want))
++				require.True(t, bytes.Equal(want, got), "seed %d, end %d: %d of %d bytes", seed, end, len(got), len(want))
++			}
++			total += len(want)
++			pair.client.Close()
++			pair.gate.Conn.Close()
++		}
++		t.Logf("%d streams, %d records, %d MB, %d reads", rounds, records, total>>20, reads)
++	})
++}
++
++//go:linkname readAheadBuffers github.com/metacubex/utls.readAheadBuffers
++var readAheadBuffers atomic.Int32
++
++// More connections than there are large buffers: those that nobody reads on keep all sixteen, and
++// the others go on with the small one, every byte in its place. When the connections are gone the
++// buffers are counted down again.
++func TestLargeBuffersAllTaken(t *testing.T) {
++	uTLS := libraries[2]
++	runtime.GC()
++	time.Sleep(50 * time.Millisecond)
++	before := readAheadBuffers.Load()
++	open := func() drainPair {
++		pair := newDrainPair(t, uTLS, true)
++		go func() {
++			block := make([]byte, 1<<20)
++			for i := range block {
++				block[i] = byte(i * 7)
++			}
++			for {
++				if _, err := pair.server.Write(block); err != nil {
++					return
++				}
++			}
++		}()
++		return pair
++	}
++	speed := func(conns int, bytesOfEach int) float64 {
++		var wait sync.WaitGroup
++		start := time.Now()
++		for range conns {
++			pair := open()
++			wait.Go(func() {
++				defer pair.client.Close()
++				for got := 0; got < bytesOfEach; {
++					buffer, err := pair.client.WaitReadBuffer()
++					if err != nil {
++						t.Error(err)
++						return
++					}
++					for i, b := range buffer.Bytes() {
++						if b != byte(((got+i)&(1<<20-1))*7) {
++							t.Errorf("a wrong byte at %d", got+i)
++							return
++						}
++					}
++					got += buffer.Len()
++					buffer.Release()
++				}
++			})
++		}
++		wait.Wait()
++		return float64(conns*bytesOfEach) / 1e6 / time.Since(start).Seconds()
++	}
++	const each = 20 << 20
++	free := speed(8, each)
++	var stuck []drainPair
++	for range 40 {
++		pair := open()
++		for got := 0; got < 3<<20; { // so far that it has a large buffer, then nobody reads on
++			buffer, err := pair.client.WaitReadBuffer()
++			require.NoError(t, err)
++			got += buffer.Len()
++			buffer.Release()
++		}
++		stuck = append(stuck, pair)
++	}
++	held := readAheadBuffers.Load()
++	taken := speed(8, each)
++	t.Logf("large buffers: %d before, %d with 40 stuck; 8 downloads %.0f MB/s before, %.0f with all buffers taken", before, held, free, taken)
++	require.LessOrEqual(t, held, int32(16))
++	for _, pair := range stuck {
++		// a stuck one goes on when it is read again
++		buffer, err := pair.client.WaitReadBuffer()
++		require.NoError(t, err)
++		buffer.Release()
++		pair.client.Close()
++		pair.gate.Conn.Close()
++	}
++	clear(stuck) // for the garbage collector
++	require.Eventually(t, func() bool { runtime.GC(); return readAheadBuffers.Load() < 16 }, 10*time.Second, 20*time.Millisecond)
++	t.Logf("%d after the end of the stuck ones", readAheadBuffers.Load())
++}
+diff --git a/common/badtls/read_wait_test.go b/common/badtls/read_wait_test.go
+new file mode 100644
+index 000000000..4ff3598c8
+--- /dev/null
++++ b/common/badtls/read_wait_test.go
+@@ -0,0 +1,436 @@
++//go:build go1.25 && badlinkname
++
++package badtls
++
++import (
++	"bytes"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"errors"
++	"io"
++	"math/big"
++	"net"
++	"testing"
++	"time"
++	"unsafe"
++
++	"github.com/sagernet/sing/common/bufio"
++	N "github.com/sagernet/sing/common/network"
++	aTLS "github.com/sagernet/sing/common/tls"
++
++	utls "github.com/metacubex/utls"
++	"github.com/stretchr/testify/require"
++)
++
++func testCertificate(t *testing.T) (certificate tls.Certificate) {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: "test"},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	require.NoError(t, err)
++	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++}
++
++// gate stands between the server and the socket: while it is shut the records gather, open
++// sends them in one piece, so that they wait together in the socket of the client.
++type gate struct {
++	net.Conn
++	shut   bool
++	queued []byte
++}
++
++func (g *gate) Write(p []byte) (int, error) {
++	if g.shut {
++		g.queued = append(g.queued, p...)
++		return len(p), nil
++	}
++	return g.Conn.Write(p)
++}
++
++func (g *gate) open() error {
++	g.shut = false
++	g.Conn.SetWriteDeadline(time.Time{}) // CloseWrite leaves one behind
++	_, err := g.Conn.Write(g.queued)
++	return err
++}
++
++type drainPair struct {
++	client *ReadWaitConn
++	server *tls.Conn
++	gate   *gate
++}
++
++type library struct {
++	name    string
++	version uint16
++	client  func(conn net.Conn, version uint16) net.Conn
++
++	drains bool // has ReadBufferedRecord and takes many records from the socket at once
++}
++
++var libraries = []library{
++	{"crypto/tls 1.3", tls.VersionTLS13, stdClient, false},
++	{"crypto/tls 1.2", tls.VersionTLS12, stdClient, false},
++	{"uTLS 1.3", tls.VersionTLS13, utlsClient, true},
++	{"uTLS 1.2", tls.VersionTLS12, utlsClient, true},
++}
++
++func stdClient(conn net.Conn, version uint16) net.Conn {
++	return tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MinVersion: version, MaxVersion: version, Renegotiation: tls.RenegotiateFreelyAsClient})
++}
++
++type utlsWrapper struct{ *utls.UConn }
++
++func (c utlsWrapper) ConnectionState() tls.ConnectionState {
++	return tls.ConnectionState{HandshakeComplete: c.UConn.ConnectionState().HandshakeComplete}
++}
++func (c utlsWrapper) Upstream() any           { return c.UConn }
++func (c utlsWrapper) ReaderReplaceable() bool { return true }
++
++func utlsClient(conn net.Conn, version uint16) net.Conn {
++	return utlsWrapper{utls.UClient(conn, &utls.Config{InsecureSkipVerify: true, MinVersion: version, MaxVersion: version, Renegotiation: utls.RenegotiateFreelyAsClient}, utls.HelloGolang)}
++}
++
++func newDrainPair(t *testing.T, library library, bulk bool) drainPair {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	clientConn, err := net.Dial("tcp", listener.Addr().String())
++	require.NoError(t, err)
++	serverConn, err := listener.Accept()
++	require.NoError(t, err)
++	t.Cleanup(func() { clientConn.Close(); serverConn.Close() })
++	pair := drainPair{gate: &gate{Conn: serverConn}}
++	pair.server = tls.Server(pair.gate, &tls.Config{
++		Certificates:                []tls.Certificate{testCertificate(t)},
++		MinVersion:                  tls.VersionTLS12,
++		DynamicRecordSizingDisabled: true, // full records from the first
++	})
++	accepted := make(chan error, 1)
++	go func() { accepted <- pair.server.Handshake() }()
++	client := library.client(clientConn, library.version).(interface {
++		aTLS.Conn
++		Handshake() error
++	})
++	require.NoError(t, client.Handshake())
++	require.NoError(t, <-accepted)
++	readWaitConn, err := NewReadWaitConn(client)
++	require.NoError(t, err)
++	pair.client = readWaitConn.(*ReadWaitConn)
++	require.False(t, pair.client.InitializeReadWaiter(N.ReadWaitOptions{IncreaseBuffer: bulk}))
++	clientConn.SetReadDeadline(time.Now().Add(20 * time.Second))
++	return pair
++}
++
++type drainResult struct {
++	data    []byte
++	sizes   []int // of the reads
++	largest int
++	err     error
++}
++
++func readAll(conn *ReadWaitConn) (result drainResult) {
++	for {
++		buffer, err := conn.WaitReadBuffer()
++		if err != nil {
++			result.err = err
++			return
++		}
++		result.sizes = append(result.sizes, buffer.Len())
++		result.largest = max(result.largest, buffer.Len())
++		result.data = append(result.data, buffer.Bytes()...)
++		buffer.Release()
++	}
++}
++
++func pattern(n int) []byte {
++	data := make([]byte, n)
++	rand.Read(data)
++	return data
++}
++
++func forLibraries(t *testing.T, test func(t *testing.T, library library)) {
++	for _, library := range libraries {
++		t.Run(library.name, func(t *testing.T) { test(t, library) })
++	}
++}
++
++// The reads take the complete records that are there, up to the buffer of the copy loop, and the
++// bytes and the end arrive as sent. With the hold each takes one record.
++func TestDrain(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		data := pattern(1 << 20)
++		run := func(bulk bool, hold bool) drainResult {
++			pair := newDrainPair(t, library, bulk)
++			pair.client.SetReadHold(hold)
++			go func() {
++				pair.server.Write(data)
++				pair.server.Close()
++			}()
++			time.Sleep(50 * time.Millisecond)
++			result := readAll(pair.client)
++			require.ErrorIs(t, result.err, io.EOF)
++			require.True(t, bytes.Equal(data, result.data), "other bytes")
++			t.Logf("bulk %v, hold %v: %d reads, the largest %d", bulk, hold, len(result.sizes), result.largest)
++			return result
++		}
++		require.Len(t, run(true, true).sizes, 64)
++		start, bulk := run(false, false), run(true, false)
++		require.LessOrEqual(t, start.largest, 32<<10)
++		require.LessOrEqual(t, bulk.largest, 64<<10)
++		if library.drains {
++			require.Equal(t, 32<<10, start.largest)
++			require.Equal(t, 65535, bulk.largest)
++			require.Less(t, len(bulk.sizes), 32)
++		} else {
++			require.Len(t, bulk.sizes, 64)
++		}
++	})
++}
++
++// Short records come in fewer reads than records.
++func TestDrainShortRecords(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		for _, size := range []int{700, 20} {
++			pair := newDrainPair(t, library, true)
++			pair.gate.shut = true
++			data := pattern(60 * size)
++			for i := 0; i < len(data); i += size {
++				_, err := pair.server.Write(data[i : i+size])
++				require.NoError(t, err)
++			}
++			pair.server.CloseWrite()
++			require.NoError(t, pair.gate.open())
++			time.Sleep(20 * time.Millisecond)
++			result := readAll(pair.client)
++			require.ErrorIs(t, result.err, io.EOF)
++			require.True(t, bytes.Equal(data, result.data), "other bytes")
++			if library.drains {
++				require.Less(t, len(result.sizes), 30)
++			} else {
++				require.Len(t, result.sizes, 60)
++			}
++		}
++	})
++}
++
++// A record that is not whole yet is not waited for: the data before it comes at once.
++func TestDrainPartialRecord(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		first, second := pattern(3000), pattern(5000)
++		for _, missing := range []int{1, 500, 5000, -1, -4, -5, -6} { // below 0: this much of the record is there
++			pair := newDrainPair(t, library, true)
++			pair.gate.shut = true
++			pair.server.Write(first)
++			firstRecord := len(pair.gate.queued)
++			pair.server.Write(second)
++			queued := pair.gate.queued
++			if missing < 0 {
++				missing += len(queued) - firstRecord
++			}
++			pair.gate.Conn.Write(queued[:len(queued)-missing])
++			time.Sleep(10 * time.Millisecond)
++			buffer, err := pair.client.WaitReadBuffer()
++			require.NoError(t, err)
++			require.True(t, bytes.Equal(first, buffer.Bytes()), "%d missing: %d bytes", missing, buffer.Len())
++			buffer.Release()
++			pair.gate.Conn.Write(queued[len(queued)-missing:])
++			buffer, err = pair.client.WaitReadBuffer()
++			require.NoError(t, err)
++			require.True(t, bytes.Equal(second, buffer.Bytes()), "%d missing: %d bytes", missing, buffer.Len())
++			buffer.Release()
++		}
++	})
++}
++
++// Nothing behind the data makes the read wait: not a record that brings none, which ReadRecord
++// skips to go on to the socket, and not a part of one. The server sends no more until the data is
++// here.
++func TestDrainHeldBack(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		type behind struct {
++			name    string
++			header  byte
++			content []byte
++			missing int  // so much of the record is not sent
++			last    bool // the server of the test does not go on behind it
++		}
++		cases := []behind{
++			{"empty record", recordTypeApplicationData, nil, 0, false},
++			{"close, not whole", recordTypeAlert, []byte{1, 0}, 1, true},
++		}
++		if library.version == tls.VersionTLS13 {
++			// Header type 0 makes the encryption write the content, a type and zeros as they are: a
++			// record of TLS 1.3 with padding.
++			padded := func(typ byte, content ...byte) []byte {
++				return append(append(content, typ), make([]byte, 230)...)
++			}
++			ticket := append([]byte{4, 0, 0, 100}, make([]byte, 40)...)
++			cases = append(cases,
++				behind{"empty record with padding", 0, padded(recordTypeApplicationData), 0, false},
++				behind{"user_canceled", recordTypeAlert, []byte{1, 90}, 0, false},
++				behind{"user_canceled with padding", 0, padded(recordTypeAlert, 1, 90), 0, false},
++				behind{"key update with padding", 0, padded(22, 24, 0, 0, 1, 0), 0, true},
++				behind{"half of a ticket", 22, ticket, 0, true})
++		} else {
++			cases = append(cases,
++				behind{"warning alert", recordTypeAlert, []byte{1, 90}, 0, false},
++				behind{"request for a new handshake", 22, []byte{0, 0, 0, 0}, 0, true})
++		}
++		for _, behind := range cases {
++			pair := newDrainPair(t, library, true)
++			server, err := NewRawConn(pair.server)
++			require.NoError(t, err)
++			data := pattern(3000)
++			pair.gate.shut = true
++			pair.server.Write(data)
++			header := []byte{behind.header, 3, 3, byte(len(behind.content) >> 8), byte(len(behind.content))}
++			record, err := stdEncrypt(server.Out.pointer, header, behind.content, rand.Reader)
++			require.NoError(t, err)
++			pair.gate.Write(record[:len(record)-behind.missing])
++			require.NoError(t, pair.gate.open())
++			time.Sleep(10 * time.Millisecond)
++			start := time.Now()
++			pair.client.SetReadDeadline(start.Add(4 * time.Second))
++			for got := 0; got < len(data); {
++				buffer, err := pair.client.WaitReadBuffer()
++				require.NoError(t, err)
++				require.True(t, bytes.Equal(data[got:got+buffer.Len()], buffer.Bytes()))
++				got += buffer.Len()
++				buffer.Release()
++			}
++			require.Less(t, time.Since(start), 2*time.Second, "%s: the data waited for the socket", behind.name)
++			if behind.last {
++				continue
++			}
++			_, err = pair.server.Write(data)
++			require.NoError(t, err)
++			buffer, err := pair.client.WaitReadBuffer()
++			require.NoError(t, err, behind.name)
++			require.True(t, bytes.Equal(data, buffer.Bytes()), behind.name)
++			buffer.Release()
++		}
++	})
++}
++
++// Key updates between records that wait together, with and without the request to answer.
++func TestDrainKeyUpdate(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		if library.version != tls.VersionTLS13 {
++			t.Skip("TLS 1.3 only")
++		}
++		// The short records are one read with more key updates in it than the libraries allow
++		// without data between them.
++		for _, size := range []int{10_000, 100} {
++			testDrainKeyUpdate(t, library, size)
++		}
++	})
++}
++
++func testDrainKeyUpdate(t *testing.T, library library, size int) {
++	pair := newDrainPair(t, library, true)
++	data := pattern(40 * size)
++	pair.gate.shut = true
++	for i := range 40 {
++		if i > 0 && (i%3 == 0 || size == 100) {
++			sendKeyUpdate(t, pair.server, i%6 == 0)
++		}
++		_, err := pair.server.Write(data[i*size : (i+1)*size])
++		require.NoError(t, err)
++	}
++	pair.server.CloseWrite()
++	answered := make(chan error, 1)
++	go func() {
++		_, err := io.ReadAll(pair.server) // the key updates of the client, then its end
++		answered <- err
++	}()
++	go pair.gate.open()
++	result := readAll(pair.client)
++	require.ErrorIs(t, result.err, io.EOF)
++	require.True(t, bytes.Equal(data, result.data), "other bytes")
++	if library.drains {
++		require.Less(t, len(result.sizes), 32)
++	}
++	_, err := pair.client.Write([]byte("the client writes with its new key"))
++	require.NoError(t, err)
++	pair.client.Close()
++	require.NoError(t, <-answered)
++}
++
++// A damaged record behind good ones: the good data comes first, then the error, and it stays. The
++// server gets the alert.
++func TestDrainDamagedRecord(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		pair := newDrainPair(t, library, true)
++		pair.gate.shut = true
++		good := pattern(20_000)
++		pair.server.Write(good)
++		at := len(pair.gate.queued)
++		pair.server.Write(pattern(5000))
++		pair.gate.queued[at+1000] ^= 1
++		require.NoError(t, pair.gate.open())
++		time.Sleep(10 * time.Millisecond)
++		result := readAll(pair.client)
++		require.True(t, bytes.Equal(good, result.data), "%d bytes", len(result.data))
++		require.False(t, errors.Is(result.err, io.EOF))
++		_, again := pair.client.WaitReadBuffer()
++		require.Error(t, again)
++		pair.gate.Conn.SetReadDeadline(time.Now().Add(5 * time.Second))
++		_, atServer := pair.server.Read(make([]byte, 1))
++		require.ErrorContains(t, atServer, "bad record MAC")
++	})
++}
++
++// The end of the connection right behind the data does not cost any of it, and a mixture of
++// calls (the copy loop, Read) gives the bytes in order.
++func TestDrainCopyLoop(t *testing.T) {
++	forLibraries(t, func(t *testing.T, library library) {
++		pair := newDrainPair(t, library, false)
++		data := pattern(3 << 20)
++		go func() {
++			pair.server.Write(data)
++			pair.server.Close()
++		}()
++		head := make([]byte, 100_001)
++		_, err := io.ReadFull(pair.client, head)
++		require.NoError(t, err)
++		got := bytes.NewBuffer(head)
++		_, err = bufio.Copy(got, pair.client)
++		require.NoError(t, err)
++		require.True(t, bytes.Equal(data, got.Bytes()), "other bytes, %d of %d", got.Len(), len(data))
++	})
++}
++
++//go:linkname stdEncrypt crypto/tls.(*halfConn).encrypt
++func stdEncrypt(hc unsafe.Pointer, record []byte, payload []byte, rand io.Reader) ([]byte, error)
++
++//go:linkname stdCipherSuiteTLS13ByID crypto/tls.cipherSuiteTLS13ByID
++func stdCipherSuiteTLS13ByID(id uint16) unsafe.Pointer
++
++//go:linkname stdNextTrafficSecret crypto/tls.(*cipherSuiteTLS13).nextTrafficSecret
++func stdNextTrafficSecret(suite unsafe.Pointer, trafficSecret []byte) []byte
++
++// sendKeyUpdate changes the key of what conn sends; crypto/tls only answers such a message.
++func sendKeyUpdate(t *testing.T, conn *tls.Conn, requestAnswer bool) {
++	rawConn, err := NewRawConn(conn)
++	require.NoError(t, err)
++	message := []byte{24, 0, 0, 1, 0}
++	if requestAnswer {
++		message[4] = 1
++	}
++	rawConn.Out.Lock()
++	defer rawConn.Out.Unlock()
++	_, err = rawConn.WriteRecordLocked(22, message)
++	require.NoError(t, err)
++	suite := stdCipherSuiteTLS13ByID(*rawConn.CipherSuite)
++	rawConn.Out.SetTrafficSecret(suite, 0, stdNextTrafficSecret(suite, *rawConn.Out.TrafficSecret))
++}
+diff --git a/common/badtls/registry.go b/common/badtls/registry.go
+index 39c7f6b71..e1832ede6 100644
+--- a/common/badtls/registry.go
++++ b/common/badtls/registry.go
+@@ -23,6 +23,14 @@ type Methods struct {
+ 	decrypt          func(hc unsafe.Pointer, record []byte) ([]byte, uint8, error)
+ 	setTrafficSecret func(hc unsafe.Pointer, suite unsafe.Pointer, level int, secret []byte)
+ 	explicitNonceLen func(hc unsafe.Pointer) int
++
++	// setReadAhead is nil when the library cannot give a large raw input back: crypto/tls keeps
++	// it for the life of the connection.
++	setReadAhead func(c unsafe.Pointer, enabled bool)
++
++	// readBufferedRecord is nil when readRecord is all the library has: crypto/tls goes on to
++	// the socket behind a record that it skips.
++	readBufferedRecord func(c unsafe.Pointer) (handled bool, err error)
+ }
+ 
+ var methodRegistry []func(conn net.Conn) (unsafe.Pointer, *Methods, bool)
+diff --git a/common/badtls/registry_utls.go b/common/badtls/registry_utls.go
+index 10b59335b..532762ec0 100644
+--- a/common/badtls/registry_utls.go
++++ b/common/badtls/registry_utls.go
+@@ -21,7 +21,7 @@ func init() {
+ 		} else {
+ 			return nil, nil, false
+ 		}
+-		return pointer, &Methods{
++		methods := &Methods{
+ 			readRecord:                 utlsReadRecord,
+ 			handlePostHandshakeMessage: utlsHandlePostHandshakeMessage,
+ 			writeRecordLocked:          utlsWriteRecordLocked,
+@@ -30,10 +30,26 @@ func init() {
+ 			decrypt:          utlsDecrypt,
+ 			setTrafficSecret: utlsSetTrafficSecret,
+ 			explicitNonceLen: utlsExplicitNonceLen,
+-		}, true
++		}
++		if _, loaded := any((*tls.Conn)(nil)).(bufferedReadConn); loaded {
++			methods.setReadAhead = func(c unsafe.Pointer, enabled bool) {
++				any((*tls.Conn)(c)).(bufferedReadConn).SetReadAhead(enabled)
++			}
++			methods.readBufferedRecord = func(c unsafe.Pointer) (handled bool, err error) {
++				return any((*tls.Conn)(c)).(bufferedReadConn).ReadBufferedRecord()
++			}
++		}
++		return pointer, methods, true
+ 	})
+ }
+ 
++// bufferedReadConn is what our copy of uTLS adds: its raw input is taken from a pool for the
++// moment of a read, in two sizes, and a record that is in it can be read without the socket.
++type bufferedReadConn interface {
++	SetReadAhead(enabled bool)
++	ReadBufferedRecord() (handled bool, err error)
++}
++
+ //go:linkname utlsReadRecord github.com/metacubex/utls.(*Conn).readRecord
+ func utlsReadRecord(c unsafe.Pointer) error
+ 
+diff --git a/protocol/vless/vision_drain_test.go b/protocol/vless/vision_drain_test.go
+new file mode 100644
+index 000000000..55c36fa0d
+--- /dev/null
++++ b/protocol/vless/vision_drain_test.go
+@@ -0,0 +1,247 @@
++//go:build go1.25 && badlinkname && with_utls
++
++package vless
++
++import (
++	"bytes"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"errors"
++	"math/big"
++	mrand "math/rand/v2"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/common/badtls"
++	"github.com/sagernet/sing-vmess/vless"
++	"github.com/sagernet/sing/common/bufio"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++	N "github.com/sagernet/sing/common/network"
++	aTLS "github.com/sagernet/sing/common/tls"
++
++	utls "github.com/metacubex/utls"
++	"github.com/stretchr/testify/require"
++)
++
++// The switch of Vision under the read waiter that takes all records it finds: behind the last
++// padded record the raw records of the inner connection wait in the same buffer and look like
++// more of the outer connection.
++
++const visionTestUser = "8b6f0f5e-2c43-4a61-9d0e-1f6f2a7c9b11"
++
++type visionTestClient struct {
++	name string
++	new  func(conn net.Conn) aTLS.Conn
++}
++
++type visionUTLSConn struct{ *utls.UConn }
++
++func (c visionUTLSConn) ConnectionState() tls.ConnectionState { return tls.ConnectionState{} }
++func (c visionUTLSConn) Upstream() any                        { return c.UConn }
++func (c visionUTLSConn) ReaderReplaceable() bool              { return true }
++
++var visionTestClients = []visionTestClient{
++	{"uTLS", func(conn net.Conn) aTLS.Conn {
++		return visionUTLSConn{utls.UClient(conn, &utls.Config{InsecureSkipVerify: true}, utls.HelloGolang)}
++	}},
++	{"crypto/tls", func(conn net.Conn) aTLS.Conn {
++		return tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
++	}},
++}
++
++// visionTestQueue takes the records that the TLS connection of the server writes.
++type visionTestQueue struct {
++	net.Conn
++	queued []byte
++	shut   bool
++}
++
++func (q *visionTestQueue) Write(p []byte) (int, error) {
++	if q.shut {
++		q.queued = append(q.queued, p...)
++		return len(p), nil
++	}
++	return q.Conn.Write(p)
++}
++
++func visionTestBlock(content []byte, command byte, padding int) []byte {
++	block := []byte{command, byte(len(content) >> 8), byte(len(content)), byte(padding >> 8), byte(padding)}
++	return append(append(block, content...), make([]byte, padding)...)
++}
++
++func visionTestRecord(content int) []byte {
++	record := make([]byte, 5+content)
++	rand.Read(record)
++	copy(record, []byte{23, 3, 3, byte(content >> 8), byte(content)})
++	return record
++}
++
++func visionTestServerHello() []byte {
++	hello := make([]byte, 127)
++	copy(hello, []byte{22, 3, 3, 0, 122, 2, 0, 0, 118, 3, 3})
++	hello[43] = 32
++	copy(hello[76:], []byte{0x13, 0x01, 0, 0, 46})
++	copy(hello[90:], []byte{0, 43, 0, 2, 3, 4})
++	return hello
++}
++
++type visionSwitchTest struct {
++	certificate tls.Certificate
++	client      visionTestClient
++	command     byte // of the last padded block
++	hold        bool
++	contents    []int // of the raw records, a few short ones unless given
++	readAhead   bool  // the large buffer is asked for before the switch
++}
++
++// run makes one connection. The server's bytes from the last padded record on are cut at cut,
++// the second part follows when the first has been read. It returns how many bytes there are to
++// cut, and what is wrong with the copy.
++func (s visionSwitchTest) run(t *testing.T, cut int) (length int, wrong error) {
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	clientConn, err := net.Dial("tcp", listener.Addr().String())
++	require.NoError(t, err)
++	defer clientConn.Close()
++	clientConn.SetDeadline(time.Now().Add(10 * time.Second))
++	serverConn, err := listener.Accept()
++	require.NoError(t, err)
++	defer serverConn.Close()
++
++	var want []byte
++	served := make(chan error, 1)
++	go func() {
++		served <- func() error {
++			queue := &visionTestQueue{Conn: serverConn}
++			server := tls.Server(queue, &tls.Config{Certificates: []tls.Certificate{s.certificate}, MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true})
++			request, err := vless.ReadRequest(server)
++			if err != nil {
++				return err
++			}
++			if _, err = server.Read(make([]byte, 16384)); err != nil {
++				return err
++			}
++			queue.shut = true
++			hello, inner := visionTestServerHello(), visionTestRecord(100)
++			server.Write(append(append([]byte{0, 0}, request.UUID[:]...), visionTestBlock(hello, 0, 900)...))
++			switchAt := len(queue.queued)
++			server.Write(visionTestBlock(inner, s.command, 60))
++			want = append(hello, inner...)
++			contents := s.contents
++			if contents == nil {
++				contents = []int{300, 64, 200, 20}
++			}
++			for _, content := range contents {
++				record := visionTestRecord(content)
++				want = append(want, record...)
++				if s.command == 2 {
++					queue.queued = append(queue.queued, record...)
++				} else {
++					server.Write(record)
++				}
++			}
++			length = len(queue.queued) - switchAt
++			if _, err = serverConn.Write(queue.queued[:switchAt+cut]); err != nil {
++				return err
++			}
++			if cut > 0 {
++				time.Sleep(time.Millisecond)
++			}
++			_, err = serverConn.Write(queue.queued[switchAt+cut:])
++			serverConn.(*net.TCPConn).CloseWrite()
++			return err
++		}()
++	}()
++
++	client, err := vless.NewClient(visionTestUser, vless.FlowVision, logger.NOP())
++	require.NoError(t, err)
++	readWaitConn, err := badtls.NewReadWaitConn(s.client.new(clientConn))
++	require.NoError(t, err)
++	vision, err := client.DialEarlyConn(readWaitConn, M.ParseSocksaddr("test:443"))
++	require.NoError(t, err)
++	if s.readAhead {
++		readWaitConn.(*badtls.ReadWaitConn).InitializeReadWaiter(N.ReadWaitOptions{IncreaseBuffer: true})
++	}
++	if !s.hold {
++		readWaitConn.(*badtls.ReadWaitConn).SetReadHold(false)
++	}
++	_, err = vision.Write([]byte{22, 3, 1, 0, 3, 1, 0, 0})
++	require.NoError(t, err)
++	var got bytes.Buffer
++	_, err = bufio.Copy(&got, vision)
++	require.NoError(t, <-served)
++	if err == nil && !bytes.Equal(got.Bytes(), want) {
++		err = errors.New("other bytes")
++	}
++	return length, err
++}
++
++func newVisionSwitchCertificate(t *testing.T) tls.Certificate {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test"}, NotAfter: time.Now().Add(time.Hour)}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	require.NoError(t, err)
++	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++}
++
++// Every byte from the last padded record to the end of the first raw ones is once the last of a
++// read of the socket.
++func TestVisionSwitchCutEverywhere(t *testing.T) {
++	test := visionSwitchTest{certificate: newVisionSwitchCertificate(t), hold: true}
++	for _, test.client = range visionTestClients {
++		for _, test.command = range []byte{2, 1} {
++			length, err := test.run(t, 0)
++			require.NoError(t, err, "%s, command %d, in one piece", test.client.name, test.command)
++			var broken []int
++			for cut := 1; cut <= length; cut++ {
++				if _, err = test.run(t, cut); err != nil {
++					broken = append(broken, cut)
++					t.Logf("%s, command %d, cut at %d of %d: %v", test.client.name, test.command, cut, length, err)
++				}
++			}
++			require.Empty(t, broken)
++			t.Logf("%s, command %d: %d places", test.client.name, test.command, length+1)
++		}
++	}
++}
++
++// Behind the switch waits more than the read buffer of the TLS connection holds, small or large,
++// all of it looking like records of the outer connection.
++func TestVisionSwitchLongTail(t *testing.T) {
++	contents := make([]int, 30)
++	for i := range contents {
++		contents[i] = 16384
++	}
++	test := visionSwitchTest{certificate: newVisionSwitchCertificate(t), hold: true, contents: contents}
++	r := mrand.New(mrand.NewPCG(1, 2))
++	for _, test.client = range visionTestClients {
++		for _, test.command = range []byte{2, 1} {
++			for _, test.readAhead = range []bool{false, true} {
++				length, err := test.run(t, 0)
++				require.NoError(t, err, "%s, command %d, read ahead %v, in one piece", test.client.name, test.command, test.readAhead)
++				for range 100 {
++					cut := 1 + r.IntN(length)
++					_, err = test.run(t, cut)
++					require.NoError(t, err, "%s, command %d, read ahead %v, cut at %d of %d", test.client.name, test.command, test.readAhead, cut, length)
++				}
++			}
++		}
++	}
++}
++
++// Without the hold the read waiter runs past the switch: this is what the hold is for. crypto/tls
++// gives one record for each call anyway.
++func TestVisionSwitchWithoutHold(t *testing.T) {
++	test := visionSwitchTest{certificate: newVisionSwitchCertificate(t), client: visionTestClients[0], command: 2}
++	_, err := test.run(t, 0)
++	require.Error(t, err, test.client.name)
++	t.Log(test.client.name, ": ", err)
++}
+-- 
+2.53.0
+

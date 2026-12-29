@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 23:44:19 +0300
+Subject: [PATCH] xhttp: an upload over HTTP/2 gives each of its frames one
+ record, one write and one hand-over
+
+The HTTP/2 client reads 16 KiB of a request body at a time and puts the 9 bytes of a header before them: more than a
+TLS record takes, so that every frame of an upload left in two records and two writes, the second one with 9 bytes. The
+body gives it 9 bytes less now, that of a streamed upload and that of a packet-up request.
+
+A streamed upload (stream-one, stream-up) came to the client through io.Pipe, which wakes the writer for every read,
+although the copy loop has brought up to 64 KiB and can do nothing before the last of them is gone. A pipe of our own
+wakes it once, when all of its data has been read. Otherwise it does what io.Pipe does: a Write returns when its data
+has been read, nothing is copied in between, and the errors of both ends are the same.
+
+An upload over stream-one makes 78 writes to the server for a MB in place of 122. On an ARM64 machine it takes about a tenth
+less of the processor (6.2 in place of 6.8 ms for a MB over REALITY).
+
+Pdk-Feature: xhttp-upload-frames
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1055
+---
+ transport/v2rayxhttp/client.go           |   9 +-
+ transport/v2rayxhttp/conn.go             |  18 +-
+ transport/v2rayxhttp/frame_size.go       |   4 +-
+ transport/v2rayxhttp/pool.go             |  21 +++
+ transport/v2rayxhttp/upload_pipe.go      | 105 ++++++++++++
+ transport/v2rayxhttp/upload_pipe_test.go | 207 +++++++++++++++++++++++
+ 6 files changed, 349 insertions(+), 15 deletions(-)
+ create mode 100644 transport/v2rayxhttp/upload_pipe.go
+ create mode 100644 transport/v2rayxhttp/upload_pipe_test.go
+
+diff --git a/transport/v2rayxhttp/client.go b/transport/v2rayxhttp/client.go
+index 9d8678362..1a6891c6f 100644
+--- a/transport/v2rayxhttp/client.go
++++ b/transport/v2rayxhttp/client.go
+@@ -10,7 +10,6 @@ package v2rayxhttp
+ 
+ import (
+ 	"context"
+-	"io"
+ 	"net"
+ 	"net/netip"
+ 	"time"
+@@ -267,8 +266,8 @@ func (c *Client) dialStreamOne(s *session) error {
+ 	}
+ 	s.hold(client)
+ 	s.count(client)
+-	s.streamBody, s.streamUpload = io.Pipe()
+-	s.startDownload(client, c.up.newStreamRequest(s.withUploadTrace(s.ctx), c.upScheme, "", s.streamBody))
++	s.streamUpload = newUploadPipe()
++	s.startDownload(client, c.up.newStreamRequest(s.withUploadTrace(s.ctx), c.upScheme, "", s.streamUpload))
+ 	return nil
+ }
+ 
+@@ -280,10 +279,10 @@ func (c *Client) dialStreamUp(s *session) error {
+ 		return err
+ 	}
+ 	sessionID := c.up.newSessionID()
+-	s.streamBody, s.streamUpload = io.Pipe()
++	s.streamUpload = newUploadPipe()
+ 	s.startDownload(downClient, c.down.newStreamRequest(s.ctx, c.downScheme, sessionID, nil))
+ 	s.hold(upClient)
+-	s.startStreamUpload(upClient, c.up.newStreamRequest(s.ctx, c.upScheme, sessionID, s.streamBody))
++	s.startStreamUpload(upClient, c.up.newStreamRequest(s.ctx, c.upScheme, sessionID, s.streamUpload))
+ 	return nil
+ }
+ 
+diff --git a/transport/v2rayxhttp/conn.go b/transport/v2rayxhttp/conn.go
+index 2a8d72314..a46e2a10b 100644
+--- a/transport/v2rayxhttp/conn.go
++++ b/transport/v2rayxhttp/conn.go
+@@ -55,10 +55,10 @@ type session struct {
+ 	pendingErr error
+ 	flowing    bool
+ 
+-	// streamBody is the body of the request that streams the upload: closing it
+-	// with an error is what releases a Write blocked on a failed request.
+-	streamBody   *io.PipeReader
+-	streamUpload *io.PipeWriter
++	// streamUpload is the body of the request that streams the upload: closing
++	// its reading end with an error is what releases a Write blocked on a
++	// failed request.
++	streamUpload *uploadPipe
+ 	packetUpload *uploader
+ 	// uploadWritten is closed when the upload stream is over: the request
+ 	// written to its end (stream-one), answered to its end (stream-up), or
+@@ -253,8 +253,8 @@ func (s *session) fail(err error) {
+ 		failure = s.failure.Load()
+ 	}
+ 	s.setDownload(nil, failure.err)
+-	if s.streamBody != nil {
+-		s.streamBody.CloseWithError(failure.err)
++	if s.streamUpload != nil {
++		s.streamUpload.closeRead(failure.err)
+ 	}
+ 	if s.packetUpload != nil {
+ 		s.packetUpload.interrupt(failure.err)
+@@ -402,7 +402,7 @@ func (s *session) Close() error {
+ 		}
+ 	case s.streamUpload != nil:
+ 		// the end of the request body: the HTTP client writes what it holds
+-		s.streamUpload.Close()
++		s.streamUpload.closeWrite()
+ 		sent = s.uploadWritten
+ 	}
+ 	if sent == nil {
+@@ -465,8 +465,8 @@ func (s *session) closeDownload() {
+ func (s *session) doTeardown() {
+ 	s.cancel()
+ 	s.closeDownload()
+-	if s.streamBody != nil {
+-		s.streamBody.CloseWithError(net.ErrClosed)
++	if s.streamUpload != nil {
++		s.streamUpload.closeRead(net.ErrClosed)
+ 	}
+ 	if s.packetUpload != nil {
+ 		s.packetUpload.interrupt(net.ErrClosed)
+diff --git a/transport/v2rayxhttp/frame_size.go b/transport/v2rayxhttp/frame_size.go
+index 3ae5ec68b..f3b39e00d 100644
+--- a/transport/v2rayxhttp/frame_size.go
++++ b/transport/v2rayxhttp/frame_size.go
+@@ -10,6 +10,8 @@ import (
+ // protocol's initial value and what Chrome sends.
+ const maxWriteFrameSize = 16 * 1024
+ 
++const frameHeaderSize = 9
++
+ // frameSizeCapConn lowers the SETTINGS_MAX_FRAME_SIZE of the server's first
+ // SETTINGS frame to maxWriteFrameSize before the HTTP/2 client reads it.
+ //
+@@ -42,7 +44,7 @@ func (c *frameSizeCapConn) Read(b []byte) (int, error) {
+ 		return c.Conn.Read(b)
+ 	}
+ 	c.done = true
+-	frame := make([]byte, 9, 9+64)
++	frame := make([]byte, frameHeaderSize, frameHeaderSize+64)
+ 	_, err := io.ReadFull(c.Conn, frame)
+ 	if err != nil {
+ 		return 0, err
+diff --git a/transport/v2rayxhttp/pool.go b/transport/v2rayxhttp/pool.go
+index ec0584152..fdcd6fa4f 100644
+--- a/transport/v2rayxhttp/pool.go
++++ b/transport/v2rayxhttp/pool.go
+@@ -3,6 +3,7 @@ package v2rayxhttp
+ import (
+ 	"context"
+ 	"errors"
++	"io"
+ 	"math"
+ 	"math/rand/v2"
+ 	"net"
+@@ -536,9 +537,29 @@ func newHTTP2Transport(streamWindow int) *http2.Transport {
+ }
+ 
+ func (c *http2Connection) roundTrip(request *http.Request) (*http.Response, error) {
++	if request.Body != nil {
++		request.Body = frameBody{request.Body}
++	}
++	if getBody := request.GetBody; getBody != nil {
++		request.GetBody = func() (io.ReadCloser, error) {
++			body, err := getBody()
++			return frameBody{body}, err
++		}
++	}
+ 	return c.transport.RoundTrip(request)
+ }
+ 
++// frameBody is a request body of which the HTTP/2 client makes DATA frames of
++// maxWriteFrameSize with their header, not without it: TLS puts as much into a
++// record, and with 9 bytes more every frame became two records, and two writes.
++type frameBody struct {
++	io.ReadCloser
++}
++
++func (b frameBody) Read(p []byte) (int, error) {
++	return b.ReadCloser.Read(p[:min(len(p), maxWriteFrameSize-frameHeaderSize)])
++}
++
+ func (c *http2Connection) close() {
+ 	c.transport.CloseIdleConnections()
+ 	c.tracker.closeAll()
+diff --git a/transport/v2rayxhttp/upload_pipe.go b/transport/v2rayxhttp/upload_pipe.go
+new file mode 100644
+index 000000000..679d8cf6d
+--- /dev/null
++++ b/transport/v2rayxhttp/upload_pipe.go
+@@ -0,0 +1,105 @@
++package v2rayxhttp
++
++import (
++	"io"
++	"sync"
++)
++
++// uploadPipe carries the upload of a session to the client of HTTP that reads
++// it as the body of a request (podkop-engine). It behaves as io.Pipe does: a
++// Write returns when all of its data has been read, and nothing is copied in
++// between. But io.Pipe wakes the writer for every read, and the copy loop
++// writes up to 64 KiB of which the HTTP/2 client reads 16 KiB at a time: four
++// changes of the goroutine where one will do.
++type uploadPipe struct {
++	writeAccess sync.Mutex // one Write at a time
++
++	access   sync.Mutex
++	readable sync.Cond
++	written  sync.Cond
++	data     []byte // what the Write under way has left
++	readErr  error  // for the reader, once the writer has closed
++	writeErr error  // for the writer, once the reader has closed
++}
++
++func newUploadPipe() *uploadPipe {
++	p := &uploadPipe{}
++	p.readable.L = &p.access
++	p.written.L = &p.access
++	return p
++}
++
++func (p *uploadPipe) Read(b []byte) (int, error) {
++	p.access.Lock()
++	defer p.access.Unlock()
++	for {
++		switch {
++		case p.writeErr != nil:
++			return 0, io.ErrClosedPipe
++		case p.readErr != nil:
++			return 0, p.readErr
++		case len(p.data) > 0:
++			n := copy(b, p.data)
++			p.data = p.data[n:]
++			if len(p.data) == 0 {
++				p.written.Signal()
++			}
++			return n, nil
++		}
++		p.readable.Wait()
++	}
++}
++
++func (p *uploadPipe) Write(b []byte) (int, error) {
++	p.writeAccess.Lock()
++	defer p.writeAccess.Unlock()
++	p.access.Lock()
++	defer p.access.Unlock()
++	p.data = b
++	if len(b) > 0 {
++		p.readable.Signal()
++	}
++	for len(p.data) > 0 && p.readErr == nil && p.writeErr == nil {
++		p.written.Wait()
++	}
++	n := len(b) - len(p.data)
++	p.data = nil
++	switch {
++	case p.writeErr != nil:
++		return n, p.writeErr
++	case p.readErr != nil:
++		return n, io.ErrClosedPipe
++	}
++	return n, nil
++}
++
++// Close ends the reading: the client of HTTP calls it when it is done with the request.
++func (p *uploadPipe) Close() error {
++	p.closeRead(io.ErrClosedPipe)
++	return nil
++}
++
++// closeRead ends the reading: writes return err from now on, the one under way too.
++func (p *uploadPipe) closeRead(err error) {
++	p.access.Lock()
++	if p.writeErr == nil {
++		p.writeErr = err
++	}
++	p.access.Unlock()
++	p.wake()
++}
++
++// closeWrite ends the upload: the reader gets io.EOF.
++func (p *uploadPipe) closeWrite() {
++	p.access.Lock()
++	if p.readErr == nil {
++		p.readErr = io.EOF
++	}
++	p.access.Unlock()
++	p.wake()
++}
++
++func (p *uploadPipe) wake() {
++	p.readable.Broadcast()
++	p.written.Broadcast()
++}
+diff --git a/transport/v2rayxhttp/upload_pipe_test.go b/transport/v2rayxhttp/upload_pipe_test.go
+new file mode 100644
+index 000000000..4053269a3
+--- /dev/null
++++ b/transport/v2rayxhttp/upload_pipe_test.go
+@@ -0,0 +1,207 @@
++package v2rayxhttp
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"io"
++	"math/rand"
++	"net"
++	"net/http"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing-box/common/tls"
++	"github.com/sagernet/sing-box/option"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++	"golang.org/x/net/http2"
++)
++
++func TestUploadPipe(t *testing.T) {
++	pipe := newUploadPipe()
++	const total = 3 << 20
++	data := randomBytes(total)
++	go func() {
++		random := rand.New(rand.NewSource(1))
++		for rest := data; len(rest) > 0; {
++			piece := bytes.Clone(rest[:min(random.Intn(65537), len(rest))])
++			n, err := pipe.Write(piece)
++			if n != len(piece) || err != nil {
++				panic(err)
++			}
++			clear(piece) // it was read when Write returns
++			rest = rest[n:]
++		}
++		pipe.closeWrite()
++	}()
++	var received []byte
++	random := rand.New(rand.NewSource(2))
++	for {
++		b := make([]byte, 1+random.Intn(20000))
++		n, err := pipe.Read(b)
++		received = append(received, b[:n]...)
++		if err != nil {
++			require.Equal(t, io.EOF, err)
++			break
++		}
++		require.NotZero(t, n)
++	}
++	require.True(t, bytes.Equal(data, received))
++}
++
++// plainDialer stands for TLS: what is written to it are the records.
++type plainDialer struct {
++	tls.Dialer
++	access sync.Mutex
++	writes []int
++}
++
++type plainConn struct {
++	net.Conn
++	dialer *plainDialer
++}
++
++func (d *plainDialer) DialTLSContext(ctx context.Context, destination M.Socksaddr) (tls.Conn, error) {
++	conn, err := net.Dial("tcp", destination.String())
++	return &plainConn{conn, d}, err
++}
++
++func (c *plainConn) Write(b []byte) (int, error) {
++	c.dialer.access.Lock()
++	c.dialer.writes = append(c.dialer.writes, len(b))
++	c.dialer.access.Unlock()
++	return c.Conn.Write(b)
++}
++
++func (c *plainConn) NetConn() net.Conn                            { return c.Conn }
++func (c *plainConn) HandshakeContext(context.Context) error       { return nil }
++func (c *plainConn) ConnectionState() (state tls.ConnectionState) { return }
++
++// A frame of an upload is one record of TLS, whatever kind of request it belongs to.
++func TestUploadFrames(t *testing.T) {
++	const size = 1 << 20
++	data := randomBytes(size)
++	received := make(chan []byte, 1)
++	listener, err := net.Listen("tcp", "127.0.0.1:0")
++	require.NoError(t, err)
++	defer listener.Close()
++	go func() {
++		conn, err := listener.Accept()
++		if err != nil {
++			return
++		}
++		server := &http2.Server{MaxReadFrameSize: 1 << 20}
++		server.ServeConn(conn, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			body, _ := io.ReadAll(r.Body)
++			received <- body
++		})})
++	}()
++	dialer := &plainDialer{}
++	connection := newHTTP2Connection(dialer, M.ParseSocksaddr(listener.Addr().String()), 0, 0)
++	defer connection.close()
++	send := func(request *http.Request) {
++		response, err := connection.roundTrip(request)
++		require.NoError(t, err)
++		response.Body.Close()
++		require.True(t, bytes.Equal(data, <-received))
++	}
++	config, err := newRequestConfig(option.V2RayXHTTPBaseOptions{}, modePacketUp)
++	require.NoError(t, err)
++	// the first request comes before the settings of the server, without its frame size
++	send(config.newPacketRequest(context.Background(), "https", "session", "0", data))
++	dialer.access.Lock()
++	dialer.writes = nil
++	dialer.access.Unlock()
++	send(config.newPacketRequest(context.Background(), "https", "session", "1", data))
++	pipe := newUploadPipe()
++	go func() {
++		pipe.Write(data)
++		pipe.closeWrite()
++	}()
++	send(config.newStreamRequest(context.Background(), "https", "session", pipe))
++	dialer.access.Lock()
++	defer dialer.access.Unlock()
++	full, small := 0, 0
++	for _, n := range dialer.writes {
++		require.LessOrEqual(t, n, maxWriteFrameSize)
++		switch {
++		case n == maxWriteFrameSize:
++			full++
++		case n < 200:
++			small++
++		}
++	}
++	require.GreaterOrEqual(t, full, 2*(size/maxWriteFrameSize)-2)
++	require.Less(t, small, full/4)
++}
++
++// The ends are those of io.Pipe.
++func TestUploadPipeEnds(t *testing.T) {
++	failure := errors.New("failure")
++	type pipe interface {
++		Read([]byte) (int, error)
++		Write([]byte) (int, error)
++	}
++	variants := map[string]func() (pipe, func(), func(error)){
++		"io.Pipe": func() (pipe, func(), func(error)) {
++			reader, writer := io.Pipe()
++			return struct {
++				io.Reader
++				io.Writer
++			}{reader, writer}, func() { writer.Close() }, func(err error) { reader.CloseWithError(err) }
++		},
++		"ours": func() (pipe, func(), func(error)) {
++			p := newUploadPipe()
++			return p, p.closeWrite, p.closeRead
++		},
++	}
++	for name, open := range variants {
++		b := make([]byte, 3)
++		type result struct {
++			n   int
++			err error
++		}
++		start := func(do func([]byte) (int, error), b []byte) chan result {
++			done := make(chan result, 1)
++			go func() {
++				n, err := do(b)
++				done <- result{n, err}
++			}()
++			time.Sleep(10 * time.Millisecond)
++			return done
++		}
++		p, _, closeRead := open()
++		write := start(p.Write, []byte("12345"))
++		n, err := p.Read(b)
++		require.NoError(t, err, name)
++		require.Equal(t, 3, n, name)
++		closeRead(failure)
++		require.Equal(t, result{3, failure}, <-write, name)
++		n, err = p.Write([]byte("1"))
++		require.Equal(t, result{0, failure}, result{n, err}, name)
++		n, err = p.Read(b)
++		require.Equal(t, result{0, io.ErrClosedPipe}, result{n, err}, name)
++
++		p, closeWrite, _ := open()
++		write = start(p.Write, []byte("12345"))
++		closeWrite()
++		require.Equal(t, result{0, io.ErrClosedPipe}, <-write, name)
++		n, err = p.Read(b)
++		require.Equal(t, result{0, io.EOF}, result{n, err}, name)
++		n, err = p.Write([]byte("1"))
++		require.Equal(t, result{0, io.ErrClosedPipe}, result{n, err}, name)
++
++		p, closeWrite, _ = open()
++		read := start(p.Read, b)
++		closeWrite()
++		require.Equal(t, result{0, io.EOF}, <-read, name)
++
++		p, _, closeRead = open()
++		read = start(p.Read, b)
++		closeRead(failure)
++		require.Equal(t, result{0, io.ErrClosedPipe}, <-read, name)
++	}
++}
+-- 
+2.53.0
+

@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Fri, 25 Dec 2026 00:19:04 +0300
+Subject: [PATCH] v2raywebsocket: a wait for the next frame holds no buffer
+
+The copy loop took its buffer of up to 64 KiB before each read of a WebSocket connection, so a quiet connection held one
+until its next data came. Behind a CDN, where a phone keeps some tens of them open, that is a megabyte or two.
+
+The connection is a read waiter now: it reads the headers up to the next frame with data and takes the buffer then. The
+one with early data waits for its upgrade the same way. What is read is as before.
+
+A frame that ends early is still an unexpected end, and an empty fragment gives no empty buffer.
+
+1054 puts a reader of its own in the place of the one used here; the wait without a buffer stays.
+
+Tests: 200 streams of whole, fragmented and empty frames with pings and text among them, taken over from a reader in the
+middle of a frame; a cut frame; a close; the connection with early data before and without its upgrade.
+
+Pdk-Feature: ws-read-waiter
+Pdk-Zone: protocols
+Pdk-Layer: 10
+Pdk-Patch: 1041
+---
+ transport/v2raywebsocket/conn.go      |  84 +++++++++++++--
+ transport/v2raywebsocket/conn_test.go | 148 ++++++++++++++++++++++++++
+ 2 files changed, 226 insertions(+), 6 deletions(-)
+ create mode 100644 transport/v2raywebsocket/conn_test.go
+
+diff --git a/transport/v2raywebsocket/conn.go b/transport/v2raywebsocket/conn.go
+index 2495e55d0..6b69a7dd1 100644
+--- a/transport/v2raywebsocket/conn.go
++++ b/transport/v2raywebsocket/conn.go
+@@ -29,6 +29,9 @@ type WebsocketConn struct {
+ 	reader         *wsutil.Reader
+ 	controlHandler wsutil.FrameHandlerFunc
+ 	remoteAddr     net.Addr
++	// inFrame tells that the next read is payload. It is false when a header comes next.
++	inFrame         bool
++	readWaitOptions N.ReadWaitOptions
+ }
+ 
+ func NewConn(conn net.Conn, remoteAddr net.Addr, state ws.State) *WebsocketConn {
+@@ -68,9 +71,11 @@ func (c *WebsocketConn) Close() error {
+ }
+ 
+ func (c *WebsocketConn) Read(b []byte) (n int, err error) {
+-	var header ws.Header
+ 	for {
+ 		n, err = c.reader.Read(b)
++		if err == io.EOF || err == wsutil.ErrNoFrameAdvance {
++			c.inFrame = false
++		}
+ 		if n > 0 {
+ 			err = nil
+ 			return
+@@ -79,27 +84,67 @@ func (c *WebsocketConn) Read(b []byte) (n int, err error) {
+ 			err = wrapWsError(err)
+ 			return
+ 		}
+-		header, err = wrapWsError0(c.reader.NextFrame())
++		err = c.nextData()
+ 		if err != nil {
+ 			return
+ 		}
++	}
++}
++
++// nextData reads up to the payload of the next frame with data.
++func (c *WebsocketConn) nextData() error {
++	for {
++		header, err := wrapWsError0(c.reader.NextFrame())
++		if err != nil {
++			return err
++		}
+ 		if header.OpCode.IsControl() {
+ 			err = wrapWsError(c.controlHandler(header, c.reader))
+ 			if err != nil {
+-				return
++				return err
+ 			}
+ 			continue
+ 		}
+ 		if header.OpCode&ws.OpBinary == 0 {
+ 			err = wrapWsError(c.reader.Discard())
+ 			if err != nil {
+-				return
++				return err
+ 			}
+ 			continue
+ 		}
++		c.inFrame = true
++		return nil
+ 	}
+ }
+ 
++func (c *WebsocketConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
++	c.readWaitOptions = options
++	return false
++}
++
++// WaitReadBuffer waits for the header of a frame without a buffer: a quiet connection would hold
++// the 64 KiB of the copy loop.
++func (c *WebsocketConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
++	if !c.inFrame {
++		err = c.nextData()
++		if err != nil {
++			return
++		}
++	}
++	buffer = c.readWaitOptions.NewBuffer()
++	for buffer.IsEmpty() {
++		var n int
++		n, err = c.Read(buffer.FreeBytes())
++		if err != nil {
++			buffer.Release()
++			return nil, err
++		}
++		buffer.Truncate(n)
++	}
++	c.readWaitOptions.PostReturn(buffer)
++	return
++}
++
+ func (c *WebsocketConn) Write(p []byte) (n int, err error) {
+ 	return bufio.WriteBuffer(c, buf.As(p))
+ }
+@@ -138,18 +183,43 @@ type EarlyWebsocketConn struct {
+ 	access  sync.Mutex
+ 	create  chan struct{}
+ 	err     error
++
++	readWaitOptions N.ReadWaitOptions
+ }
+ 
+ func (c *EarlyWebsocketConn) Read(b []byte) (n int, err error) {
++	conn, err := c.waitConn()
++	if err != nil {
++		return
++	}
++	return wrapWsError0(conn.Read(b))
++}
++
++func (c *EarlyWebsocketConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
++	c.readWaitOptions = options
++	return false
++}
++
++func (c *EarlyWebsocketConn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
++	conn, err := c.waitConn()
++	if err != nil {
++		return
++	}
++	conn.InitializeReadWaiter(c.readWaitOptions)
++	return wrapWsError0(conn.WaitReadBuffer())
++}
++
++// waitConn waits for the upgrade, which the first write makes.
++func (c *EarlyWebsocketConn) waitConn() (*WebsocketConn, error) {
+ 	conn := c.conn.Load()
+ 	if conn == nil {
+ 		<-c.create
+ 		if c.err != nil {
+-			return 0, c.err
++			return nil, c.err
+ 		}
+ 		conn = c.conn.Load()
+ 	}
+-	return wrapWsError0(conn.Read(b))
++	return conn, nil
+ }
+ 
+ func (c *EarlyWebsocketConn) writeRequest(content []byte) error {
+@@ -314,7 +384,9 @@ func wrapWsError0[T any](value T, err error) (T, error) {
+ var (
+ 	_ N.ExtendedWriter = (*WebsocketConn)(nil)
+ 	_ N.FrontHeadroom  = (*WebsocketConn)(nil)
++	_ N.ReadWaiter     = (*WebsocketConn)(nil)
+ 	_ N.ExtendedWriter = (*EarlyWebsocketConn)(nil)
+ 	_ N.FrontHeadroom  = (*EarlyWebsocketConn)(nil)
+ 	_ N.RearHeadroom   = (*EarlyWebsocketConn)(nil)
++	_ N.ReadWaiter     = (*EarlyWebsocketConn)(nil)
+ )
+diff --git a/transport/v2raywebsocket/conn_test.go b/transport/v2raywebsocket/conn_test.go
+new file mode 100644
+index 000000000..374faefed
+--- /dev/null
++++ b/transport/v2raywebsocket/conn_test.go
+@@ -0,0 +1,148 @@
++package v2raywebsocket
++
++import (
++	"bytes"
++	"crypto/rand"
++	"errors"
++	"io"
++	mRand "math/rand"
++	"net"
++	"testing"
++	"time"
++
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	N "github.com/sagernet/sing/common/network"
++	"github.com/sagernet/ws"
++
++	"github.com/stretchr/testify/require"
++)
++
++// frames makes a stream of frames with everything a server or a proxy before it may send: data in
++// one frame, in fragments with a ping among them, empty, and a text message, which is not data.
++func frames(random *mRand.Rand, count int) (stream []byte, data []byte) {
++	add := func(opCode ws.OpCode, fin bool, payload []byte) {
++		frame := ws.NewFrame(opCode, fin, payload)
++		stream = append(stream, ws.MustCompileFrame(frame)...)
++	}
++	payload := func() []byte {
++		content := make([]byte, []int{0, 1, 125, 126, 1400, 16384, 65535, 65536, 100000}[random.Intn(9)])
++		rand.Read(content)
++		return content
++	}
++	for range count {
++		switch random.Intn(6) {
++		case 0:
++			add(ws.OpPing, true, []byte("ping"))
++		case 1:
++			add(ws.OpText, true, []byte("not data"))
++		case 2:
++			first, second, third := payload(), payload(), payload()
++			add(ws.OpBinary, false, first)
++			add(ws.OpPing, true, nil)
++			add(ws.OpContinuation, false, second)
++			add(ws.OpContinuation, true, third)
++			data = append(append(append(data, first...), second...), third...)
++		default:
++			content := payload()
++			add(ws.OpBinary, true, content)
++			data = append(data, content...)
++		}
++	}
++	add(ws.OpBinary, true, []byte("end")) // a ping at the end would be answered into a closed pipe
++	data = append(data, "end"...)
++	return
++}
++
++func pairOf(t *testing.T, stream []byte, closes bool) net.Conn {
++	client, server := net.Pipe()
++	client.SetDeadline(time.Now().Add(10 * time.Second))
++	go io.Copy(io.Discard, server) // the answers to the pings
++	go func() {
++		for len(stream) > 0 {
++			n := min(len(stream), 1+mRand.Intn(20000))
++			server.Write(stream[:n])
++			stream = stream[n:]
++		}
++		if closes {
++			server.Close()
++		}
++	}()
++	t.Cleanup(func() { client.Close(); server.Close() })
++	return client
++}
++
++func readAll(t *testing.T, waiter N.ReadWaiter) (data []byte, err error) {
++	require.False(t, waiter.InitializeReadWaiter(N.ReadWaitOptions{MTU: buf.BufferSize}))
++	for {
++		var buffer *buf.Buffer
++		buffer, err = waiter.WaitReadBuffer()
++		if err != nil {
++			require.Nil(t, buffer)
++			return
++		}
++		require.False(t, buffer.IsEmpty())
++		data = append(data, buffer.Bytes()...)
++		buffer.Release()
++	}
++}
++
++func TestReadWaiter(t *testing.T) {
++	for seed := range int64(200) {
++		stream, want := frames(mRand.New(mRand.NewSource(seed)), 20)
++		conn := NewConn(pairOf(t, stream, true), nil, ws.StateClientSide)
++		// The copy loop may take over from a reader, in the middle of a frame.
++		first := make([]byte, 1+mRand.Intn(3000))
++		n, err := io.ReadFull(conn, first[:min(len(first), len(want))])
++		require.NoError(t, err)
++		data, err := readAll(t, conn)
++		require.ErrorIs(t, err, io.EOF, "seed %d", seed)
++		require.True(t, bytes.Equal(want, append(first[:n], data...)), "seed %d", seed)
++	}
++}
++
++func TestReadWaiterIsUsed(t *testing.T) {
++	for _, conn := range []io.Reader{NewConn(nil, nil, ws.StateClientSide), &EarlyWebsocketConn{}} {
++		waiter, loaded := bufio.CreateReadWaiter(conn)
++		require.True(t, loaded)
++		require.Same(t, conn, waiter)
++	}
++}
++
++// A connection that ends inside of a frame is not a clean end.
++func TestReadWaiterCutFrame(t *testing.T) {
++	content := make([]byte, 3000)
++	rand.Read(content)
++	stream := ws.MustCompileFrame(ws.NewBinaryFrame(content))
++	data, err := readAll(t, NewConn(pairOf(t, stream[:2000], true), nil, ws.StateClientSide))
++	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
++	require.Equal(t, content[:1996], data)
++}
++
++func TestReadWaiterClose(t *testing.T) {
++	stream := ws.MustCompileFrame(ws.NewBinaryFrame([]byte("data")))
++	stream = append(stream, ws.MustCompileFrame(ws.NewCloseFrame(ws.NewCloseFrameBody(ws.StatusNormalClosure, "")))...)
++	data, err := readAll(t, NewConn(pairOf(t, stream, false), nil, ws.StateClientSide))
++	require.ErrorIs(t, err, io.EOF)
++	require.Equal(t, "data", string(data))
++}
++
++// The download of a connection with early data is waited for before the first write makes the
++// upgrade.
++func TestEarlyReadWaiter(t *testing.T) {
++	stream, want := frames(mRand.New(mRand.NewSource(1)), 20)
++	early := &EarlyWebsocketConn{create: make(chan struct{})}
++	time.AfterFunc(20*time.Millisecond, func() {
++		early.conn.Store(NewConn(pairOf(t, stream, true), nil, ws.StateClientSide))
++		close(early.create)
++	})
++	data, err := readAll(t, early)
++	require.ErrorIs(t, err, io.EOF)
++	require.True(t, bytes.Equal(want, data))
++
++	failure := errors.New("no upgrade")
++	early = &EarlyWebsocketConn{create: make(chan struct{}), err: failure}
++	close(early.create)
++	_, err = readAll(t, early)
++	require.ErrorIs(t, err, failure)
++}
+-- 
+2.53.0
+
