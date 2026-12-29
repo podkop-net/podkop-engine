@@ -61,6 +61,14 @@ ifeq ($(NAIVE),1)
   PKG_LICENSE_FILES+=LICENSE.cronet
 endif
 
+# On 32-bit little-endian MIPS the binary has assembly of other authors for ChaCha20 (MIT) and Poly1305 (BSD-3-Clause),
+# whose licences ask to go with it: the file of the copy of x/crypto in the fork's go.mod, as it is there
+MIPSLE:=$(filter mipsel,$(ARCH))
+ifneq ($(MIPSLE),)
+  PKG_LICENSE_FILES+=NOTICE.mipsle
+endif
+LICENSES_DIR:=/usr/share/licenses/podkop-engine$(if $(filter full,$(BUILD_VARIANT)),-full)
+
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 
@@ -124,6 +132,7 @@ define Build/Prepare
 	$(call Build/Prepare/Default)
 	$(RM) $(PKG_BUILD_DIR)/cmd/sing-box/cmd_api*.go
 	$(if $(NAIVE),$(CP) ./files/LICENSE.cronet $(PKG_BUILD_DIR)/)
+	$(if $(MIPSLE),$(CP) ./files/NOTICE.mipsle $(PKG_BUILD_DIR)/)
 endef
 
 # The stock config of sing-box (a shadowsocks server) needs an inbound neither package
@@ -145,10 +154,12 @@ define Package/podkop-engine/install
 	$(INSTALL_DIR) $(1)/usr/libexec/podkop-engine
 	$(INSTALL_BIN) ./files/lists-recovered $(1)/usr/libexec/podkop-engine/lists-recovered
 	$(INSTALL_BIN) ./files/failsafe $(1)/usr/libexec/podkop-engine/failsafe
+	$(if $(MIPSLE),$(INSTALL_DIR) $(1)$(LICENSES_DIR))
+	$(if $(MIPSLE),$(INSTALL_DATA) ./files/NOTICE.mipsle $(1)$(LICENSES_DIR)/)
 endef
 
 # PKG_LICENSE_FILES is a line of the index alone: the package itself brings the notices of cronet, as the
-# licences of Chromium and its parts ask of a binary
+# licences of Chromium and its parts ask of a binary (and those of the assembly for MIPS, above)
 define Package/podkop-engine-full/install
 	$(call Package/podkop-engine/install,$(1))
 	$(if $(NAIVE),$(INSTALL_DIR) $(1)/usr/share/licenses/podkop-engine-full)

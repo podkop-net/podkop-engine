@@ -42,6 +42,8 @@
    `src/tools/clang/scripts/update.py` naiveproxy той же версии cronet, и заново собрать уведомления
    Chromium для `podkop-engine-full`: `scripts/cronet-license.py` (версии — в его начале), результат —
    `openwrt/podkop-engine/files/LICENSE.cronet`; `scripts/check-fork.sh` сверяет его версию с go.mod форка.
+   При новой версии podkop-net/crypto скопировать её `NOTICE.mipsle` в `openwrt/podkop-engine/files/`, а оттуда — в
+   `podkop/files/` podkop-exp (там его сверяет `sdk/check-engine.sh`).
    Новая ветка (например 1.15): каталог `patches/v1.15`, строка в `LINES`.
 
    **Форки библиотек.** sing-vmess, с r26 quic-go, с r27 sing-quic, с r34 uTLS и x/crypto, с r35 cronet-go берутся

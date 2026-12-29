@@ -136,4 +136,7 @@ GPL-3.0-or-later (`LICENSE`); the license of sing-box is in `LICENSE.sing-box`. 
 based on `net/sing-box` of openwrt/packages. Where `podkop-engine-full` has NaiveProxy, it contains
 cronet, the network code of Chromium: the notices of Chromium and of its parts are in
 [LICENSE.cronet](openwrt/podkop-engine/files/LICENSE.cronet), which that package installs as
-`/usr/share/licenses/podkop-engine-full/LICENSE.cronet`.
+`/usr/share/licenses/podkop-engine-full/LICENSE.cronet`. On 32-bit little-endian MIPS (`mipsel`) both packages
+contain assembly of other authors for ChaCha20 (MIT) and Poly1305 (BSD-3-Clause): the notices are in
+[NOTICE.mipsle](openwrt/podkop-engine/files/NOTICE.mipsle), on the router in `/usr/share/licenses/` under the name of
+the package.
