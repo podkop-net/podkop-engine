@@ -2238,6 +2238,9 @@ router and the day.
 - What it costs: a front that passes TLS on by its server name and ends both directions when one of them ends, as nginx
   does by default (`ssl_preread` with `proxy_half_close off`), took the alert for data and takes the FIN for the end. A
   client that ends its side before its download is complete loses the rest behind such a front.
+- And a second thing: an application that half closes over plain TLS and then gets nothing for more than 60 s can lose the
+  answer at the router's own firewall, because behind a FIN Linux forgets a connection after 60 s without a packet
+  (`nf_conntrack_tcp_timeout_close_wait`). With the alert, as in r35 and with `firefox`, it does not.
 
 #### 1046 listener: the room for a batch of packets grows with what comes
 `listener-batch-room` · since r36 · [patch](../patches/v1.14/1046-listener-the-room-for-a-batch-of-packets-grows-with-.patch)
