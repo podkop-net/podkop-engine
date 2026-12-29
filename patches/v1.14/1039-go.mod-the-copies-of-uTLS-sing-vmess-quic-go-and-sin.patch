@@ -54,7 +54,7 @@ Pdk-Patch: 1039
  4 files changed, 32 insertions(+), 27 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index 6a1d0975b..bd3c9eae8 100644
+index 9edae8ab3..842302a30 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -192,20 +192,25 @@ require (
@@ -89,7 +89,7 @@ index 6a1d0975b..bd3c9eae8 100644
 +replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3
  
  // 32-bit MIPS only: Poly1305 on 26-bit limbs (one 32 x 32 -> 64-bit multiply per product) and a
- // ChaCha20 quarter round the compiler inlines, and on mipsle the assembly of both from Go CL 585755
+ // ChaCha20 quarter round the compiler inlines, and on mipsle assembly for both, after the Linux kernel's
 diff --git a/go.sum b/go.sum
 index c0ae67cdb..83cc3992b 100644
 --- a/go.sum

@@ -25,6 +25,10 @@ came later: the move from sing-box 1.14.11 to 1.14.12, which hardly touches such
 medians. A "small question" is a request on a connection of its own, sent every tenth of a second while the transfer runs.
 "Processor" is the time that the engine takes for each MB it moves, over all processors together.
 
+Two more things are newer than these figures: the answer of a server that refuses an upload early now arrives (1059), which did not
+change the cost of a transfer, and there is newer cipher code for 32-bit MIPS (0002), which takes about 1 to 3 % off the processor
+time of the MT7621, by calculation.
+
 ### Hysteria2 with `io_mode` `one`
 
 29 December 2026, six passes on each router, server Hysteria 2.14.0. r36 has [`io_mode`](FEATURES.md#io_mode-of-hysteria2) set to
@@ -71,7 +75,8 @@ What is worse than with r35:
 ### The protocols over TCP
 
 28 December 2026, six passes on the MT7621 and seven on each of the others, servers Xray 26.11.9. The build was that of the day before; for
-these protocols its code is the one of r36 but for patch 1058, which does nothing on a router with several processors.
+these protocols its code is the one of r36 but for patch 1058, which does nothing on a router with several processors, and
+for the newer cipher code for 32-bit MIPS (0002).
 Each cell has three pairs: the processor time in ms a MB, the speed in MB/s and the answer to the small question in ms. The figure is
 r35's, and × is what r36 made of it (the median of the quotients within a pass):
 
@@ -101,7 +106,7 @@ r35's, and × is what r36 made of it (the median of the quotients within a pass)
 
 - `io_mode` `off`, `batch` and `loop` of r36 beside r35 on a router; TUIC; Trojan; Shadowsocks.
 - A router with one processor. In an emulated one (MIPS 24Kc) a small question beside a REALITY or XHTTP transfer comes back sooner
-  than with r35 ([PATCHES.md](PATCHES.md), 1058).
+  than with r35, but not in every case ([PATCHES.md](PATCHES.md), 1058).
 - Real use over days, and traffic of devices through `tproxy`.
 
 ## How the two comparisons on servers were measured

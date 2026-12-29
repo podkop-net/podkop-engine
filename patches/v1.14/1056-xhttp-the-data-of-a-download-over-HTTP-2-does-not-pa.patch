@@ -46,11 +46,11 @@ Pdk-Patch: 1056
  transport/v2rayxhttp/http2_conn.go          | 680 ++++++++++++++
  transport/v2rayxhttp/http2_conn_test.go     | 116 +++
  transport/v2rayxhttp/http2_download.go      | 332 +++++++
- transport/v2rayxhttp/http2_download_test.go | 725 +++++++++++++++
+ transport/v2rayxhttp/http2_download_test.go | 770 ++++++++++++++++
  transport/v2rayxhttp/http2_relay_linux.go   |  47 +
  transport/v2rayxhttp/http2_relay_other.go   |   9 +
  transport/v2rayxhttp/pool.go                |   7 +-
- 16 files changed, 3856 insertions(+), 204 deletions(-)
+ 16 files changed, 3901 insertions(+), 204 deletions(-)
  create mode 100644 transport/v2rayxhttp/evil_claim_test.go
  create mode 100644 transport/v2rayxhttp/evil_direct_test.go
  create mode 100644 transport/v2rayxhttp/evil_gaps_test.go
@@ -3495,10 +3495,10 @@ index 000000000..f584d4972
 +}
 diff --git a/transport/v2rayxhttp/http2_download_test.go b/transport/v2rayxhttp/http2_download_test.go
 new file mode 100644
-index 000000000..7fb70778c
+index 000000000..0ea547ad0
 --- /dev/null
 +++ b/transport/v2rayxhttp/http2_download_test.go
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,770 @@
 +package v2rayxhttp
 +
 +import (
@@ -4027,6 +4027,20 @@ index 000000000..7fb70778c
 +	}
 +}
 +
++// dialClaimed dials a session whose data does not go through the library. That of an answer that
++// is faster than http2Conn.claim does, and over the loopback one can be: a server that takes the
++// lock before it answers waits for the claim.
++func dialClaimed(t *testing.T, client *Client, dialing *sync.RWMutex) net.Conn {
++	dialing.RLock()
++	defer dialing.RUnlock()
++	conn, err := client.DialContext(context.Background())
++	if !assertNoError(t, err) {
++		return nil
++	}
++	assert.Eventually(t, func() bool { return conn.(*session).taken.Load() != nil }, 5*time.Second, time.Millisecond, "no claim")
++	return conn
++}
++
 +// Whole transfers through the client of the library, many on one connection.
 +func TestHTTP2Downloads(t *testing.T) {
 +	const size = 5 << 20
@@ -4067,19 +4081,23 @@ index 000000000..7fb70778c
 +		t.Run(name, func(t *testing.T) {
 +			client, server := newTestPair(t, option.V2RayXHTTPOptions{Mode: modePacketUp}, "h2", nil)
 +			var remotes sync.Map
++			var dialing sync.RWMutex
 +			server.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +				remotes.Store(r.RemoteAddr, true)
++				dialing.Lock()
++				dialing.Unlock()
 +				answer(w, r)
 +			})
 +			var group sync.WaitGroup
 +			for i := range 8 {
 +				group.Go(func() {
-+					conn, err := client.DialContext(context.Background())
-+					if !assertNoError(t, err) {
++					conn := dialClaimed(t, client, &dialing)
++					if conn == nil {
 +						return
 +					}
 +					defer conn.Close()
 +					var received []byte
++					var err error
 +					switch i % 3 {
 +					case 0:
 +						received, err = io.ReadAll(conn)
@@ -4120,7 +4138,9 @@ index 000000000..7fb70778c
 +					}
 +					assert.True(t, bytes.Equal(content, received), "%d bytes", len(received))
 +					body, isTaken := conn.(*session).download.(*downloadBody)
-+					assert.True(t, isTaken, "the data came through the client")
++					if !assert.True(t, isTaken, "the data came through the client") {
++						return
++					}
 +					// the error behind it, before the session hides what it is
 +					_, err = body.Read(make([]byte, 10))
 +					switch name {
@@ -4141,13 +4161,38 @@ index 000000000..7fb70778c
 +	}
 +}
 +
++// Without that lock few answers are faster than the claim. On a full machine at least 23 of these 47
++// claims were in time, and 13 at most when each came a millisecond late. The first request of a
++// connection, of which there are three, is left out, a late claim can be in time for it: the
++// library takes the settings of the server under the lock that it writes a request with.
++func TestHTTP2DownloadClaimInTime(t *testing.T) {
++	client, server := newTestPair(t, option.V2RayXHTTPOptions{Mode: modePacketUp}, "h2", nil)
++	server.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Write([]byte("data"))
++	})
++	inTime := 0
++	for i := range 50 {
++		conn, err := client.DialContext(context.Background())
++		require.NoError(t, err)
++		download := conn.(*session).directDownload()
++		conn.Close()
++		if i >= 3 && download != nil {
++			inTime++
++		}
++	}
++	require.GreaterOrEqual(t, inTime, 16, "claims in time, of 47")
++}
++
 +// A session whose client does not read holds the window of its stream and no
 +// more, and does not hold up the others of its connection.
 +func TestHTTP2DownloadNobodyReads(t *testing.T) {
 +	defer func(read func() (uint64, bool)) { systemMemory = read }(systemMemory)
 +	systemMemory = func() (uint64, bool) { return 32 << 20, true } // a window of 1 MiB
 +	client, server := newTestPair(t, option.V2RayXHTTPOptions{Mode: modePacketUp}, "h2", nil)
++	var dialing sync.RWMutex
 +	server.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		dialing.Lock()
++		dialing.Unlock()
 +		chunk := make([]byte, 10000)
 +		for r.Context().Err() == nil {
 +			_, err := w.Write(chunk)
@@ -4156,8 +4201,8 @@ index 000000000..7fb70778c
 +			}
 +		}
 +	})
-+	stuck, err := client.DialContext(context.Background())
-+	require.NoError(t, err)
++	stuck := dialClaimed(t, client, &dialing)
++	require.NotNil(t, stuck)
 +	defer stuck.Close()
 +	other, err := client.DialContext(context.Background())
 +	require.NoError(t, err)

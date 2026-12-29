@@ -90,7 +90,7 @@ index 780a3f986..790b2ca43 100644
  		warmContext = snell.ContextWithKeepSession(warmContext)
  		_, err := urlTest(warmContext, link, detour)
 diff --git a/go.mod b/go.mod
-index cc578ef9d..6a1d0975b 100644
+index a6871f4e0..9edae8ab3 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -4,7 +4,6 @@ go 1.26.0

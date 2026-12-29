@@ -1,7 +1,7 @@
 # podkop-engine patches
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
-nothing else. The 1.14 line is `v1.14.12` plus the 125 patches of `patches/v1.14`: the commit
+nothing else. The 1.14 line is `v1.14.12` plus the 126 patches of `patches/v1.14`: the commit
 `89059b42fa9c40828228532cb18f83bb548fb036` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
@@ -25,11 +25,11 @@ sat in the patch of another feature moved home. That step changed no byte of wha
 `scripts/check-fork.sh` compared the 76 patches with the fork commit of r34. After it one
 patch went, a test of upstream's code alone, 0423 got a warning, 0212 a test, 0002 one more
 library (cronet-go), and 27 new features and corrections came, from 1001 to 1032. No release has a
-patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 and 1039 to 1058 at the
+patch 1008, 1020, 1021, 1024 or 1029: these numbers are left out. r36 adds 1033 to 1035 and 1039 to 1059 at the
 end. They were made on sing-box 1.14.11, and the whole series then moved to 1.14.12, so the branch of the fork begins anew at that
 tag. The move changed six patches of r35: 1026 and 0902 take a new meaning from upstream, 0412 and 0410 have a test more, 0418
 lost an import, 0002 has other lines around it. The new versions of the copied libraries stayed a patch of their own (1039).
-1036 to 1038 are left out, too. The next new patch is 1059.
+1036 to 1038 are left out, too. The next new patch is 1060.
 
 | Layer | Patches | What it holds |
 |---|---|---|
@@ -43,7 +43,7 @@ lost an import, 0002 has other lines around it. The new versions of the copied l
 | 07 | 0701–0702 | added in r28: Xray's finalmask fragment and Xray's verification of the certificate; same form as 05 |
 | 08 | 0801–0802 | added in r29: the connections an inbound still holds, and a test of what embedding programs use; same form as 05 |
 | 09 | 0901–0907, 0909–0912, 0915, 0920 | added in r31: a failed DNS exchange answered, a rule-set of addresses in a DNS rule, a cache file that cannot be opened, the cipher order of the Chrome fingerprints, a verdict of the UDP of a group's members, the write-back sockets of tproxy, the reader of gRPC, the memory guard, the least delay of the member in use; since r33: 0911 a name that is not resolved is a failure to connect, 0912 a uTLS ClientHello without discarded key work; since r34: 0915 the hellos of Chrome 155, Firefox 162 and Edge 159, 0920 the Clash API keeps a group's http:// URL; same form as 05 |
-| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1035, 1039–1058 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034), their UDP past a server that passes none (1035), new versions of four copied libraries (1039), less work for each MB over TLS, WebSocket, XHTTP (1040, 1041, 1054–1057) and Hysteria2 (1051–1053), TLS as the browser of the hello (1042, 1044, 1045), UDP and its counts (1046, 1048–1050), a reload (1047), devices with one processor (1058); same form as 05 |
+| 10 | 1001–1007, 1009–1019, 1022, 1023, 1025–1028, 1030–1035, 1039–1059 | new features since r35, in the order they came: the cipher and the hello of TLS and REALITY (1001, 1013, 1022), TCP_NODELAY after a cut hello (1023), AnyTLS (1002, 1003), SSH (1004–1007), Tor (1011, 1012), NaiveProxy (1014, 1015), VMess links (1009), URL test groups (1010, 1016–1019), an idle connection to a DNS server (1025), the asked name of a FakeIP address in the rules (1026), the ETag of a rule-set (1027), a loop to tproxy or redirect (1028), the cache file and the binary rule-sets checked to their end (1030, 1031), the size of a DNS answer over HTTPS (1032); since r36: the devices of a balance told apart again and spread evenly (1033, 1034), their UDP past a server that passes none (1035), new versions of four copied libraries (1039), less work for each MB over TLS, WebSocket, XHTTP (1040, 1041, 1054–1057) and Hysteria2 (1051–1053), TLS as the browser of the hello (1042, 1044, 1045), UDP and its counts (1046, 1048–1050), a reload (1047), devices with one processor (1058), the answer of a server that refuses an upload (1059); same form as 05 |
 
 Every patch ends with four trailers: `Pdk-Feature:` (the feature; a module of layer 03 and its hooks
 in layer 02 share it), `Pdk-Zone:` (`core`, `protocols`, `groups`, `tools`, `build`, `other`),
@@ -67,7 +67,7 @@ writes, the environment, the formats and error texts it reads) is listed with it
 [EMBEDDING.md](EMBEDDING.md). A patch that changes any of it changes that page in the same commit
 and is named under **embedding:** in the changelog entry of the release.
 
-## 1.14.12 — 125 patches
+## 1.14.12 — 126 patches
 
 ### Layer 00: build
 
@@ -2365,16 +2365,78 @@ router and the day.
   (1040), the longer such a turn is.
 - Now the copy itself waits in the network, once in a millisecond at the most, for an eventfd that is readable already
   (`common/copyturn`). With two processors or more nothing is added.
+- Beside a goroutine that computes, for example one that reads a large rule-set, such a wait would cost the copy 10 to 20 ms
+  each time and help nobody. So the copies stop asking when they have found one twice within 200 ms: for 200 ms, then for twice as
+  long each time, up to one second, while somebody still computes behind the pause. Copies whose own turns are long, 2 ms and more
+  as on a 24Kc, go on asking all the same while they get a fifth of the processor or more: an ask costs them little, and without it
+  the answers wait for the turns of all copies.
 - An emulated MIPS 24Kc with one processor, half and nine of ten answers to a small question beside a transfer at full
   speed, r35 against r36, in ms: one REALITY download 3.4 / 11.8 against 3.0 / 4.2, four downloads 17.9 / 47.4 against 9.3 /
   13.6, one upload 17.8 / 28.7 against 13.9 / 15.9, four uploads 104.2 / 124.6 against 43.8 / 57.3. Without this patch the rest of r36
   would have been far behind r35 there (four downloads 104.8 / 154.2). One WebSocket download is the exception: half of
-  the answers beside it come after 4.2 ms, with r35 after 3.5, nine of ten sooner than with r35.
-- With one slowed ARM64 processor a REALITY download is 2 to 8 % slower than without this patch (still about twice as fast as
+  the answers beside it come after 4.2 ms, with r35 after 3.5, nine of ten sooner than with r35. These figures are from before the
+  pause.
+- A second emulated 24Kc (qemu-user, 10 ms to the server and back), with a pause that came more readily than now, r35 against r36 in
+  the same way: one REALITY download 22 / 32 against 14 / 17, four downloads 74 / 96 against 18 / 22, one upload 23 / 35 against
+  18 / 21, four uploads 92 / 126 against 50 / 74.
+- So the answers stay early on such a processor while others compute in short pieces: when new connections are opened without a
+  pause beside four REALITY uploads (somebody opens pages meanwhile), half of them come after 84 ms, with r35 after 124, and
+  the uploads run at 3.4 MB/s, with r35 at 3.2.
+- Beside four uploads and another program that takes 30 % of the processor half of the answers come after 64 ms, with r35 after 102, and
+  beside four uploads on a processor about half as fast after 104, with r35 after 135 (one round each).
+- **What is worse than with r35:** beside four REALITY downloads and new connections without a pause half of the answers come after
+  207 ms, with r35 after 122 (one round); the downloads run at 6.4 MB/s, with r35 at 2.4. Beside one download or one upload and such
+  connections it is 88 and 93 ms, with r35 84 and 87 (two rounds), at 3.3 and 3.4 MB/s, with r35 at 0.9 and 1.4.
+- Transfers beside a goroutine that reads a rule-set of 600,000 domains again and again, a quarter of an ARM64 processor, 28 ms to the
+  server and back, r35 against r36, in MB/s: one REALITY download 38 against 59, four 54 against 60, a WebSocket download 24 against 58,
+  an XHTTP download 40 against 53, four REALITY uploads 59 against 60. **One REALITY upload is worse there than with r35:** 2 to 8 %
+  slower, with 5 to 7 % more processor time a MB, for as long as the rule-set is being read. Hysteria2 without `io_mode` is 4 to 7 %
+  slower there than with r35, without this patch too, and half of the answers beside such a download come after 94 to 122 ms, with
+  r35 after 79 to 81 (two rounds). With `one` and a kernel socket on the other side a transfer never asks the network in this way.
+- What the turns cost: on the second emulated 24Kc one REALITY download runs at 7.5 MB/s, without this patch at 9.6, with r35 at 4.7.
+  With one slowed ARM64 processor a REALITY download is 2 to 8 % slower than without this patch (still about twice as fast as
   with r35) and an XHTTP upload 6 %, REALITY uploads are 3 to 17 % faster. On one slowed x86
   processor, with an earlier form of this patch, half of the answers beside one REALITY upload came about 2 ms later than with r35
   (×1.22, in four of four rounds) and nine of ten sooner; at the full speed of that processor they were not later. No router with
   one processor has run it.
+
+#### 1059 route: an upload that the peer stopped does not end the download
+`stopped-upload` · since r36 · [patch](../patches/v1.14/1059-route-an-upload-that-the-peer-stopped-does-not-end-t.patch)
+- A server that refuses an upload early (HTTP 413 and the like) answers while the client is still sending. Over Hysteria2, TUIC,
+  Hysteria and VLESS over QUIC the far end then stops the sending half of the stream (STOP_SENDING), often in the same packets that
+  bring the answer. The copy of the upload ended with that error, and an error of one direction closes both: the answer was lost
+  whenever the upload heard of the stop first.
+- Now the download goes on until its own end when the peer has stopped the upload, and only then. A reset, the end of the QUIC
+  connection and a client that ends its side close both as before, and connections over TCP are not concerned. The stream is
+  asked and not the error of the copy, because a copy whose first write fails reports none.
+- With `io_mode` `one` the copy of quic-go (1039) also hands an answer that comes together with the stop on before it wakes the
+  writer of the upload. By itself that was not enough: 10 to 31 % of the answers were still lost then (r35: 5 to 41 %).
+- What the client still sends is read and dropped. Else the closing would be a reset, which can destroy the answer on its way.
+  This lasts as long as the download and then until the client was silent for 5 to 10 s, 30 s at the most (the limits of nginx).
+  The Clash API lists the connection until then and does not count what is dropped; `DELETE` ends it at once.
+- Where the download ended without one byte there is no answer to protect, and a client that only writes (`tar | nc`) has to hear that
+  nobody takes its data: the connection is closed at once then, as with r35, whichever of the two ends comes first. What an outbound
+  has read together with the answer of its server (an HTTP proxy) counts as an answer, what the inbound itself writes (SOCKS,
+  CONNECT) does not. `nc` with 60 MB to a server that resets or ends without one gets an error every time (140 of 140, r35 70 of
+  70). A client that is done before the reset comes can still miss it: an upload of 2 MB, of which such a server takes one, looked
+  successful in 128 of 400 cases with r35, with r36 in 3 of 400 (`one`) and 61 of 400 (without `io_mode`); on a line that loses 1 % of
+  the packets each way in 71 of 200, 3 of 200 and 33 of 200.
+- Answers lost over Hysteria2 in containers (x86-64 and ARM64, 100 Mbit/s, 20 ms there and back, uploads of 2 MB, answers of 5, 1,000,
+  3,000 and 10,000 bytes, 480 asks for each size and machine): a server that reads on after its answer: r35 900 of 3,840, r36 none of
+  7,680, half of them with `io_mode` `one`. A server that closes at once behind its answer: r35 5 to 36 % (from size to size), r36 0.4
+  to 12 %; in all 120 such losses that were followed the proxy server itself had read nothing from that server. An answer of 100,000
+  bytes is always cut there, with r35 and with r36. Of 120 asks each over TUIC, Hysteria and VLESS over QUIC 21, 45 and 39 were lost
+  without this patch and none with it.
+- **What is worse:** where the server has answered, a client that only writes and never reads the answer hears up to 30 s after its end
+  that nobody takes its data, and not at all if it has sent everything by then. With r35 it got an error at once. And where a server
+  has not answered but its end comes a millisecond or more behind the stop, as a lost packet can make it, a client that has sent
+  everything gets a clean end, where r35 by its code gave an error. The servers of Hysteria and of sing-box send both together.
+- Not cured: an answer when the very first write of a TUIC connection fails, and XHTTP over HTTP/3 and NaiveProxy, whose
+  libraries do not tell a stop from other errors.
+- Tests with real streams, `io_mode` off, `one`, `batch` and `loop`: answers from 5 bytes to 3 MB, a client that reads last, the
+  stop in the first data and behind the end of the answer, six ways to end such a connection, no goroutine left; without an answer the
+  stop and the end of the download in any order. An ordinary upload costs the same with the patch and without it (one program with a
+  switch, 12 rounds; measured before the close without an answer, which adds one comparison at the end of a download).
 
 ## 1.12.25 — 2 patches
 
@@ -2503,6 +2565,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | `websocket-frames` | 1054 | all WebSocket frames at hand in one write to the client |
 | `xhttp-upload-frames`, `xhttp-download-frames`, `xhttp-upload-pieces` | 1055, 1056, 1057 | fewer writes, copies and hand-overs for XHTTP over HTTP/2 |
 | `copy-turn` | 1058 | small questions beside a transfer on a device with one processor |
+| `stopped-upload` | 1059 | the answer of a server that refuses an upload early, over QUIC |
 
 ## Retired numbers
 

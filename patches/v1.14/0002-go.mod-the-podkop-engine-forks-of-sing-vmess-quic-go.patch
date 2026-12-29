@@ -209,7 +209,7 @@ Pdk-Patch: 0002
  5 files changed, 337 insertions(+), 110 deletions(-)
 
 diff --git a/go.mod b/go.mod
-index fe45ab413..57aa0d7ad 100644
+index fe45ab413..870b968cf 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -65,14 +65,14 @@ require (
@@ -261,7 +261,7 @@ index fe45ab413..57aa0d7ad 100644
 +replace github.com/metacubex/utls => github.com/podkop-net/utls v1.9.0-alpha.1-pdk.2
 +
 +// 32-bit MIPS only: Poly1305 on 26-bit limbs (one 32 x 32 -> 64-bit multiply per product) and a
-+// ChaCha20 quarter round the compiler inlines, and on mipsle the assembly of both from Go CL 585755
++// ChaCha20 quarter round the compiler inlines, and on mipsle assembly for both, after the Linux kernel's
 +// (the form of ChaCha20 chosen from the CPU); every other target builds x/crypto v0.57.0 as it is
 +replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3
 +

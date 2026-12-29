@@ -27,8 +27,8 @@ Pdk-Patch: 0902
 ---
  dns/address_only_rule_set.go             | 124 +++++++++++++++++++++++
  dns/router.go                            |  11 +-
- route/rule/rule_set_address_only_test.go | 110 ++++++++++++++++++++
- 3 files changed, 242 insertions(+), 3 deletions(-)
+ route/rule/rule_set_address_only_test.go | 108 ++++++++++++++++++++
+ 3 files changed, 240 insertions(+), 3 deletions(-)
  create mode 100644 dns/address_only_rule_set.go
  create mode 100644 route/rule/rule_set_address_only_test.go
 
@@ -207,17 +207,16 @@ index 1e76c7c88..26e170227 100644
  	if rule.RuleSetIPCIDRAcceptEmpty { //nolint:staticcheck
 diff --git a/route/rule/rule_set_address_only_test.go b/route/rule/rule_set_address_only_test.go
 new file mode 100644
-index 000000000..e804f9a1b
+index 000000000..2a49ec5e9
 --- /dev/null
 +++ b/route/rule/rule_set_address_only_test.go
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,108 @@
 +package rule_test
 +
 +import (
-+	"net"
 +	"net/http"
 +	"net/http/httptest"
-+	"strconv"
++	"regexp"
 +	"sync/atomic"
 +	"testing"
 +	"time"
@@ -289,14 +288,10 @@ index 000000000..e804f9a1b
 +		{"the source is not in the set", "10.0.0.0/8", dns.RcodeRefused},
 +	} {
 +		t.Run(testCase.name, func(t *testing.T) {
-+			free, err := net.ListenPacket("udp", "127.0.0.1:0")
-+			require.NoError(t, err)
-+			address := free.LocalAddr().(*net.UDPAddr)
-+			free.Close()
 +			logs := &memLog{}
 +			startBox(t, `{
 +  "log": {"level": "debug"},
-+  "inbounds": [{"type": "direct", "tag": "dns-in", "listen": "127.0.0.1", "listen_port": `+strconv.Itoa(address.Port)+`}],
++  "inbounds": [{"type": "direct", "tag": "dns-in", "listen": "127.0.0.1", "listen_port": 0}],
 +  "dns": {
 +    "servers": [{"type": "udp", "tag": "dns-x", "server": "127.0.0.1", "server_port": 1}],
 +    "rules": [
@@ -312,9 +307,12 @@ index 000000000..e804f9a1b
 +  },
 +  "outbounds": [{"type": "direct", "tag": "direct"}]
 +}`, logs)
++			// the kernel chooses the port: one that is chosen before may belong to somebody else by then
++			address := regexp.MustCompile(`udp server started at (\S+)`).FindStringSubmatch(logs.dump())
++			require.NotNil(t, address, logs.dump())
 +			query := new(dns.Msg)
 +			query.SetQuestion("name.example.", dns.TypeA)
-+			response, _, err := (&dns.Client{Timeout: 5 * time.Second}).Exchange(query, address.String())
++			response, _, err := (&dns.Client{Timeout: 5 * time.Second}).Exchange(query, address[1])
 +			require.NoError(t, err, logs.dump())
 +			require.Equal(t, testCase.rcode, response.Rcode, logs.dump())
 +			require.Equal(t, 0, logs.count("holds addresses only"), logs.dump())

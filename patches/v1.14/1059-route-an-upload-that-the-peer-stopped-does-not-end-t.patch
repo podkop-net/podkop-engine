@@ -1,0 +1,1025 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FiyeroT <me@fiyero.xyz>
+Date: Wed, 30 Dec 2026 13:56:31 +0300
+Subject: [PATCH] route: an upload that the peer stopped does not end the
+ download
+
+A server that refuses an upload early (HTTP 413 and the like) sends its answer while the client is still sending. Over
+Hysteria2, TUIC, Hysteria and the QUIC transport the far end then stops the stream (STOP_SENDING), in the same packets as the
+answer or before them. The copy of the upload ended with that error, and any error of one direction closes both: the client
+lost the answer whenever the upload was first to hear of the stop. The same happened when the stop came while the first data
+was being written.
+
+Now the download goes on until its own end when the peer has stopped the upload, and only then: every other error, a reset
+of the client or of the server, the end of the QUIC connection, a client that ends its side, closes as before. What the client
+still sends is read and dropped, during the download and for a while after it (30 s at the most, 5 to 10 s if it is silent;
+the limits are those of nginx). Without that the closing would be a reset, which can destroy the answer on its way or in the
+client's buffer, and a client that reads only after it has sent everything would never get there.
+
+A download that ended without one byte has brought no answer, so there is nothing to protect, and a client that only writes
+(tar | nc) has to hear that nobody takes its data. A stopped upload and a download that ended empty close the connection at
+once, as after any error. They end in any order and on two goroutines, so both swap one flag and the second one closes: the
+upload does not begin to drop, or the download ends as with an error, which wakes the read of the loop that drops. The empty
+download also asks the stream whether the stop is there already: with io_mode one its reader is woken before the writer of the
+upload, and a client that has sent everything by then would see a clean end. What an outbound has read together with the answer
+of its server (an HTTP proxy) counts as an answer, what the inbound itself writes (SOCKS, CONNECT) does not.
+
+What it costs: where an answer did come, a client that only writes and never reads it hears up to 30 s after the end of that
+answer that nobody takes its data, and not at all if it has sent everything by then. Before, it got an error at once.
+Without an answer a client that has sent everything can still see a clean end: when the end of the download comes a
+millisecond or more behind the stop, what it sent has been read by then and nothing is left that would make a reset. The
+servers of Hysteria and of sing-box send both together.
+
+The stream is asked whether the peer has stopped it, not the error of the copy: a copy whose first write fails reports none
+(N.ReportHandshakeFailure in sing).
+
+Tests with real streams, off, one, batch and loop: answers from 5 bytes to 3 MB, a client that reads last, a download that
+goes on for two seconds, the stop in the first data and behind the end of the answer, six ways to end such a connection while
+the server is silent, no goroutine left; the limits; other errors end both sides at once. Without an answer: the stop and the
+end of the download at once and 50 ms apart in both orders, in the first data, a client that is silent; it hears of it within
+a second. A client that has sent everything, the stop there when the end is read and the upload the last to hear of it: a
+reset. One byte of an answer, read ahead or written with the handshake, and an upload that nobody stopped behind an empty
+download: nothing is cut. 1,200 connections whose ends come in random order.
+
+Pdk-Feature: stopped-upload
+Pdk-Zone: core
+Pdk-Layer: 10
+Pdk-Patch: 1059
+---
+ route/conn.go                 |  22 +-
+ route/conn_podkop_test.go     |   8 +-
+ route/conn_relay.go           |  18 +-
+ route/conn_relay_test.go      |  11 +-
+ route/conn_stop.go            |  82 +++++
+ route/conn_stop_other.go      |   7 +
+ route/conn_stop_quic.go       |  26 ++
+ route/conn_stop_test.go       | 621 ++++++++++++++++++++++++++++++++++
+ route/conn_turn_linux_test.go |   3 +-
+ 9 files changed, 775 insertions(+), 23 deletions(-)
+ create mode 100644 route/conn_stop.go
+ create mode 100644 route/conn_stop_other.go
+ create mode 100644 route/conn_stop_quic.go
+ create mode 100644 route/conn_stop_test.go
+
+diff --git a/route/conn.go b/route/conn.go
+index 48a413691..018870ba1 100644
+--- a/route/conn.go
++++ b/route/conn.go
+@@ -165,7 +165,7 @@ func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, co
+ 		remoteConn = spoofConn
+ 	}
+ 	conn, onClose = m.guard.track(conn, remoteConn, onClose)
+-	var done atomic.Bool
++	var done, unanswered atomic.Bool
+ 	if closed, _ := m.kickWriteHandshake(ctx, remoteConn, conn, false, true, &done, onClose); closed {
+ 		return
+ 	}
+@@ -177,9 +177,9 @@ func (m *ConnectionManager) NewConnection(ctx context.Context, this N.Dialer, co
+ 	if sourceEOF {
+ 		go m.finishConnectionCopy(ctx, conn, remoteConn, nil, false, &done, onClose)
+ 	} else {
+-		go m.connectionCopy(ctx, conn, remoteConn, false, &done, onClose)
++		go m.connectionCopy(ctx, conn, remoteConn, false, &done, &unanswered, onClose)
+ 	}
+-	go m.connectionCopy(ctx, remoteConn, conn, true, &done, onClose)
++	go m.connectionCopy(ctx, remoteConn, conn, true, &done, &unanswered, onClose)
+ }
+ 
+ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dialer, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) {
+@@ -305,8 +305,15 @@ func (m *ConnectionManager) NewPacketConnection(ctx context.Context, this N.Dial
+ func (m *ConnectionManager) deleteURLTestHistory(chain []adapter.Outbound, err error) {
+ }
+ 
+-func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, onClose N.CloseHandlerFunc) {
+-	err := copyConnection(destination, source)
++func (m *ConnectionManager) connectionCopy(ctx context.Context, source net.Conn, destination net.Conn, direction bool, done *atomic.Bool, unanswered *atomic.Bool, onClose N.CloseHandlerFunc) {
++	moved, err := copyConnection(destination, source)
++	if direction { // podkop-engine: who ends second closes at once (conn_stop.go)
++		if err == nil && !moved && !readAhead(source) && (unanswered.Swap(true) || stoppedByPeer(source)) {
++			err = net.ErrClosed
++		}
++	} else if stoppedByPeer(destination) && !unanswered.Swap(true) {
++		discardUpload(source, done)
++	}
+ 	m.finishConnectionCopy(ctx, source, destination, err, direction, done, onClose)
+ }
+ 
+@@ -413,6 +420,11 @@ func (m *ConnectionManager) kickWriteHandshake(ctx context.Context, source net.C
+ 			return false, sourceEOF
+ 		}
+ 	}
++	if !direction && stoppedByPeer(destination) {
++		// podkop-engine: no failure, the answer may be on its way (conn_stop.go). The copy of the
++		// upload meets the stop again.
++		return false, sourceEOF
++	}
+ 	if !done.Swap(true) {
+ 		if onClose != nil {
+ 			onClose(err)
+diff --git a/route/conn_podkop_test.go b/route/conn_podkop_test.go
+index 831bd578c..15d5a8d7b 100644
+--- a/route/conn_podkop_test.go
++++ b/route/conn_podkop_test.go
+@@ -71,12 +71,12 @@ func TestConnectionCopyDetectFlows(t *testing.T) {
+ 		downloaded := make(chan struct{})
+ 		go func() {
+ 			defer close(downloaded)
+-			connections.connectionCopy(context.Background(), remote, tracked, true, &done, nil)
++			connections.connectionCopy(context.Background(), remote, tracked, true, &done, new(atomic.Bool), nil)
+ 		}()
+ 		uploaded := make(chan struct{})
+ 		go func() {
+ 			defer close(uploaded)
+-			connections.connectionCopy(context.Background(), tracked, remote, false, &done, nil)
++			connections.connectionCopy(context.Background(), tracked, remote, false, &done, new(atomic.Bool), nil)
+ 		}()
+ 		go io.Copy(io.Discard, server)
+ 		_, err := server.Write(make([]byte, size))
+@@ -154,11 +154,11 @@ func TestConnectionCopyGivenUp(t *testing.T) {
+ 	var done atomic.Bool
+ 	finished := make(chan struct{}, 2)
+ 	go func() {
+-		connections.connectionCopy(context.Background(), remote, tracked, true, &done, nil)
++		connections.connectionCopy(context.Background(), remote, tracked, true, &done, new(atomic.Bool), nil)
+ 		finished <- struct{}{}
+ 	}()
+ 	go func() {
+-		connections.connectionCopy(context.Background(), tracked, remote, false, &done, nil)
++		connections.connectionCopy(context.Background(), tracked, remote, false, &done, new(atomic.Bool), nil)
+ 		finished <- struct{}{}
+ 	}()
+ 	_, err = server.Write(make([]byte, size))
+diff --git a/route/conn_relay.go b/route/conn_relay.go
+index 3c46ce787..cefcf3847 100644
+--- a/route/conn_relay.go
++++ b/route/conn_relay.go
+@@ -29,21 +29,22 @@ type streamPusher interface {
+ 	RelayTo(socket syscall.RawConn, moved func(n int)) error
+ }
+ 
+-// copyConnection copies source to destination until source ends.
+-func copyConnection(destination net.Conn, source net.Conn) error {
+-	if done, err := relayDownload(destination, source); done {
+-		return err
++// copyConnection copies source to destination until source ends. moved reports, for a download only,
++// whether that brought any data.
++func copyConnection(destination net.Conn, source net.Conn) (moved bool, err error) {
++	if done, err := relayDownload(destination, source, &moved); done {
++		return moved, err
+ 	}
+ 	if done, err := relayUpload(destination, source); done {
+-		return err
++		return true, err
+ 	}
+-	_, err := bufio.CopyWithIncreateBuffer(endsTurns(destination, source), source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize)
+-	return err
++	n, err := bufio.CopyWithIncreateBuffer(endsTurns(destination, source), source, bufio.DefaultIncreaseBufferAfter, bufio.DefaultBatchSize)
++	return moved || n > 0, err
+ }
+ 
+ // relayDownload moves the data of source to destination if source is a streamPusher and destination a
+ // socket. If it reports false, the usual copy has to go on with what is left, which may be everything.
+-func relayDownload(destination net.Conn, source net.Conn) (done bool, err error) {
++func relayDownload(destination net.Conn, source net.Conn, moved *bool) (done bool, err error) {
+ 	// The stream may be below connections that cannot be left out yet.
+ 	if stream, isStream := common.Cast[streamPusher](source); !isStream || !stream.CanRelay() {
+ 		return false, nil
+@@ -62,6 +63,7 @@ func relayDownload(destination net.Conn, source net.Conn) (done bool, err error)
+ 	} else if err != nil {
+ 		return true, err
+ 	}
++	*moved = true
+ 	writer, writeCounters := N.UnwrapCountWriter(destination, nil)
+ 	n, err := writer.Write(buffer.Bytes())
+ 	buffer.Release()
+diff --git a/route/conn_relay_test.go b/route/conn_relay_test.go
+index 5b1a2fb89..7e063bba4 100644
+--- a/route/conn_relay_test.go
++++ b/route/conn_relay_test.go
+@@ -18,6 +18,7 @@ import (
+ 	"github.com/sagernet/sing-box/adapter"
+ 	"github.com/sagernet/sing-box/common/interrupt"
+ 	"github.com/sagernet/sing-box/common/readwait"
++	"github.com/sagernet/sing/common"
+ 	singBufio "github.com/sagernet/sing/common/bufio"
+ 	"github.com/sagernet/sing/common/logger"
+ 	M "github.com/sagernet/sing/common/metadata"
+@@ -172,7 +173,7 @@ func TestRelayDownload(t *testing.T) {
+ 			}()
+ 			copied := make(chan error, 1)
+ 			go func() {
+-				err := copyConnection(client, source)
++				_, err := copyConnection(client, source)
+ 				near.Close()
+ 				copied <- err
+ 			}()
+@@ -199,21 +200,21 @@ func TestRelayDownloadErrors(t *testing.T) {
+ 	stream := &pushStream{Conn: remote, reader: bufio.NewReader(remote), fail: errors.New("socket")}
+ 	near, _ := socketPair(t)
+ 	go server.Write([]byte("first"))
+-	require.ErrorIs(t, copyConnection(near, readwait.NewQUICStreamConn(stream)), stream.fail)
++	require.ErrorIs(t, common.Error(copyConnection(near, readwait.NewQUICStreamConn(stream))), stream.fail)
+ 
+ 	// a client that is gone before the first data
+ 	near.Close()
+ 	stream.fail = nil
+ 	go server.Write([]byte("first"))
+-	require.ErrorIs(t, copyConnection(near, readwait.NewQUICStreamConn(stream)), net.ErrClosed)
++	require.ErrorIs(t, common.Error(copyConnection(near, readwait.NewQUICStreamConn(stream))), net.ErrClosed)
+ 
+ 	// a server that ends without data, and one that fails
+ 	near, _ = socketPair(t)
+ 	server.Close()
+ 	stream.calls = 0
+-	require.NoError(t, copyConnection(near, readwait.NewQUICStreamConn(stream)))
++	require.NoError(t, common.Error(copyConnection(near, readwait.NewQUICStreamConn(stream))))
+ 	remote.Close()
+-	require.ErrorIs(t, copyConnection(near, readwait.NewQUICStreamConn(stream)), io.ErrClosedPipe)
++	require.ErrorIs(t, common.Error(copyConnection(near, readwait.NewQUICStreamConn(stream))), io.ErrClosedPipe)
+ 	require.Zero(t, stream.calls)
+ }
+ 
+diff --git a/route/conn_stop.go b/route/conn_stop.go
+new file mode 100644
+index 000000000..f69559578
+--- /dev/null
++++ b/route/conn_stop.go
+@@ -0,0 +1,82 @@
++package route
++
++import (
++	"io"
++	"net"
++	"sync/atomic"
++	"time"
++
++	"github.com/sagernet/sing-box/common/copyturn"
++	"github.com/sagernet/sing/common"
++	"github.com/sagernet/sing/common/buf"
++	E "github.com/sagernet/sing/common/exceptions"
++	N "github.com/sagernet/sing/common/network"
++)
++
++// An upload that the peer stopped (podkop-engine).
++//
++// A server may answer before it has the whole request, with an HTTP 413 for instance, and take no more
++// of it. Where a connection is a stream of QUIC, the peer then stops the upload (STOP_SENDING), often in
++// the same packets that bring the answer and its end. Every error of one direction closes both, so the
++// client lost the answer whenever the upload met the stop before the answer was written.
++//
++// Such an upload has lost its reader, no more: the download goes on until its own end. Then both sides are
++// closed as after any error, only later: discardUpload stands between. It reads what the client still
++// sends and drops it. A client may read only after it has sent everything, and a socket that is closed with
++// unread data in it, or gets some later, answers with a reset, which takes with it what the client has not
++// got yet (RFC 9112, section 9.6). So servers read on for a while after an answer, and so does this. The
++// limits are those of nginx.
++//
++// Without an answer there is nothing to protect, and a client that only writes has to hear that nobody takes
++// its data: a stopped upload and a download that ended without a byte close the connection at once. Each of
++// them swaps "unanswered", in any order, and the second one closes: the upload does not begin to discard,
++// the download ends as with an error, which wakes the read of discardUpload. A stop that is there while the
++// upload has not met it yet counts too, because the download would end first, and a client that has written
++// everything takes that end for a success, whatever comes behind it.
++const (
++	// stoppedUploadSilence is how long the client may send nothing after the download
++	// (lingering_timeout). It may be up to twice as long: the wait that the end of the download falls
++	// into is not counted.
++	stoppedUploadSilence = 5 * time.Second
++	// stoppedUploadTime is how long the client may go on sending after the download (lingering_time).
++	// Then the reset tells it to stop.
++	stoppedUploadTime = 30 * time.Second
++)
++
++// discardUpload reads source until the client ends, somebody closes the connection, or the time after the
++// download is over. downloaded is true from the end of the download on.
++func discardUpload(source net.Conn, downloaded *atomic.Bool) {
++	// Without the counters: this is no traffic of the outbound.
++	var reader io.Reader
++	reader, _ = N.UnwrapCountReader(source, nil)
++	buffer := buf.New()
++	defer buffer.Release()
++	var last time.Time
++	for {
++		now := time.Now()
++		if last.IsZero() && downloaded.Load() {
++			last = now.Add(stoppedUploadTime)
++		}
++		if !last.IsZero() && now.After(last) {
++			return
++		}
++		// Without deadlines a silent client has to end by itself, as after any other download.
++		_ = source.SetReadDeadline(now.Add(stoppedUploadSilence))
++		buffer.Reset()
++		_, err := buffer.ReadOnceFrom(reader)
++		if err != nil && (!E.IsTimeout(err) || !last.IsZero()) {
++			return
++		}
++		if copyturn.Needed() {
++			copyturn.End()
++		}
++	}
++}
++
++// readAhead reports whether an outbound has read data of source together with the answer of its server, as
++// an HTTP proxy does. copyConnection does not tell of it, and it may be with the client before the copy
++// (kickWriteHandshake).
++func readAhead(source net.Conn) bool {
++	_, isCached := common.Cast[N.CachedReader](source)
++	return isCached
++}
+diff --git a/route/conn_stop_other.go b/route/conn_stop_other.go
+new file mode 100644
+index 000000000..a64c1bf34
+--- /dev/null
++++ b/route/conn_stop_other.go
+@@ -0,0 +1,7 @@
++//go:build !with_quic
++
++package route
++
++import "net"
++
++func stoppedByPeer(net.Conn) bool { return false }
+diff --git a/route/conn_stop_quic.go b/route/conn_stop_quic.go
+new file mode 100644
+index 000000000..ea4df2b66
+--- /dev/null
++++ b/route/conn_stop_quic.go
+@@ -0,0 +1,26 @@
++//go:build with_quic
++
++package route
++
++import (
++	"context"
++	"errors"
++	"net"
++
++	"github.com/sagernet/quic-go"
++	"github.com/sagernet/sing/common"
++)
++
++// stoppedByPeer reports whether the peer takes no more of an upload to destination. The stream is asked,
++// not the error of the copy, because a copy whose first write fails loses it (N.ReportHandshakeFailure).
++func stoppedByPeer(destination net.Conn) bool {
++	stream, isStream := common.Cast[interface {
++		Context() context.Context
++		CancelRead(quic.StreamErrorCode)
++	}](destination)
++	if !isStream {
++		return false
++	}
++	var streamError *quic.StreamError
++	return errors.As(context.Cause(stream.Context()), &streamError) && streamError.Remote
++}
+diff --git a/route/conn_stop_test.go b/route/conn_stop_test.go
+new file mode 100644
+index 000000000..593935064
+--- /dev/null
++++ b/route/conn_stop_test.go
+@@ -0,0 +1,621 @@
++//go:build with_quic
++
++package route
++
++import (
++	"bytes"
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"errors"
++	"io"
++	"math/big"
++	mathRand "math/rand/v2"
++	"net"
++	"os"
++	"runtime"
++	"sync/atomic"
++	"syscall"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/sagernet/quic-go"
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/readwait"
++	"github.com/sagernet/sing/common/buf"
++	"github.com/sagernet/sing/common/bufio"
++	"github.com/sagernet/sing/common/logger"
++	M "github.com/sagernet/sing/common/metadata"
++
++	"github.com/stretchr/testify/require"
++)
++
++// stoppedConn is a stream as the protocols over QUIC give it to the connection manager.
++type stoppedConn struct {
++	*quic.Stream
++	early bool        // the stop comes while the first data is written, with the request of the protocol
++	late  atomic.Bool // the end is read when the stop is there too, and the upload hears of it last: when the stream is closed
++}
++
++func (c *stoppedConn) LocalAddr() net.Addr  { return M.Socksaddr{} }
++func (c *stoppedConn) RemoteAddr() net.Addr { return M.Socksaddr{} }
++func (c *stoppedConn) NeedHandshake() bool  { return c.early }
++func (c *stoppedConn) Read(p []byte) (int, error) {
++	n, err := c.Stream.Read(p)
++	if err == io.EOF && c.late.Load() {
++		<-c.Context().Done()
++	}
++	return n, err
++}
++
++func (c *stoppedConn) Write(p []byte) (int, error) {
++	n, err := c.Stream.Write(p)
++	for c.early && err == nil {
++		time.Sleep(time.Millisecond)
++		n, err = c.Stream.Write(p)
++	}
++	return n, c.heard(err)
++}
++
++func (c *stoppedConn) RelayFrom(socket syscall.RawConn, moved func(n int)) error {
++	return c.heard(c.Stream.RelayFrom(socket, moved))
++}
++
++func (c *stoppedConn) heard(err error) error {
++	for wait := 0; err != nil && wait < 1000 && c.late.Load(); wait++ { // a second at most
++		time.Sleep(time.Millisecond)
++	}
++	return err
++}
++
++func (c *stoppedConn) Close() error {
++	c.late.Store(false)
++	c.CancelRead(0)
++	err := c.Stream.Close()
++	c.SetWriteDeadline(time.Now())
++	return err
++}
++
++// stoppedPair is a connection through the manager: what the client has, and the stream of the server.
++type stoppedPair struct {
++	manager *ConnectionManager
++	near    net.Conn
++	client  *net.TCPConn
++	server  *quic.Stream
++	closed  chan error
++}
++
++func quicConns(t *testing.T, mode quic.IOMode) (client, server *quic.Conn) {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
++	certificate, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
++	require.NoError(t, err)
++	listener, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{certificate}, PrivateKey: key}}, NextProtos: []string{"stop"}}, &quic.Config{MaxIncomingStreams: 1000})
++	require.NoError(t, err)
++	t.Cleanup(func() { listener.Close() })
++	socket, err := net.Dial("udp4", listener.Addr().String())
++	require.NoError(t, err)
++	client, err = quic.DialConn(t.Context(), socket, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"stop"}}, &quic.Config{IOMode: mode})
++	require.NoError(t, err)
++	t.Cleanup(func() { client.CloseWithError(0, ""); socket.Close() })
++	server, err = listener.Accept(t.Context())
++	require.NoError(t, err)
++	t.Cleanup(func() { server.CloseWithError(0, "") }) // the packet with the end of the client may be lost
++	return client, server
++}
++
++func newStoppedPair(t *testing.T, client, server *quic.Conn, early bool, wrap ...func(near, remote net.Conn) (net.Conn, net.Conn)) *stoppedPair {
++	stream, err := client.OpenStreamSync(t.Context())
++	require.NoError(t, err)
++	p := &stoppedPair{manager: NewConnectionManager(t.Context(), logger.NOP()), closed: make(chan error, 1)}
++	var far net.Conn
++	p.near, far = socketPair(t)
++	p.client = far.(*net.TCPConn)
++	source, remote := p.near, readwait.NewQUICStreamConn(&stoppedConn{Stream: stream, early: early})
++	for _, wrap := range wrap {
++		source, remote = wrap(source, remote)
++	}
++	started := make(chan struct{})
++	go func() {
++		p.manager.NewConnection(context.Background(), &streamDialer{conn: remote},
++			p.manager.TrackConn(source), adapter.InboundContext{Destination: M.ParseSocksaddrHostPort("example.com", 443)}, func(err error) { p.closed <- err })
++		close(started)
++	}()
++	_, err = p.client.Write([]byte("request"))
++	require.NoError(t, err)
++	p.server, err = server.AcceptStream(t.Context())
++	require.NoError(t, err)
++	t.Cleanup(func() { <-started })
++	return p
++}
++
++// ended checks that the manager has nothing of the connection any more.
++func (p *stoppedPair) ended(t *testing.T) {
++	select {
++	case <-p.closed:
++	case <-time.After(time.Second):
++		require.FailNow(t, "the connection has not ended")
++	}
++	require.Zero(t, p.manager.guard.count())
++	require.Eventually(t, func() bool {
++		return p.manager.Count() == 0 && errors.Is(p.near.SetDeadline(time.Time{}), net.ErrClosed)
++	}, time.Second, time.Millisecond)
++}
++
++func noGoroutineStays(t *testing.T) {
++	before := runtime.NumGoroutine()
++	t.Cleanup(func() {
++		for wait := 0; runtime.NumGoroutine() > before; wait++ {
++			if wait == 200 {
++				stacks := make([]byte, 1<<20)
++				require.FailNow(t, "goroutines are left", "%d before\n%s", before, stacks[:runtime.Stack(stacks, true)])
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++	})
++}
++
++var stopModes = map[string]quic.IOMode{"off": quic.IOModeOff, "one": quic.IOModeOne, "loop": quic.IOModeLoop, "batch": quic.IOModeBatch}
++
++func TestStoppedUpload(t *testing.T) {
++	noGoroutineStays(t)
++	block := bytes.Repeat([]byte("0123456789abcdef"), 4096)
++	for name, mode := range stopModes {
++		t.Run(name, func(t *testing.T) {
++			client, server := quicConns(t, mode)
++			for _, test := range []struct {
++				name   string
++				answer int
++				early  bool // the stop comes while the first data is being written
++				late   bool // it comes after the end of the download
++				reads  bool // the client reads while it sends, else after everything was sent
++				slow   time.Duration
++			}{
++				{name: "5 bytes", answer: 5},
++				{name: "1000 bytes", answer: 1000},
++				{name: "3000 bytes", answer: 3000},
++				{name: "10000 bytes", answer: 10000},
++				{name: "3 MB", answer: 3 << 20, reads: true},
++				{name: "3 MB, reading last", answer: 3 << 20},
++				{name: "a long download", answer: 100000, reads: true, slow: 100 * time.Millisecond},
++				{name: "first data", answer: 3000, early: true},
++				{name: "stop after the answer", answer: 3000, late: true},
++			} {
++				t.Run(test.name, func(t *testing.T) {
++					p := newStoppedPair(t, client, server, test.early)
++					answer := make([]byte, test.answer)
++					rand.Read(answer)
++					go func() {
++						if !test.late {
++							p.server.CancelRead(0)
++							time.Sleep(50 * time.Millisecond) // the upload hears of the stop first
++						}
++						for rest := answer; len(rest) > 0; {
++							n := min(len(rest), 1<<20)
++							if test.slow > 0 {
++								time.Sleep(test.slow)
++								n = min(len(rest), 5000)
++							}
++							p.server.Write(rest[:n])
++							rest = rest[n:]
++						}
++						p.server.Close()
++						if test.late {
++							time.Sleep(50 * time.Millisecond)
++							p.server.CancelRead(0)
++						}
++					}()
++					got := make(chan []byte, 1)
++					read := func() {
++						data, err := io.ReadAll(p.client)
++						require.NoError(t, err)
++						got <- data
++					}
++					if test.reads {
++						go read()
++					}
++					for range 128 {
++						_, err := p.client.Write(block)
++						require.NoError(t, err)
++					}
++					if !test.reads {
++						time.Sleep(100 * time.Millisecond)
++						read()
++					}
++					require.True(t, bytes.Equal(answer, <-got))
++					p.client.Close()
++					p.ended(t)
++				})
++			}
++		})
++	}
++}
++
++// A stopped upload does not keep the connection when anybody ends it while the server is silent.
++func TestStoppedUploadGivenUp(t *testing.T) {
++	noGoroutineStays(t)
++	for name, mode := range stopModes {
++		for reason, end := range map[string]func(p *stoppedPair, client *quic.Conn, server *quic.Conn){
++			"client ends":     func(p *stoppedPair, _, _ *quic.Conn) { p.client.Close() },
++			"client resets":   func(p *stoppedPair, _, _ *quic.Conn) { p.client.SetLinger(0); p.client.Close() },
++			"server resets":   func(p *stoppedPair, _, _ *quic.Conn) { p.server.CancelWrite(1) },
++			"connection dies": func(_ *stoppedPair, _, server *quic.Conn) { server.CloseWithError(0, "") },
++			"outbound closed": func(_ *stoppedPair, client, _ *quic.Conn) { client.CloseWithError(0, "") },
++			"closed by hand":  func(p *stoppedPair, _, _ *quic.Conn) { p.manager.CloseAll() },
++		} {
++			t.Run(name+", "+reason, func(t *testing.T) {
++				client, server := quicConns(t, mode)
++				p := newStoppedPair(t, client, server, false)
++				p.server.CancelRead(0)
++				_, err := p.client.Write(make([]byte, 1<<20))
++				require.NoError(t, err)
++				select {
++				case <-p.closed:
++					require.FailNow(t, "the stop has ended the connection")
++				case <-time.After(100 * time.Millisecond):
++				}
++				end(p, client, server)
++				p.ended(t)
++				select {
++				case <-p.server.Context().Done():
++				case <-time.After(time.Second):
++					require.FailNow(t, "the server has not heard of it")
++				}
++			})
++		}
++	}
++}
++
++// greetingConn is an inbound connection that writes an answer of its own with the first data.
++type greetingConn struct {
++	net.Conn
++	greeted atomic.Bool
++}
++
++func (c *greetingConn) NeedHandshakeForWrite() bool { return !c.greeted.Load() }
++func (c *greetingConn) Upstream() any               { return c.Conn }
++func (c *greetingConn) ReaderReplaceable() bool     { return true }
++func (c *greetingConn) WriterReplaceable() bool     { return c.greeted.Load() }
++func (c *greetingConn) Write(p []byte) (int, error) {
++	if !c.greeted.Swap(true) {
++		if _, err := c.Conn.Write([]byte("200 ")); err != nil {
++			return 0, err
++		}
++	}
++	return c.Conn.Write(p)
++}
++
++func greets(near, remote net.Conn) (net.Conn, net.Conn) { return &greetingConn{Conn: near}, remote }
++
++// readAheadOne is an outbound that got the first byte of the server with the answer of a proxy.
++func readAheadOne(near, remote net.Conn) (net.Conn, net.Conn) {
++	return near, bufio.NewCachedConn(remote, buf.As([]byte{'1'}))
++}
++
++// writeUntilError is a client that only writes, for two seconds at most.
++func (p *stoppedPair) writeUntilError() error {
++	block := make([]byte, 65536)
++	for began := time.Now(); time.Since(began) < 2*time.Second; {
++		if _, err := p.client.Write(block); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// A stopped upload whose download ends without a byte has no answer to wait for: the client hears of it at
++// once, as before.
++func TestStoppedUploadUnanswered(t *testing.T) {
++	noGoroutineStays(t)
++	for name, mode := range stopModes {
++		t.Run(name, func(t *testing.T) {
++			client, server := quicConns(t, mode)
++			for _, test := range []struct {
++				name     string
++				stop     time.Duration // when the server stops the upload, and ends the download
++				end      time.Duration
++				early    bool // the stop comes while the first data is being written
++				silent   bool // the client sends no more when the end comes
++				inbound  func(near, remote net.Conn) (net.Conn, net.Conn)
++				greeting string
++			}{
++				{name: "at once"},
++				{name: "the stop first", end: 50 * time.Millisecond},
++				{name: "the end first", stop: 50 * time.Millisecond},
++				{name: "first data", early: true},
++				{name: "first data, the end later", early: true, end: 50 * time.Millisecond},
++				{name: "a silent client", end: 200 * time.Millisecond, silent: true},
++				{name: "an answer of the inbound", inbound: greets, greeting: "200 "},
++			} {
++				t.Run(test.name, func(t *testing.T) {
++					if test.inbound == nil {
++						test.inbound = func(near, remote net.Conn) (net.Conn, net.Conn) { return near, remote }
++					}
++					p := newStoppedPair(t, client, server, test.early, test.inbound)
++					wrote := make(chan error, 1)
++					go func() {
++						if test.silent {
++							_, err := p.client.Write(make([]byte, 2<<20))
++							wrote <- err
++						} else {
++							wrote <- p.writeUntilError()
++						}
++					}()
++					if !test.early {
++						_, err := io.CopyN(io.Discard, p.server, 1<<20)
++						require.NoError(t, err)
++					}
++					stopped := time.AfterFunc(test.stop, func() { p.server.CancelRead(0) })
++					defer stopped.Stop()
++					time.Sleep(test.end)
++					p.server.Close()
++					time.Sleep(test.stop)
++					p.ended(t)
++					if err := <-wrote; test.silent {
++						require.NoError(t, err)
++					} else {
++						require.Error(t, err)
++					}
++					got, _ := io.ReadAll(p.client) // the end or a reset
++					require.Contains(t, []string{"", test.greeting}, string(got))
++				})
++			}
++		})
++	}
++}
++
++// A client that has written everything hears of the stop by a reset, and only if the end of the download has
++// not come to it before. So a download must not end by itself when the stop came in the same packet, although
++// the upload has not met it yet.
++func TestStoppedUploadWritten(t *testing.T) {
++	noGoroutineStays(t)
++	for name, mode := range stopModes {
++		t.Run(name, func(t *testing.T) {
++			client, server := quicConns(t, mode)
++			for order, end := range map[string]func(server *quic.Stream){
++				"the stop first": func(server *quic.Stream) { server.CancelRead(0); server.Close() },
++				"the end first":  func(server *quic.Stream) { server.Close(); server.CancelRead(0) },
++			} {
++				t.Run(order, func(t *testing.T) {
++					p := newStoppedPair(t, client, server, false, func(near, remote net.Conn) (net.Conn, net.Conn) {
++						remote.(*readwait.QUICStreamConn).Conn.(*stoppedConn).late.Store(true)
++						return near, remote
++					})
++					// The window of the server is 2 MB: the upload waits, the rest is in the sockets.
++					_, err := p.client.Write(make([]byte, 3<<20))
++					require.NoError(t, err)
++					time.Sleep(20 * time.Millisecond)
++					end(p.server)
++					_, err = p.client.Read(make([]byte, 1))
++					require.ErrorIs(t, err, syscall.ECONNRESET)
++					p.ended(t)
++				})
++			}
++		})
++	}
++}
++
++// One byte is an answer, wherever it is read, and an upload that nobody stopped goes on.
++func TestUploadNotGivenUp(t *testing.T) {
++	noGoroutineStays(t)
++	const size = 8 << 20
++	for name, mode := range stopModes {
++		t.Run(name, func(t *testing.T) {
++			client, server := quicConns(t, mode)
++			for _, test := range []struct {
++				name   string
++				wrap   []func(near, remote net.Conn) (net.Conn, net.Conn)
++				writes string
++				answer string
++				reads  bool // the server ends the download at once and reads the upload to its end
++			}{
++				{name: "one byte", writes: "1", answer: "1"},
++				{name: "one byte after an answer of the inbound", wrap: []func(near, remote net.Conn) (net.Conn, net.Conn){greets}, writes: "1", answer: "200 1"},
++				{name: "one byte read ahead", wrap: []func(near, remote net.Conn) (net.Conn, net.Conn){readAheadOne}, answer: "1"},
++				{name: "one byte with the handshake", wrap: []func(near, remote net.Conn) (net.Conn, net.Conn){greets, readAheadOne}, answer: "200 1"},
++				{name: "no stop", reads: true},
++			} {
++				t.Run(test.name, func(t *testing.T) {
++					p := newStoppedPair(t, client, server, false, test.wrap...)
++					if !test.reads {
++						p.server.CancelRead(0)
++						time.Sleep(20 * time.Millisecond)
++					}
++					_, err := p.server.Write([]byte(test.writes))
++					require.NoError(t, err)
++					p.server.Close()
++					received := make(chan int64, 1)
++					if test.reads {
++						time.Sleep(20 * time.Millisecond)
++						go func() {
++							n, _ := io.Copy(io.Discard, p.server)
++							received <- n
++						}()
++					}
++					_, err = p.client.Write(make([]byte, size))
++					require.NoError(t, err)
++					time.Sleep(20 * time.Millisecond)
++					_, err = p.client.Write([]byte("rest"))
++					require.NoError(t, err)
++					got, err := io.ReadAll(p.client)
++					require.NoError(t, err)
++					require.Equal(t, test.answer, string(got))
++					p.client.Close()
++					if test.reads {
++						require.EqualValues(t, len("request")+size+len("rest"), <-received)
++					}
++					p.ended(t)
++				})
++			}
++		})
++	}
++}
++
++// The stop and the end in any order and close together, without an answer and with one byte.
++func TestStoppedUploadOrders(t *testing.T) {
++	noGoroutineStays(t)
++	for name, mode := range stopModes {
++		t.Run(name, func(t *testing.T) {
++			client, server := quicConns(t, mode)
++			for i := range 300 {
++				r := mathRand.New(mathRand.NewPCG(uint64(i), 36))
++				p := newStoppedPair(t, client, server, false)
++				answer := make([]byte, r.IntN(2))
++				wrote := make(chan error, 1)
++				go func() {
++					if len(answer) == 0 {
++						wrote <- p.writeUntilError()
++					} else {
++						_, err := p.client.Write(make([]byte, 300000))
++						wrote <- err
++					}
++				}()
++				steps := []func(){func() { p.server.CancelRead(0) }, func() { p.server.Write(answer); p.server.Close() }}
++				first := r.IntN(2)
++				steps[first]()
++				time.Sleep(time.Duration(r.IntN(3)*r.IntN(400)) * time.Microsecond)
++				steps[1-first]()
++				err := <-wrote
++				if len(answer) == 0 {
++					require.Error(t, err, "%d", i)
++				} else {
++					require.NoError(t, err, "%d", i)
++					got, err := io.ReadAll(p.client)
++					require.NoError(t, err, "%d", i)
++					require.Len(t, got, 1, "%d", i)
++					p.client.Close()
++				}
++				p.ended(t)
++			}
++		})
++	}
++}
++
++// failingUpload is an outbound connection that takes only its first data and stays silent.
++type failingUpload struct {
++	net.Conn
++	context context.Context
++	wrote   bool
++	err     error
++}
++
++func (c *failingUpload) CancelRead(quic.StreamErrorCode) {}
++func (c *failingUpload) Context() context.Context        { return c.context }
++func (c *failingUpload) Write(p []byte) (int, error) {
++	if c.wrote {
++		return 0, c.err
++	}
++	c.wrote = true
++	return len(p), nil
++}
++
++// Every other error of an upload ends both directions at once.
++func TestFailedUpload(t *testing.T) {
++	for _, test := range []struct {
++		err      error
++		noStream bool
++		stopped  bool
++	}{
++		{err: syscall.ECONNRESET, noStream: true},
++		{err: io.ErrClosedPipe},
++		{err: os.ErrDeadlineExceeded},
++		{err: &quic.StreamError{}}, // reset by the application
++		{err: &quic.ApplicationError{Remote: true}},
++		{err: &quic.IdleTimeoutError{}},
++		{err: &quic.StreamError{Remote: true, ErrorCode: 5}, stopped: true},
++	} {
++		manager := NewConnectionManager(t.Context(), logger.NOP())
++		remote, server := net.Pipe()
++		ctx, cancel := context.WithCancelCause(context.Background())
++		var conn net.Conn = &failingUpload{Conn: remote, context: ctx, err: test.err}
++		if test.noStream {
++			conn = struct{ net.Conn }{conn}
++		}
++		near, far := socketPair(t)
++		closed := make(chan error, 1)
++		manager.NewConnection(context.Background(), &streamDialer{conn: conn}, near,
++			adapter.InboundContext{Destination: M.ParseSocksaddrHostPort("example.com", 443)}, func(err error) { closed <- err })
++		far.Write([]byte("request"))
++		time.Sleep(10 * time.Millisecond)
++		cancel(test.err)
++		far.Write([]byte("rest"))
++		select {
++		case <-closed:
++			require.False(t, test.stopped)
++		case <-time.After(100 * time.Millisecond):
++			require.True(t, test.stopped, "the connection goes on: %v", test.err)
++			far.Close()
++			<-closed
++		}
++		_, err := server.Read(make([]byte, 1))
++		require.ErrorIs(t, err, io.EOF)
++	}
++}
++
++type withoutDeadlines struct{ net.Conn }
++
++func (withoutDeadlines) SetReadDeadline(time.Time) error { return os.ErrInvalid }
++
++func TestDiscardUploadLimits(t *testing.T) {
++	for _, test := range []struct {
++		name      string
++		sends     time.Duration // the client sends that often
++		deadlines bool
++		ends      bool // the client ends 10 s after the download
++		min, max  time.Duration
++	}{
++		{name: "silent", deadlines: true, min: stoppedUploadSilence, max: 2 * stoppedUploadSilence},
++		{name: "sending", sends: time.Second, deadlines: true, min: stoppedUploadTime, max: stoppedUploadTime + 2*time.Second},
++		{name: "ending", sends: time.Second, deadlines: true, ends: true, min: 10 * time.Second, max: 10 * time.Second},
++		{name: "no deadlines, sending", sends: time.Second, min: stoppedUploadTime, max: stoppedUploadTime + 2*time.Second},
++		{name: "no deadlines, ending", ends: true, min: 10 * time.Second, max: 10 * time.Second},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				source, client := net.Pipe()
++				defer func() {
++					source.Close()
++					time.Sleep(2 * test.sends) // for the goroutine that sends
++				}()
++				if test.sends > 0 {
++					go func() {
++						for {
++							if _, err := client.Write(make([]byte, 3)); err != nil {
++								return
++							}
++							time.Sleep(test.sends)
++						}
++					}()
++				}
++				if !test.deadlines {
++					source = withoutDeadlines{source}
++				}
++				var downloaded atomic.Bool
++				returned := make(chan struct{})
++				go func() {
++					discardUpload(source, &downloaded)
++					close(returned)
++				}()
++				time.Sleep(time.Hour + 1700*time.Millisecond) // the download goes on
++				select {
++				case <-returned:
++					require.FailNow(t, "ended before the download")
++				default:
++				}
++				downloaded.Store(true)
++				began := time.Now()
++				if test.ends {
++					time.AfterFunc(10*time.Second, func() { client.Close() })
++				}
++				<-returned
++				require.GreaterOrEqual(t, time.Since(began), test.min)
++				require.LessOrEqual(t, time.Since(began), test.max)
++			})
++		})
++	}
++}
+diff --git a/route/conn_turn_linux_test.go b/route/conn_turn_linux_test.go
+index 1ff5966ab..9a583314e 100644
+--- a/route/conn_turn_linux_test.go
++++ b/route/conn_turn_linux_test.go
+@@ -10,6 +10,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/sagernet/sing-box/common/copyturn"
++	"github.com/sagernet/sing/common"
+ 	N "github.com/sagernet/sing/common/network"
+ 
+ 	"github.com/stretchr/testify/require"
+@@ -65,7 +66,7 @@ func TestCopyEndsItsTurn(t *testing.T) {
+ 		conn := new(fullConn)
+ 		ended := make(chan error, copies)
+ 		for range copies {
+-			go func() { ended <- copyConnection(conn, conn) }()
++			go func() { ended <- common.Error(copyConnection(conn, conn)) }()
+ 		}
+ 		// Beside other processes the copies stop asking for a while, up to a second each time, because what the
+ 		// others take of the processor looks like a goroutine that computes. Answers in such a while say nothing
+-- 
+2.53.0
+

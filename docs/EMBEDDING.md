@@ -231,8 +231,15 @@ How the program reaches them, which decides how a change shows up:
   and also a server that a program runs with these packages.
 - **`adapter.QUICStats`** has two more fields, `PacketsDropped` and `DatagramsDropped` (1049), and the loss of a member over QUIC
   leaves out what the connection dropped itself (1050).
-- **One processor** (1058): with one slot of Go (`GOMAXPROCS` 1) copies wait in the network once in a millisecond at the most. The engine
+- **One processor** (1058): with one slot of Go (`GOMAXPROCS` 1) copies wait in the network once in a millisecond at the most, and stop
+  doing so for up to one second while another goroutine computes without a pause, as when a large rule-set is read (not if their own
+  turns take 2 ms and more and they still get a fifth of the slot). The engine
   notices a changed number of slots by itself.
+- **An upload that the server has stopped** (1059): over Hysteria2, TUIC, Hysteria and the QUIC transport the connection of the client is
+  no longer closed at once. The download goes on to its own end, what the client still sends is read and dropped without being
+  counted (`adapter.ConnectionTracker`), and the connection is closed, its close handler called, when the client ends its side, was silent
+  for 5 to 10 s after the download, or has gone on sending for 30 s after it. If the download brought no byte, the connection is closed at
+  once, as after any error. To close the connection from outside ends all this at once.
 
 ### A test of one member
 

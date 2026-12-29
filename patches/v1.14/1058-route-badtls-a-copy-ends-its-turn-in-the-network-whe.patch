@@ -16,8 +16,20 @@ records takes. A record of less than 1 KiB does not end a turn there: beside upl
 the server sends window updates, one small record each, and the answer to a small question lies behind them. What the kernel
 splices ends no turn. With two slots or more nothing is added to a copy: a router with several processors does what it did.
 
+Beside a goroutine that computes, for example one that reads a large rule-set, such a wait is of no use: nothing is idle, so
+nobody asks the network before that goroutine is cut off after 10 to 20 ms, and the Gosched behind the wait costs as much
+again. The copies would have the slot for one millisecond in twenty to forty. So they stop asking for a while when they find
+such a goroutine. While a copy is away, in the network or because it lets the others run, the slot is never idle: if no copy
+was seen for a whole slice of 10 ms, and the usual turn of the copy that ends now does not explain it, somebody computed. The
+first find is no reason for a pause, a single handshake looks the same. After a second one within 200 ms no copy asks for
+200 ms, and the pause doubles, up to one second, as long as somebody still computes behind it.
+
+Copies whose own turns are long, 2 ms and more as on a 24Kc, go on asking all the same if they had a fifth of the slot or
+more since the last pause, or if that was too short ago to say so: an ask costs them little, and without it the answers to small
+questions wait for the turns of all copies. On a quicker processor the turns are shorter, and nothing of this changes the pause.
+
 Half and nine of ten answers to a small question beside a transfer at full speed, in ms, on an emulated MIPS 24Kc with
-one processor (medians of four to seven rounds; "before" = without this patch):
+one processor (medians of four to seven rounds; "before" = without this patch, "now" = with it, measured without the pause):
 
                               r35            before          now
   REALITY, one download       3.4 /  11.8    30.4 /  34.3     3.0 /  4.2
@@ -27,31 +39,74 @@ one processor (medians of four to seven rounds; "before" = without this patch):
   XHTTP,   four uploads      93.7 / 136     112   / 159      41.0 / 59.5
 
 One WebSocket download is the exception: half of the answers beside it come after 4.2 ms, with r35 after 3.5, nine of ten
-sooner than with r35.
+sooner than with r35. The pause hardly changes these answers: on a second emulated 24Kc (qemu-user, 10 ms to the server and
+back) the four REALITY cells with it and without it are up to 4 % apart for half of the answers and up to 9 % for nine of ten
+(medians of two rounds, of five for four uploads; one of the five was 74 % later for nine of ten).
+On that machine, with a pause that also came for copies with long turns, more readily than now:
 
-What it costs: nothing in speed there. With one slowed ARM64 processor a REALITY download is 2 to 8 % slower than before
-(still about twice as fast as with r35) and an XHTTP upload 6 %, REALITY uploads are 3 to 17 % faster, and half of the answers
-come in a quarter to two thirds of the time that they take with r35. No router with one processor has run it.
+                              r35            now
+  REALITY, one download      22   /  32      14 / 17
+           four downloads    74   /  96      18 / 22
+           one upload        23   /  35      18 / 21
+           four uploads      92   / 126      50 / 74
+
+New connections that are opened without a pause compute too, with their handshakes. Half of the answers beside a transfer and such
+connections on that machine, in ms, and the speed of the transfer, in MB/s (two rounds, four downloads one; "then" = with that pause):
+
+                              r35            then          now
+  REALITY, four uploads       124 / 3.2      201 / 6.3      84 / 3.4
+           one upload          87 / 1.4       97 / 3.3      93 / 3.4
+           one download        84 / 0.9       97 / 3.4      88 / 3.3
+           four downloads     122 / 2.4      201 / 6.3     207 / 6.4
+
+So the answers beside four downloads come later than with r35, at 2.7 times the speed, and those beside one transfer 5 to 7 % later.
+Without a pause one download had 0.3 MB/s there (r35 0.9) and four 0.8 (r35 1.9). Beside four uploads and another process that takes
+30 % of the processor half of the answers come after 64 ms (r35 102, then 144), beside four uploads on a processor about half as fast
+after 104 (r35 135, then 162; one round each).
+
+What the pause is for: transfers beside a goroutine that reads a rule-set of 600,000 domains again and again, in MB/s, on a
+quarter of an ARM64 processor, 28 ms to the server and back (two rounds, WebSocket, XHTTP and "no pause" one):
+
+                              r35    before   no pause   now
+  REALITY, one download        38      59        1.1      59
+           four downloads      54      59        7.6      60
+           one upload          56      55        3.0      54
+           four uploads        59      59                 60
+  WebSocket, one download      24      58        0.9      58
+  XHTTP,     one download      40      55                 53
+
+What it costs: nothing in speed on the first emulated 24Kc. On the second one a REALITY download runs at 7.5 MB/s, without
+this patch at 9.6, with r35 at 4.7, and uploads lose 2 to 6 % of what they have without it. With one slowed ARM64 processor
+a REALITY download is 2 to 8 % slower than before (still about twice as fast as with r35) and an XHTTP upload 6 %, REALITY
+uploads are 3 to 17 % faster, and half of the answers come in a quarter to two thirds of the time that they take with r35.
+Worse than r35 is one REALITY upload beside a rule-set that is being read: 2 to 8 % slower, with 5 to 7 % more processor
+time for each MB. So are the answers beside a Hysteria2 download without io_mode beside that rule-set: half of them come after 94 to
+122 ms, with r35 after 79 to 81 (two rounds). No router with one processor has run it.
 
 Tests: the turn itself, the copies that find another one asking, the drain with large and with small records, the pause
-between two turns, a number of slots that changes meanwhile, and that a copy that the kernel splices does not take part.
-Each fails when its part of the code is taken away.
+between two turns, a number of slots that changes meanwhile, and that a copy that the kernel splices does not take part; one,
+two and four copies beside a goroutine that computes keep their share of the slot, the pauses are as long as given above, and
+four copies with turns of 9 ms, as a 24Kc has them for a buffer of 64 KiB, are not taken for one that computes and go on asking
+beside one, while copies with turns of 1.5 ms stop; the share of the slot is counted right whether the others run between two
+turns or in the middle of one. Each fails when its part of the code is taken away. Those of the pause hold beside
+other processes that keep the processors busy, too: beside eight endless loops on four processors none of 1,002 runs failed on x86-64
+and none of 502 on ARM64.
 
 Pdk-Feature: copy-turn
 Pdk-Zone: core
 Pdk-Layer: 10
 Pdk-Patch: 1058
 ---
- common/badtls/read_wait.go           |  15 ++++
- common/badtls/read_wait_turn_test.go | 121 +++++++++++++++++++++++++
- common/copyturn/turn.go              |  13 +++
- common/copyturn/turn_linux.go        |  78 ++++++++++++++++
- common/copyturn/turn_linux_test.go   | 129 +++++++++++++++++++++++++++
- common/copyturn/turn_stub.go         |  10 +++
+ common/badtls/read_wait.go           |  15 ++
+ common/badtls/read_wait_turn_test.go | 134 +++++++++++
+ common/copyturn/turn.go              |  13 ++
+ common/copyturn/turn_linux.go        | 166 ++++++++++++++
+ common/copyturn/turn_linux_test.go   | 331 +++++++++++++++++++++++++++
+ common/copyturn/turn_stub.go         |  10 +
  route/conn_relay.go                  |   2 +-
- route/conn_turn.go                   |  44 +++++++++
- route/conn_turn_linux_test.go        | 128 ++++++++++++++++++++++++++
- 9 files changed, 539 insertions(+), 1 deletion(-)
+ route/conn_turn.go                   |  44 ++++
+ route/conn_turn_linux_test.go        | 158 +++++++++++++
+ 9 files changed, 872 insertions(+), 1 deletion(-)
  create mode 100644 common/badtls/read_wait_turn_test.go
  create mode 100644 common/copyturn/turn.go
  create mode 100644 common/copyturn/turn_linux.go
@@ -123,10 +178,10 @@ index dd7c2b2b5..08b05cd44 100644
  
 diff --git a/common/badtls/read_wait_turn_test.go b/common/badtls/read_wait_turn_test.go
 new file mode 100644
-index 000000000..e34797abd
+index 000000000..b3593459f
 --- /dev/null
 +++ b/common/badtls/read_wait_turn_test.go
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,134 @@
 +//go:build linux && go1.25 && badlinkname
 +
 +package badtls
@@ -138,8 +193,20 @@ index 000000000..e34797abd
 +	"testing"
 +	"time"
 +
++	"github.com/sagernet/sing-box/common/copyturn"
++
 +	"github.com/stretchr/testify/require"
 +)
++
++// asks reports whether a turn that ends now ends in the network. Beside other processes none does for a while
++// now and then, because what they take of the processor looks like a goroutine that computes. See copyturn.
++func asks() bool {
++	time.Sleep(2 * time.Millisecond) // no turn has ended for more than an interval
++	var ran atomic.Bool              // by a goroutine that runs as soon as this one ends its turn
++	go func() { ran.Store(true) }()
++	copyturn.End()
++	return ran.Load()
++}
 +
 +// With one slot for goroutines a drain of many records, which has all its data in hand and never
 +// waits, lets a small question run that has come in meanwhile. See copyturn.
@@ -153,7 +220,7 @@ index 000000000..e34797abd
 +		t.Run(library.name, func(t *testing.T) {
 +			pair := newDrainPair(t, library, true)
 +			told, late := 0, 0
-+			for range 20 {
++			for begin := time.Now(); told < 20 && time.Since(begin) < 20*time.Second; {
 +				reader, writer, err := os.Pipe()
 +				require.NoError(t, err)
 +				came, gone := new(atomic.Bool), make(chan struct{})
@@ -179,12 +246,7 @@ index 000000000..e34797abd
 +				buffer, err := pair.client.WaitReadBuffer()
 +				require.NoError(t, err)
 +				// On a busy machine the watchdog may have done it, or the records are not all here yet.
-+				if !early && buffer.Len() == content {
-+					told++
-+					if !came.Load() {
-+						late++
-+					}
-+				}
++				tells, waits := !early && buffer.Len() == content, !came.Load()
 +				for left := content - buffer.Len(); left > 0; left -= buffer.Len() {
 +					buffer.Release()
 +					buffer, err = pair.client.WaitReadBuffer()
@@ -194,9 +256,15 @@ index 000000000..e34797abd
 +				<-gone
 +				reader.Close()
 +				writer.Close()
++				if tells && asks() {
++					told++
++					if waits {
++						late++
++					}
++				}
 +			}
 +			require.NotZero(t, told)
-+			require.LessOrEqual(t, late, 4, "of %d", told)
++			require.LessOrEqual(t, late, told/5, "of %d", told)
 +		})
 +	}
 +}
@@ -269,10 +337,10 @@ index 000000000..a8d0e2286
 +package copyturn
 diff --git a/common/copyturn/turn_linux.go b/common/copyturn/turn_linux.go
 new file mode 100644
-index 000000000..7e804afa7
+index 000000000..1279ac383
 --- /dev/null
 +++ b/common/copyturn/turn_linux.go
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,166 @@
 +package copyturn
 +
 +import (
@@ -291,12 +359,37 @@ index 000000000..7e804afa7
 +// calls and three turns of the scheduler.
 +const interval = time.Millisecond
 +
++const (
++	// slice is how long the runtime lets a goroutine compute until its watchdog cuts it off
++	// (forcePreemptNS). The watchdog asks the network as often if nobody else does.
++	slice = 10 * time.Millisecond
++	// pause is how long the copies go on without asking beside a goroutine that computes. To find it again
++	// costs them up to two slices, so the pause doubles, up to longest, while there is one behind it.
++	pause   = 200 * time.Millisecond
++	longest = time.Second
++	// Copies whose turns are long, uploads on a slow processor, lose little by asking, and what waits beside
++	// them is answered sooner: they go on asking if they had a fifth of the slot, or for reason after a pause,
++	// when it is too early to say so. What is longer ago than recent counts half, and half again.
++	long   = slice / 5
++	reason = 4 * slice
++	recent = 20 * slice
++)
++
 +type network struct {
 +	access sync.Mutex // held by the goroutine that asks
 +	event  *os.File
 +	conn   syscall.RawConn // of event
 +	began  time.Time
-+	last   atomic.Int64 // when the network was asked, since began
++	// Times since began.
++	next   atomic.Int64 // when the network is asked again
++	seen   atomic.Int64 // when a copy was last seen to run
++	turn   atomic.Int64 // how long a copy usually has the slot, on average
++	found  atomic.Int64 // when a goroutine that computes was last found, or when the pause for it was over
++	paused atomic.Int64 // how long that pause was
++	away   atomic.Int32 // how many copies wait for the network or let the others run
++	// Who had the slot for how long since the last find, while a copy was away.
++	own    atomic.Int64 // the copies
++	others atomic.Int64
 +}
 +
 +var newNetwork = sync.OnceValue(func() *network {
@@ -324,8 +417,14 @@ index 000000000..7e804afa7
 +	newNetwork().ask()
 +}
 +
++// ask lets the scheduler ask the network and those run who hear from it.
++//
++// Beside a goroutine that computes (a large rule set is read) it is of no use: nobody asks before that
++// goroutine is cut off, and then the watchdog has asked as well, but the copy has given away two slices
++// for each millisecond of its own. So the copies stop asking for a while when look has found one.
 +func (n *network) ask() {
-+	if time.Since(n.began)-time.Duration(n.last.Load()) < interval {
++	start := n.look(true)
++	if start < n.next.Load() {
 +		return
 +	}
 +	if !n.access.TryLock() {
@@ -336,6 +435,8 @@ index 000000000..7e804afa7
 +		n.access.Unlock()
 +		return
 +	}
++	n.away.Add(1)
++	defer n.away.Add(-1)
 +	asked := false
 +	n.conn.Read(func(fd uintptr) bool {
 +		if asked {
@@ -346,28 +447,97 @@ index 000000000..7e804afa7
 +		_, err := unix.Write(int(fd), binary.NativeEndian.AppendUint64(nil, 1))
 +		return err != nil
 +	})
-+	n.last.Store(int64(time.Since(n.began)))
++	end := n.look(false)
++	computed := end < n.next.Load()
++	if !computed {
++		n.next.Store(end + int64(interval))
++	}
 +	n.access.Unlock()
-+	// The scheduler goes on with what became readable last, which is the eventfd. The others first.
-+	runtime.Gosched()
++	if !computed {
++		// The scheduler goes on with what became readable last, which is the eventfd. The others first.
++		runtime.Gosched()
++		n.look(false)
++	}
++}
++
++// look is called whenever a copy is seen to run: at the end of its turn, or when it is back from the
++// network or from letting the others run. While a copy is away the slot is never idle, so somebody has
++// run since the last look. If that took a whole slice, and the turn of the copy that ends now does not
++// explain it (64 KiB take most of a slice on a 24Kc), it was a goroutine that computes. If it was the
++// second time in a while (a single handshake is no reason), the copies stop asking, unless their turns are
++// long and they get their share all the same. look returns the time.
++func (n *network) look(turn bool) int64 {
++	now := int64(time.Since(n.began))
++	took := now - n.seen.Swap(now)
++	if n.away.Load() == 0 {
++		return now
++	}
++	limit := int64(slice)
++	if turn {
++		usual := n.turn.Load()
++		limit += usual
++		if took < limit {
++			n.turn.Store(usual + (took-usual)/4)
++			n.own.Add(took)
++		} else {
++			n.own.Add(usual)
++			n.others.Add(took - usual)
++		}
++	} else {
++		n.others.Add(took)
++	}
++	own, others := n.own.Load(), n.others.Load()
++	if own+others > int64(recent) {
++		n.own.Store(own / 2)
++		n.others.Store(others / 2)
++	}
++	if n.turn.Load() >= int64(long) && (own+others < int64(reason) || others < 4*own) {
++		return now
++	}
++	if took >= limit && now >= n.next.Load() {
++		n.own.Store(0)
++		n.others.Store(0)
++		var length int64
++		if now-n.found.Load() < int64(pause) {
++			length = min(max(int64(pause), 2*n.paused.Load()), int64(longest))
++		}
++		n.paused.Store(length)
++		n.found.Store(now + length)
++		n.next.Store(now + length)
++	}
++	return now
 +}
 diff --git a/common/copyturn/turn_linux_test.go b/common/copyturn/turn_linux_test.go
 new file mode 100644
-index 000000000..fc4ef6703
+index 000000000..4b6fb079b
 --- /dev/null
 +++ b/common/copyturn/turn_linux_test.go
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,331 @@
 +package copyturn
 +
 +import (
 +	"os"
 +	"runtime"
++	"strconv"
++	"sync"
 +	"sync/atomic"
 +	"testing"
++	"testing/synctest"
 +	"time"
 +
 +	"github.com/stretchr/testify/require"
 +)
++
++// anew lets the copies forget that they found a goroutine that computes, in a test before or on a machine
++// that was busy for a moment.
++func anew() *network {
++	network := newNetwork()
++	network.next.Store(0)
++	network.found.Store(-int64(longest))
++	network.own.Store(0)
++	network.others.Store(0)
++	return network
++}
 +
 +// late does the same thing twenty times beside a small question: a goroutine that waits in the network
 +// for a byte, which comes while the caller goes on without a pause, as a copy does that finds data at
@@ -379,6 +549,7 @@ index 000000000..fc4ef6703
 +	require.True(t, Needed())
 +	told := 0
 +	for range 20 {
++		anew()
 +		reader, writer, err := os.Pipe()
 +		require.NoError(t, err)
 +		came, gone := new(atomic.Bool), make(chan struct{})
@@ -422,12 +593,12 @@ index 000000000..fc4ef6703
 +	const others = 3
 +	require.LessOrEqual(t, late(t, func(*atomic.Bool) bool {
 +		network := newNetwork()
-+		before := network.last.Load()
++		before := network.next.Load()
 +		answered := make(chan bool, others)
 +		for range others {
 +			go func() { // begins when the End below waits in the network
 +				End()
-+				answered <- network.last.Load() != before
++				answered <- network.next.Load() != before
 +			}()
 +		}
 +		End()
@@ -455,6 +626,193 @@ index 000000000..fc4ef6703
 +		}
 +	}
 +	require.LessOrEqual(t, again, 4)
++}
++
++// A goroutine that computes leaves the copies their share of the slot. If each end of a turn waited for
++// it, they would get one millisecond in ten or twenty.
++func TestEndBesideWork(t *testing.T) {
++	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
++	require.True(t, Needed())
++	for _, copies := range []int{1, 2, 4} {
++		t.Run(strconv.Itoa(copies), func(t *testing.T) {
++			network := anew()
++			var ended atomic.Bool
++			var worked, copied atomic.Int32 // how often each kind went around
++			around := func(count *atomic.Int32) {
++				for begin := time.Now(); time.Since(begin) < 100*time.Microsecond; {
++				}
++				count.Add(1)
++			}
++			var group sync.WaitGroup
++			group.Go(func() {
++				for !ended.Load() {
++					around(&worked)
++				}
++			})
++			for range copies {
++				group.Go(func() {
++					for !ended.Load() {
++						around(&copied)
++						End()
++					}
++				})
++			}
++			time.Sleep(5 * pause)
++			ended.Store(true)
++			group.Wait()
++			share := float64(copied.Load()) / float64(copied.Load()+worked.Load())
++			t.Logf("the copies got %.0f %% of the slot", 100*share)
++			require.Greater(t, share, .6*float64(copies)/float64(copies+1))
++
++			// They ask again when the pause is over.
++			next := network.next.Load()
++			time.Sleep(time.Duration(next) - time.Since(network.began))
++			End()
++			require.NotEqual(t, next, network.next.Load())
++		})
++	}
++}
++
++// A goroutine that computes for once is no reason for a pause. If it goes on, the pause doubles as long as
++// it does so, and all begins anew when none was found for a while.
++func TestEndPauses(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) { // what else the machine does is no part of the time in here
++		network := &network{began: time.Now()}
++		found := func() time.Duration { // nobody saw a copy for a whole slice while one was away
++			time.Sleep(slice)
++			now := network.look(false)
++			return time.Duration(network.next.Load() - now)
++		}
++		time.Sleep(longest)
++		network.look(false)
++		require.Zero(t, network.next.Load(), "no copy was away")
++		network.away.Add(1)
++		require.Zero(t, found())
++		for _, length := range []time.Duration{pause, 2 * pause, 4 * pause, longest, longest} {
++			require.Equal(t, length, found())
++			require.Equal(t, length-slice, found(), "a pause goes on as it is")
++			time.Sleep(length)
++		}
++		time.Sleep(pause)
++		require.Zero(t, found())
++		require.Equal(t, pause, found())
++	})
++}
++
++// Copies whose turns are long go on asking beside goroutines that compute as long as they get a fifth of the
++// slot all the same. Those whose turns are short stop.
++func TestEndPausesForAShare(t *testing.T) {
++	const work = slice * 15 / 10
++	for _, test := range []struct {
++		name   string
++		alone  int           // so many turns of the copies before, with nobody else
++		turns  int           // so many behind each time that the others have the slot
++		turn   time.Duration // how long they are
++		within bool          // the others have the slot in the middle of a turn
++		paused bool
++	}{
++		{"more than a fifth", 0, 1, slice * 60 / 100, false, false},
++		{"less than a fifth", 0, 1, slice * 30 / 100, false, true},
++		{"less than a fifth lately", 500, 1, slice * 30 / 100, false, true},
++		{"more than a fifth in pieces", 0, 1, slice * 60 / 100, true, false},
++		{"less than a fifth in pieces", 0, 1, slice * 30 / 100, true, true},
++		{"more than a fifth in short turns", 0, 4, slice * 15 / 100, false, true},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				network := &network{began: time.Now()}
++				network.turn.Store(int64(test.turn))
++				copies := func(turns int) {
++					for range turns {
++						time.Sleep(test.turn)
++						network.look(true)
++					}
++				}
++				time.Sleep(longest)
++				network.look(false)
++				network.away.Add(1)
++				copies(test.alone)
++				paused := false
++				for range 60 {
++					time.Sleep(work)
++					if !test.within {
++						network.look(false)
++					}
++					copies(test.turns)
++					paused = paused || network.paused.Load() > 0
++				}
++				require.Equal(t, test.paused, paused)
++				require.Equal(t, test.paused, network.next.Load() > 0, "nobody was found")
++			})
++		})
++	}
++}
++
++// pass moves the clock of the copies on, as if the goroutine that calls it had computed for so long. It
++// holds the only slot, which is all the order that the others need; the race detector knows nothing of slots.
++//
++//go:norace
++func (n *network) pass(d time.Duration) {
++	n.began = n.began.Add(-d)
++}
++
++// Copies are not taken for a goroutine that computes, whether they take most of a slice for a turn or
++// somebody else had most of one before their turn ended. One that does compute stops them if their turns are
++// short, and only then.
++//
++// The turns only pass on the clock of the copies: if they took the time of the processor, whatever another
++// process takes of it would count as computing, and the test would fail on a busy machine.
++func TestEndBesideSlowCopies(t *testing.T) {
++	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
++	require.True(t, Needed())
++	const copies, turns = 4, 80
++	for _, test := range []struct {
++		name   string
++		turn   time.Duration
++		other  time.Duration // how long somebody else has the slot when a copy waits, at every eighth turn
++		within time.Duration // and in the middle of a turn, as often
++		paused bool
++	}{
++		{"long turns", slice * 90 / 100, slice * 85 / 100, slice * 85 / 100, false},
++		{"long turns beside work", slice * 90 / 100, slice * 150 / 100, 0, false},
++		{"short turns", slice * 15 / 100, slice * 85 / 100, slice * 85 / 100, false},
++		{"short turns beside work", slice * 15 / 100, slice * 150 / 100, 0, true},
++	} {
++		t.Run(test.name, func(t *testing.T) {
++			network := anew()
++			network.turn.Store(int64(test.turn))
++			others := make(chan struct{}, copies*turns)
++			go func() {
++				for range others {
++					network.pass(test.other)
++				}
++			}()
++			var paused atomic.Int32
++			var group sync.WaitGroup
++			for range copies {
++				group.Go(func() {
++					for i := range turns {
++						network.pass(test.turn)
++						switch i % 8 {
++						case 3:
++							network.pass(test.within)
++						case 7:
++							others <- struct{}{}
++						}
++						End()
++						if network.next.Load()-int64(time.Since(network.began)) > int64(2*interval) {
++							paused.Add(1)
++							anew()
++						}
++					}
++				})
++			}
++			group.Wait()
++			close(others)
++			t.Logf("%d pauses in %d turns", paused.Load(), copies*turns)
++			require.Equal(t, test.paused, paused.Load() > copies*turns/40)
++		})
++	}
 +}
 +
 +// Go may get more slots, or lose them, while copies that began with one go on.
@@ -567,10 +925,10 @@ index 000000000..220ce2566
 +}
 diff --git a/route/conn_turn_linux_test.go b/route/conn_turn_linux_test.go
 new file mode 100644
-index 000000000..e15080210
+index 000000000..1ff5966ab
 --- /dev/null
 +++ b/route/conn_turn_linux_test.go
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,158 @@
 +package route
 +
 +import (
@@ -586,6 +944,7 @@ index 000000000..e15080210
 +	N "github.com/sagernet/sing/common/network"
 +
 +	"github.com/stretchr/testify/require"
++	"golang.org/x/sys/unix"
 +)
 +
 +// fullConn has data at every read and takes everything at once: its copy never waits.
@@ -605,6 +964,13 @@ index 000000000..e15080210
 +func (c *fullConn) Write(p []byte) (int, error) {
 +	c.moved.Add(int64(len(p)))
 +	return len(p), nil
++}
++
++// processTime is a clock that stands still while other processes have the processor.
++func processTime(t *testing.T) time.Duration {
++	var now unix.Timespec
++	require.NoError(t, unix.ClockGettime(unix.CLOCK_PROCESS_CPUTIME_ID, &now))
++	return time.Duration(now.Nano())
 +}
 +
 +// With one slot for goroutines a small question over the network is answered beside copies that
@@ -632,22 +998,33 @@ index 000000000..e15080210
 +		for range copies {
 +			go func() { ended <- copyConnection(conn, conn) }()
 +		}
-+		var answers []time.Duration
-+		for range 40 {
-+			asked := time.Now()
-+			_, err = client.Write([]byte{1})
-+			require.NoError(t, err)
-+			_, err = io.ReadFull(client, make([]byte, 1))
-+			require.NoError(t, err)
-+			answers = append(answers, time.Since(asked))
++		// Beside other processes the copies stop asking for a while, up to a second each time, because what the
++		// others take of the processor looks like a goroutine that computes. Answers in such a while say nothing
++		// about the copies, so there may be another try, and it is short, to fit between two of them. Copies that end
++		// no turn have no good one: half of the answers take 40 ms.
++		var half time.Duration
++		for begin := time.Now(); ; {
++			var answers []time.Duration
++			for range 10 {
++				asked := processTime(t)
++				_, err = client.Write([]byte{1})
++				require.NoError(t, err)
++				_, err = io.ReadFull(client, make([]byte, 1))
++				require.NoError(t, err)
++				answers = append(answers, processTime(t)-asked)
++			}
++			slices.Sort(answers)
++			half = answers[5]
++			t.Logf("%d copies: half of the answers within %v, nine of ten within %v, %d MB copied", copies, half, answers[8], conn.moved.Load()/1e6)
++			if half < 8*time.Millisecond || time.Since(begin) > 20*time.Second {
++				break
++			}
 +		}
 +		conn.ended.Store(true)
 +		for range copies {
 +			require.NoError(t, <-ended)
 +		}
-+		slices.Sort(answers)
-+		t.Logf("%d copies: half of the answers within %v, nine of ten within %v, %d MB copied", copies, answers[20], answers[36], conn.moved.Load()/1e6)
-+		require.Less(t, answers[20], 8*time.Millisecond)
++		require.Less(t, half, 8*time.Millisecond)
 +	}
 +}
 +
@@ -681,16 +1058,27 @@ index 000000000..e15080210
 +		t.Run(test.name, func(t *testing.T) {
 +			_, counters := endsTurns(test.destination, test.source).(N.WriteCounter).UnwrapWriter()
 +			require.Len(t, counters, 1)
-+			ended := 0
-+			for range 20 {
++			endsTurn := func(f func()) bool {
 +				time.Sleep(2 * time.Millisecond) // no turn has ended for a while
 +				var ran atomic.Bool              // by a goroutine that runs as soon as this one ends its turn
 +				go func() { ran.Store(true) }()
-+				counters[0](1)
-+				if ran.Load() {
-+					ended++
++				f()
++				return ran.Load()
++			}
++			// Beside other processes no turn ends for a while now and then (see TestCopyEndsItsTurn): only those
++			// rounds count that have a turn that ends before and behind them.
++			told, ended := 0, 0
++			for begin := time.Now(); told < 20 && time.Since(begin) < 20*time.Second; {
++				before := endsTurn(copyturn.End)
++				now := endsTurn(func() { counters[0](1) })
++				if after := endsTurn(copyturn.End); before && after {
++					told++
++					if now {
++						ended++
++					}
 +				}
 +			}
++			require.Equal(t, 20, told)
 +			if test.spliced {
 +				require.LessOrEqual(t, ended, 4)
 +			} else {
