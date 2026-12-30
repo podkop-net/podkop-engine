@@ -201,11 +201,11 @@ on a small router with several cores that costs more than the work itself. Since
 | `loop` | the goroutine of the QUIC connection also reads and writes the UDP socket |
 | `one` | as `loop`, and it also moves the data to and from the TCP socket of the device where it can |
 
-`one` is the mode that was measured on routers, against r35: an MT7621 downloads at 8.1 in place of 3.9 MB/s; a Filogic 830
-moves an upload beside a download at 35 in place of 17.5 MB/s and answers a small question beside them after 31 in place of 42 ms;
-a Filogic 820 with a line of 100 Mbit/s spends 15 % less of its processor on a download. **On that router a small question beside an
-upload and a download at once waits longer, 69 in place of 62 ms**, and so do the packets of a call (67 against 62 ms, but
-probably fewer are lost). All the figures and what else is worse: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
+`one` is the mode that was measured on routers, against r35: an MT7621 downloads at 8.2 in place of 3.9 MB/s; a Filogic 830
+moves an upload beside a download at 33.5 in place of 16.2 MB/s and answers nine of ten small questions beside them within 40 in place of
+110 ms; a Filogic 820 with a line of 100 Mbit/s spends 14 % less of its processor on a download. **On that router some answers come
+later while uploads and downloads fill the line together:** beside four of each half of the small questions are answered after 100 in
+place of 86 ms, and a call's packets beside one of each need 89 in place of 79 ms. All the figures and what else is worse: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
 
 - The data of a connection is the same in every mode. Above `off` a packet may leave up to 2.5 ms later, together with the next ones.
 - It works on Linux, with port hopping (`server_ports`) and `obfs` too. It has no effect with `realm`, with a `max_packet_size` of `obfs`

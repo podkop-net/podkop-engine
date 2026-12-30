@@ -8,106 +8,120 @@ r27 against sing-box 1.14.4 on two servers follow, then the earlier ones, which 
 
 ## r36 against r35 on three routers (December 2026)
 
-The first figures of this page that come from routers:
+The first figures of this page that come from routers, measured on 30 December 2026:
 
-- **MT7621**, a Beeline SmartBox TURBO+: 32-bit MIPS, four hardware threads, no AES instructions.
+- **MT7621**, a Beeline SmartBox TURBO+: 32-bit MIPS, four hardware threads, no AES instructions. Two runs of a good hour each.
 - **Filogic 820**, a Routerich AX3000: arm64 with AES. Its WAN port runs at 100 Mbit/s, so both releases fill the line and
-  the processor time is what differs.
-- **Filogic 830**, a GL.iNet GL-MT6000: arm64 with AES, a line of about 530 Mbit/s.
+  the processor time is what differs. One run of an hour.
+- **Filogic 830**, a GL.iNet GL-MT6000: arm64 with AES, a line of 500 Mbit/s. One run of an hour.
 
-A small program on the router itself makes the load through the `mixed` inbound, against test servers on the internet, so
-the way from a device in the LAN through `tproxy` is not in these figures. The target is **plain HTTP**: a site over
+r35 is the released code and r36 the code of this release, both with the tags of `podkop-engine`; Go's changed runtime
+(`openwrt/golang-patches/`, all three files) is part of r36. A small program on the router itself makes the load through the
+`mixed` inbound, against test servers on the internet (Hysteria 2.14.0 and Xray 26.11.9; three of them for the MT7621 and the 820, two
+for the 830), so the way from a device in the LAN through `tproxy` is not in these figures. The target is **plain HTTP**: a site over
 HTTPS is the same work for the engine, but for Vision, which then lets the kernel move the data (it has a row of its own). podkop was
-stopped. r35 is the released code and r36 the code of this release as it was then, both with the tags of `podkop-engine`; Go's
-changed runtime (`openwrt/golang-patches/`, `001` and `002`) is part of r36. These figures were not measured again after what
-came later: the move from sing-box 1.14.11 to 1.14.12, which hardly touches such transfers ([CHANGELOG](../CHANGELOG.md),
-**upstream**), Go's repair of a standstill (`003`, see below), and a correction of the window that a download gets when
-the processor is the limit (1039). The two take turns in every pass, and the figures are
-medians. A "small question" is a request on a connection of its own, sent every tenth of a second while the transfer runs.
-"Processor" is the time that the engine takes for each MB it moves, over all processors together.
+stopped on the MT7621 and went on running beside the test on the two others.
 
-Two more things are newer than these figures: the answer of a server that refuses an upload early now arrives (1059), which did not
-change the cost of a transfer, and there is newer cipher code for 32-bit MIPS (0002), which takes about 1 to 3 % off the processor
-time of the MT7621, by calculation.
+The two releases take turns, each load with one right behind the other: a pair. The MT7621 has 14 to 17 pairs for each load, the 820
+nine and the 830 eight to ten. A "small question" is a request on a connection of its own, sent every tenth of a second while the
+transfer runs. "Processor" is the time that the engine takes for each MB it moves, over all processors together. The pairs, not the
+medians, decide what is better or worse. In the tables **bold** is worse than with r35 (by chance alone once in a hundred
+times at most), and **?** says that the pairs do not decide it.
 
 ### Hysteria2 with `io_mode` `one`
 
-29 December 2026, six passes on each router, server Hysteria 2.14.0. r36 has [`io_mode`](FEATURES.md#io_mode-of-hysteria2) set to
-`one`, which is not the default of the engine. r35 → r36:
+r36 has [`io_mode`](FEATURES.md#io_mode-of-hysteria2) set to `one`, which is not the default of the engine. Medians, r35 → r36:
 
 | Router, load | download, MB/s | upload, MB/s | answer to a small question, ms | nine of ten answers, ms | processor, ms a MB |
 |---|---|---|---|---|---|
-| MT7621, one download | 3.91 → 8.11 | — | 74 → 47 | 88 → 60 | 641 → 125 |
-| MT7621, four downloads | 3.32 → 7.71 | — | 84 → 47 | 108 → 59 | 799 → 123 |
-| MT7621, one upload and one download at once | 3.19 → 4.52 | 0.75 → 3.46 | 77 → 44 | 97 → 60 | 613 → 174 |
-| MT7621, four of each at once | 2.75 → 4.45 | 0.74 → 3.25 | 82 → 44 | 110 → 58 | 747 → 177 |
-| MT7621, one of each beside a call | 3.07 → 4.48 | 0.74 → 3.28 | 74 → 39 | 91 → 53 | 643 → 191 |
-| MT7621, one upload * | — | 4.00 → 5.79 | 32 → 28 | 38 → 31 | 481 → 286 |
-| Filogic 820, one download | 11.7 → 11.8 | — | 57 → 56 | 59 → 58 | 79.6 → 67.7 |
-| Filogic 820, one upload and one download at once | 11.6 → 11.5 | 9.1 → 11.4 | 62 → 69 | 76 → 83 | 49.4 → 34.2 |
-| Filogic 820, four of each at once | 11.4 → 11.6 | 9.8 → 11.6 | 67 → 70 | 122 → 82 | 50.3 → 32.1 |
-| Filogic 820, one of each beside a call | 11.6 → 11.6 | 9.1 → 11.3 | 62 → 67 | 67 → 76 | 50.2 → 34.6 |
-| Filogic 820, one upload * | — | 11.7 → 11.6 | 52 → 35 | 62 → 43 | 79.5 → 65.9 |
-| Filogic 820, four uploads * | — | 11.1 → 11.6 | 57 → 35 | 64 → 42 | 78.9 → 66.5 |
-| Filogic 830, one download | 55.1 → 63.9 | — | 36 → 36 | 106 → 75 | 27.1 → 13.3 |
-| Filogic 830, four downloads | 59.4 → 65.3 | — | 40 → 35 | 86 → 71 | 27.4 → 13.6 |
-| Filogic 830, one upload and one download at once | 41.3 → 47.3 | 17.5 → 34.9 | 42 → 31 | 121 → 39 | 28.2 → 14.6 |
-| Filogic 830, four of each at once | 43.1 → 45.7 | 18.7 → 30.9 | 38 → 32 | 102 → 38 | 28.5 → 15.2 |
-| Filogic 830, one of each beside a call | 42.4 → 46.6 | 16.4 → 33.2 | 31 → 30 | 39 → 36 | 28.6 → 15.3 |
-| Filogic 830, one upload * | — | 66.6 → 66.4 | 33 → 30 | 38 → 35 | 22.1 → 18.1 |
+| MT7621, one download | 3.89 → 8.19 | — | 72 → 46 | 86 → 59 | 636.1 → 126.0 |
+| MT7621, four downloads | 3.39 → 7.92 | — | 78 → 45 | 102 → 58 | 771.9 → 123.3 |
+| MT7621, four downloads beside a call and a UDP stream | 3.04 → 4.06 | — | 1694 → 37 | 2402 → 54 | 884.8 → 405.0 |
+| MT7621, one upload | — | 3.55 → 5.66 | 29 → 27 | 34 → 30 | 565.8 → 293.4 |
+| MT7621, four uploads | — | 3.70 → 5.59 | 30 → 28 | 41 → 31 | 535.1 → 293.2 |
+| MT7621, one upload and one download at once | 3.18 → 4.55 | 0.78 → 3.51 | 73 → 43 | 90 → 57 | 604.3 → 172.6 |
+| MT7621, four of each at once | 2.72 → 4.49 | 0.76 → 3.27 | 76 → 43 | 102 → 55 | 750.4 → 177.1 |
+| MT7621, one of each beside a call | 3.02 → 4.48 | 0.73 → 3.15 | 69 → 38 | 85 → 49 | 649.9 → 191.8 |
+| Filogic 820, one download | 11.7 → 11.7 | — | 77 → 73 | 80 → 77 | 78.6 → 67.8 |
+| Filogic 820, four downloads | 11.1 → 11.1 | — | 78 → 73 | 81 → 79 | 81.0 → 64.8 |
+| Filogic 820, four downloads beside a call and a UDP stream | 11.6 → 11.6 | — | 78 → 77 | 82 → 80 | 84.1 → 68.3 |
+| Filogic 820, one upload | — | 11.1 → 11.7 | 97 → 61 | 108 → 72 | 77.7 → 63.5 |
+| Filogic 820, four uploads | — | 11.1 → 11.7 | 93 → 59 | 107 → 70 | 77.3 → 64.7 |
+| Filogic 820, one upload and one download at once | 11.5 → 11.4 | 10.3 → 11.4 | 87 → 107 ? | 162 → 145 | 48.0 → 34.4 |
+| Filogic 820, four of each at once | 11.4 → 11.5 | 9.8 → 11.5 | **86 → 100** | 169 → 134 | 50.0 → 33.2 |
+| Filogic 820, one of each beside a call | 11.7 → 11.6 | 9.5 → 10.9 | **79 → 89** | **86 → 105** | 49.5 → 35.7 |
+| Filogic 830, one download | 54.0 → 63.9 | — | 40 → 37 | 86 → 55 | 27.4 → 13.1 |
+| Filogic 830, four downloads | 58.9 → 65.4 | — | 43 → 39 | 93 → 55 | 27.5 → 13.5 |
+| Filogic 830, four downloads beside a call and a UDP stream | 55.4 → 64.8 | — | 40 → 33 | 51 → 42 | 31.2 → 16.0 |
+| Filogic 830, one upload | — | 53.1 → 65.7 | 24 → 29 ? | 29 → 35 | 25.3 → 19.8 |
+| Filogic 830, four uploads | — | 65.5 → 64.8 ? | 31 → 29 | 34 → 35 | 24.9 → 20.8 |
+| Filogic 830, one upload and one download at once | 40.9 → 45.7 | 16.2 → 33.5 | 38 → 32 | 110 → 40 | 28.7 → 14.8 |
+| Filogic 830, four of each at once | 42.1 → 44.6 | 17.8 → 29.7 | 40 → 33 | 105 → 39 | 28.9 → 15.1 |
+| Filogic 830, one of each beside a call | 42.0 → 45.3 | 15.6 → 31.9 | 32 → 30 ? | 40 → 37 | 28.8 → 15.4 |
 
-A star marks the loads that ran with a build of r36 without the window of a download that follows what the processor can
-handle; with it an upload alone has not run on a router. Beside a call the third and fourth
-columns are the way of the call's packets there and back.
+Beside a call the third and fourth columns are the way of the call's packets there and back.
+
+- **A call beside four downloads and a second UDP stream** lost 44 % of its packets on the MT7621 with r35 and none with r36; on the
+  830 it was 12.9 and 0.6 %, on the 820 2.8 and 1.2 %. Beside one upload and one download it lost 12.7 % on the 830 with r35, none with r36.
+- **An upload that begins beside a running download** had its first 5 MB there after 1.7 in place of 6.0 s on the MT7621 and after
+  0.5 in place of 0.7 s on the 830. On the 820 it was 1.1 in place of 1.2 s, no sure difference.
+- **A single download on the Filogic 830 does not stand still.** With a build of r36 that did not have Go's repair of golang/go#82146
+  yet (`openwrt/golang-patches/`, `003`) the garbage collector stopped such a connection now and then, in this run in four of
+  ten downloads of 10 s. With r36 it was none of ten, as with r35. Chance alone gives that in 4 of 100 such runs, but the bursts of
+  interrupts that come with it were gone too.
 
 What is worse than with r35:
 
-- **On the Filogic 820 with an upload and a download at once a small question waits 7 ms longer** (69 against 62). The packets
-  of a call beside them take 5 ms longer (67 against 62), and nine of ten are there and back within 76 in place of 67 ms. Probably
-  fewer of them are lost (1.4 against 3.3 % in the median, fewer in five of six passes). The upload runs at 11.4 in place of
-  9.1 MB/s, so the line is fuller.
-- On the same router an upload that begins beside a running download probably takes 0.1 to 0.3 s longer for its first 2 to 5 MB; over
-  all it is faster (7.2 against 6.2 MB/s).
-- On the Filogic 830 one single download in six was slower than r35's in the same pass (40.7 against 55.2 MB/s). An earlier
-  build showed the same now and then. The cause is Go's garbage collector, which stopped such a connection
-  again and again, up to 1.1 s in a row (golang/go#82146). The program that was measured did not have Go's repair of it yet. The
-  packages of r36 have it (`openwrt/golang-patches/`, `003`); where it was tried: [CHANGELOG](../CHANGELOG.md), **Go**.
+- **On the Filogic 820 some answers come later while uploads and downloads fill the line together.** Beside four of each half of
+  the small questions are answered after 100 in place of 86 ms; nine of ten are answered sooner, after 134 in place of 169. The packets of a
+  call beside one of each need 89 in place of 79 ms, nine of ten 105 in place of 86. The uploads run 18 % faster then, so the line is
+  fuller; compared at the same speed of the upload most of the difference goes away.
+- On the Filogic 830 a small question beside one upload is answered after 29 in place of 24 ms (nine of ten after 35 in place of 29),
+  while the upload runs at 65.7 in place of 53.1 MB/s.
 
 ### The protocols over TCP
 
-28 December 2026, six passes on the MT7621 and seven on each of the others, servers Xray 26.11.9. The build was that of the day before; for
-these protocols its code is the one of r36 but for patch 1058, which does nothing on a router with several processors, and
-for the newer cipher code for 32-bit MIPS (0002).
-Each cell has three pairs: the processor time in ms a MB, the speed in MB/s and the answer to the small question in ms. The figure is
-r35's, and × is what r36 made of it (the median of the quotients within a pass):
+The same runs. Each cell has three figures: the processor time in ms a MB, the speed in MB/s and the answer to the small question in ms. The
+figure is r35's median, and × is what r36 made of it (the middle of the pairs, so it is not the quotient of two medians). The processor
+time of one download is compared at the same speed, because a slow one costs more for a MB; not so for Vision with a site over HTTPS.
 
 | Load | MT7621 | Filogic 820 | Filogic 830 |
 |---|---|---|---|
-| REALITY, one download | 153.4 ×0.66, 9.2 ×0.98, 25 ×1.00 | 38.5 ×0.88, 11.7 ×1.00, 46 ×0.97 | 6.7 ×0.93, 66.2 ×0.96, 24 ×0.98 |
-| REALITY, four downloads | 150.9 ×0.73, 16.6 ×1.18, 35 ×0.85 | 43.2 ×0.95, 11.7 ×1.00, 51 ×1.04 | 10.3 ×1.00, 66.4 ×1.00, 24 ×1.02 |
-| REALITY, one upload | 109.1 ×0.72, 13.5 ×1.05, 25 ×0.99 | 7.0 ×0.94, 11.8 ×1.00, 44 ×0.97 | 3.7 ×0.97, 57.6 ×1.02, 24 ×1.03 |
-| REALITY, four uploads | 119.3 ×0.92, 23.4 ×1.09, 35 ×1.10 | 7.4 ×0.94, 11.8 ×1.00, 43 ×0.99 | 3.8 ×0.98, 66.2 ×1.00, 28 ×1.00 |
-| Vision, one download | 177.4 ×0.55, 6.6 ×1.37, 25 ×1.02 | 40.8 ×0.86, 11.7 ×1.00, 48 ×0.89 | 7.0 ×0.87, 63.8 ×1.01, 24 ×0.96 |
-| Vision, a download of a site over HTTPS | 48.1 ×0.65, 6.7 ×0.96, 24 ×0.98 | 47.6 ×0.64, 11.8 ×1.00, 48 ×0.92 | 2.8 ×0.96, 62.7 ×0.99, 24 ×0.97 |
-| WebSocket, one download | 205.2 ×0.54, 6.1 ×1.11, 25 ×1.00 | 48.8 ×0.84, 11.7 ×1.00, 47 ×1.01 | 9.3 ×0.70, 58.9 ×0.97, 24 ×0.93 |
-| WebSocket, one upload | 124.2 ×0.71, 11.8 ×1.05, 25 ×1.01 | 8.1 ×0.95, 11.7 ×1.00, 43 ×1.04 | 4.5 ×0.97, 49.3 ×1.07, 24 ×1.02 |
-| XHTTP, one download | 288.7 ×0.43, 6.8 ×1.12, 25 ×1.06 | 65.8 ×0.59, 11.7 ×1.00, 47 ×0.99 | 14.1 ×0.59, 64.6 ×1.00, 23 ×1.00 |
-| XHTTP, one upload | 243.7 ×0.64, 8.2 ×1.21, 26 ×1.02 | 36.9 ×0.90, 11.7 ×1.00, 43 ×1.01 | 13.8 ×0.88, 33.5 ×1.48, 23 ×1.00 |
+| REALITY, one download | 156.6 ×0.60, 6.82 ×1.03 ?, 23 ×0.97 | 42.6 ×0.83, 11.7 ×0.98, 62 ×0.96 | 7.0 ×0.88, 59.6 ×0.96 ?, 22 ×1.00 |
+| REALITY, four downloads | 159.0 ×0.71, 13.73 ×1.01, 29 ×0.91 | 43.4 ×0.89, 11.7 ×1.00, 67 ×1.04 | 10.3 ×0.95, 66.1 ×1.00, 27 ×0.99 |
+| REALITY, one upload | 108.2 ×0.68, 13.19 ×1.06, 24 ×1.00 | 6.9 ×0.93, 11.7 ×1.00, 63 ×1.00 | 3.7 ×0.97, 55.1 ×1.19, 25 ×0.99 |
+| REALITY, four uploads | 121.5 ×0.81, 23.00 ×1.06, 32 ×1.01 | 7.3 ×0.95, 11.8 ×1.00, 63 ×1.00 | 3.9 ×0.96, 66.3 ×0.96, 25 ×1.10 ? |
+| Vision, one download | 155.6 ×0.60, 7.88 ×1.01, 23 ×1.06 | 42.0 ×0.81, 11.7 ×1.00, 55 ×1.00 | 7.2 ×0.86, 54.5 ×0.93 ?, 21 ×1.00 |
+| Vision, a download of a site over HTTPS | 54.3 ×0.64, 4.62 ×1.02 ?, 23 ×1.00 | 43.0 ×0.80, 11.7 ×1.00, 56 ×0.93 | 3.0 ×1.00 ?, 53.0 ×1.03, 22 ×1.00 |
+| WebSocket, one download | 202.0 ×0.51, 5.86 ×1.10, 23 ×1.00 | 52.4 ×0.85, 11.7 ×0.99 ?, 54 ×1.00 | 9.4 ×0.72, 43.5 ×0.99 ?, 22 ×1.00 |
+| WebSocket, one upload | 124.0 ×0.70, 11.61 ×1.06, 23 ×0.98 | 7.9 ×0.97, 11.7 ×1.00, 64 ×1.02 ? | 4.4 ×0.98, 47.6 ×1.06 ?, 22 ×1.06 |
+| XHTTP, one download | 281.5 ×0.44, 6.23 ×1.33, 24 ×0.98 | 66.0 ×0.61, 11.5 ×1.04, 60 ×1.04 ? | 15.3 ×0.56, 46.1 ×1.17, 23 ×1.03 |
+| XHTTP, one upload | 233.7 ×0.61, 8.47 ×1.24, 25 ×0.97 | 29.4 ×0.91, 11.7 ×0.94 ?, 69 ×0.90 ? | 12.5 ×0.84, 44.2 ×1.04, 21 ×0.99 |
 
-- **What costs less:** a router whose processor is the limit has the most of it. Where the line is the limit (the 820), the same speed
-  takes 5 to 41 % less of the processor. On the 830 four REALITY downloads and plain uploads cost what they did.
-- **The speed of one TCP connection** scattered by a factor of up to two or three from pass to pass on the lines of the MT7621 and the
-  830. Only three gains held in every pass: XHTTP uploads on the MT7621 (×1.21) and the 830 (×1.48), and four REALITY uploads
-  on the MT7621 (×1.09).
-- **What is worse:** beside an XHTTP download on the MT7621 a small question takes 27 in place of 25 ms (in all six passes), and
-  beside four REALITY uploads there it leans the same way (38 against 35 ms in the median, five passes of six). One REALITY download
-  on the 830 leaned to be slower here (×0.96); in twelve more pairs on 29 December it was as fast as r35.
+- **What costs less:** a router whose processor is the limit has the most of it, 19 to 56 % on the MT7621. On the 820, where the line is the
+  limit, it is 3 to 39 %. On the 830 one download takes 12 to 44 % less, but for Vision with a site over HTTPS, which costs what
+  it did; four REALITY downloads take 5 % less, and uploads 2 to 4 %, over XHTTP 16 %.
+- **The speed of one download over TCP** scattered so much on the MT7621 and the 830 that neither a gain nor a loss is shown. The uploads
+  on the MT7621 are faster: ×1.24 over XHTTP, ×1.06 over REALITY and WebSocket.
+- **What is worse:** an XHTTP upload that begins right behind a full download, on a way of 55 to 90 ms there and back, gets going about 0.7 s
+  later than with r35; after a pause of one second it gets going about 0.7 s sooner. That was measured on an ARM64 server, with a line of
+  100 Mbit/s and ways of drawn length (40 and 20 pairs); at 20 and 40 ms no difference was shown. In the runs on the routers the XHTTP
+  upload always begins right behind a download: on the 820 it ran at 10.9 in place of 11.7 MB/s in the median, but the pairs do
+  not decide it.
+- On the MT7621 a small question beside a Vision download is answered after 24 in place of 23 ms, nine of ten after 28 in place of 26.
+
+### How far this can be trusted
+
+- The 820 and the 830 have one hour of one day each. Another hour can look different.
+- Two runs on the same routers on 28 and 29 December, with earlier builds of r36, agree in the main. The largest difference: on the 830 an
+  XHTTP upload gained about a half then and one Hysteria2 upload gained no speed, so these two rows are the least certain.
 
 ### Not in these figures
 
 - `io_mode` `off`, `batch` and `loop` of r36 beside r35 on a router; TUIC; Trojan; Shadowsocks.
 - A router with one processor. In an emulated one (MIPS 24Kc) a small question beside a REALITY or XHTTP transfer comes back sooner
   than with r35, but not in every case ([PATCHES.md](PATCHES.md), 1058).
+- The Filogic 830 on a line of more than 500 Mbit/s.
 - Real use over days, and traffic of devices through `tproxy`.
 
 ## How the two comparisons on servers were measured

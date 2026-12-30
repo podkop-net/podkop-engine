@@ -57,7 +57,7 @@ Who uses it:
   memory, the relayed connections idle longest are closed.
 - **Less work for a small router** (r36). Downloads over TLS, WebSocket and XHTTP reach the device in fewer, larger
   writes. The option `io_mode` of a hysteria2 outbound (off by default, on in podkop-exp) lets one goroutine do the work of
-  five: an MT7621 downloaded at 8.1 in place of 3.9 MB/s, but on a Filogic 820 small questions beside a
+  five: an MT7621 downloaded at 8.2 in place of 3.9 MB/s, but on a Filogic 820 small questions beside a
   busy line in both directions wait a little longer ([figures](docs/BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026)).
 - **Sniffers:** BitTorrent is recognized by uTP and the DHT, and a WireGuard tunnel is no longer
   taken for BitTorrent. A crafted packet cannot crash sing-box: a sniffer that fails ends only its

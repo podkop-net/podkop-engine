@@ -237,7 +237,8 @@ a newer one since r36: 1039.
   64 bytes about 15 %. On an MT7621 (1004Kc, the rotate form, 30 December 2026) the cipher alone is 8.6 % faster with
   memory that is not aligned, the usual case in the engine (2 to 12 % in twelve cells: `Seal` and `Open`, 1,290 to 16,385
   bytes, one thread and four), and 11.4 % with aligned memory; 40,000 random cases gave the bytes of the generic code. By
-  calculation that is about 1 to 3 % of the engine's processor time; no transfer has been measured with it. More tests come
+  calculation that is about 1 to 3 % of the engine's processor time; the transfers of r36 in
+  [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026) have it, its own share was not measured. More tests come
   with it: every length up to 1,100 bytes at each offset, Poly1305 against `math/big`, the end of the counter, and `Seal`
   and `Open` against the generic ones.
 - What gains: what uTLS (REALITY, TLS with a fingerprint) and quic-go (Hysteria2, TUIC, XHTTP over
@@ -2182,7 +2183,7 @@ router and the day.
   every ten seconds, in which BBR looks at the path, is left out when it has just seen the path. An upload keeps less of a queue
   in front of the line: on an emulated line of 100 Mbit/s with 30 ms half of the answers to a small question beside an
   upload came after 33 ms with this and after 52 without it (r35: 41); on a Filogic 820 router with its port at 100
-  Mbit/s after 35 ms (r35: 52). Both with `io_mode` `one`. Of upstream's repair of BBR in 1.14.12 the copy has the product of
+  Mbit/s after 61 ms (r35: 97). Both with `io_mode` `one`. Of upstream's repair of BBR in 1.14.12 the copy has the product of
   a speed and a time that no longer overflows. It keeps bursts of 2 ms where upstream now allows 4: its own pacer already makes
   up for a turn that was busy with received packets, by up to 16 ms, and that was measured on three routers.
   What is worse than in r35, in a model of the line: if the line becomes four times slower right after a row of small uploads,
@@ -2313,9 +2314,9 @@ router and the day.
   seals and sends while one cannot keep up with an upload, as long as that is faster; and if the processor is the limit
   of a download, the server is asked for no more than can be handled, so that a small answer does not wait behind it in
   the socket.
-- With `one` against r35 on three routers (29 December 2026): an MT7621 downloads at 8.1 in place of 3.9 MB/s, a Filogic 830
-  takes 13 in place of 27 ms of the processor a MB; on a Filogic 820 with a line of 100 Mbit/s a small question beside an
-  upload and a download at once is answered after 69 in place of 62 ms. All the figures, the worse ones too, are in
+- With `one` against r35 on three routers (30 December 2026): an MT7621 downloads at 8.2 in place of 3.9 MB/s, a Filogic 830
+  takes 13 in place of 27 ms of the processor a MB; on a Filogic 820 with a line of 100 Mbit/s half of the small questions beside
+  four uploads and four downloads at once are answered after 100 in place of 86 ms. All the figures, the worse ones too, are in
   [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
 - Linux only. A realm, `obfs` with a `max_packet_size` above 1452 and a server reached through another outbound (`detour`)
   keep the way of `off`. An unknown word is an error. A link does not set it (0307): it is about this device, not
@@ -2364,6 +2365,11 @@ router and the day.
 - An ARM64 machine: 7.0 ms of the processor for 10^6 bytes in place of 9.5 (plain REALITY 4.5), with eight at once 4.7 in
   place of 5.5.
 - When the connection below cannot wait for data without a buffer, the data goes through the client as before.
+- **What is worse:** an upload that begins right behind a full download gets going later than with r35 when the server is far away: by
+  0.7 s (0.25 to 1.11, 40 pairs, 55 to 90 ms there and back, a line of 100 Mbit/s, an ARM64 server as the client). After a pause of one
+  second it gets going 0.7 s sooner (0.41 to 0.91, 20 pairs). At 20 and 40 ms no difference was shown. To tell the server more often is no
+  cure: with a frame for each read, as in r35, an upload after a pause is 0.5 to 0.8 s later than now, with one for each 64 KiB it is
+  later in both cases.
 
 #### 1057 xhttp: the data of a packet-up request is gathered in pieces
 `xhttp-upload-pieces` · since r36 · [patch](../patches/v1.14/1057-xhttp-the-data-of-a-packet-up-request-is-gathered-in.patch)
