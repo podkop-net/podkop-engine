@@ -2,7 +2,7 @@
 
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
 nothing else. The 1.14 line is `v1.14.12` plus the 126 patches of `patches/v1.14`: the commit
-`6bd278fb369e18cad97680f4e1b0670d9108db0b` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
+`e01bbc4d12e0e84a89e486af01033bfa1334aa63` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
 `versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
@@ -95,7 +95,8 @@ and is named under **embedding:** in the changelog entry of the release.
 - r35: `test/go.mod`, the module of the end-to-end tests, has the same `replace` lines: without them the
   tests of naive, hysteria2 and tuic do not compile. `go mod tidy` in `test/` writes the rest of it.
 
-The versions below are those that this patch names, the ones of r35. Since r36 four of the copies have a newer one: 1039.
+The versions below are those that this patch names: the ones of r35, and for x/crypto the one of r36. Four other copies have
+a newer one since r36: 1039.
 
 **sing-vmess** (since r9)
 - `replace github.com/sagernet/sing-vmess => github.com/FiyeroT/sing-vmess v0.2.9-pdk.5`: under
@@ -201,8 +202,8 @@ The versions below are those that this patch names, the ones of r35. Since r36 f
   Go takes only `v0` and `v1` for a module without a major version in its path.
 
 **x/crypto** (since r34, 32-bit MIPS)
-- `replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.3`: golang.org/x/crypto
-  v0.57.0 with five commits that change only mips and mipsle with the gc compiler and without
+- `replace golang.org/x/crypto => github.com/podkop-net/crypto v0.57.0-pdk.4` (r34 and r35: `pdk.3`): golang.org/x/crypto
+  v0.57.0 with eight commits that change only mips and mipsle with the gc compiler and without
   `purego` (branch `pdk-v0.57.0` of podkop-net/crypto); every other target builds v0.57.0 as it is.
   The requirement of x/crypto goes from v0.55.0 to v0.57.0, the version the copy is of; `go mod
   tidy` takes with it x/term v0.46.0, x/text v0.42.0, x/mod v0.41.0, x/sync v0.23.0 and x/tools
@@ -217,7 +218,7 @@ The versions below are those that this patch names, the ones of r35. Since r36 f
   OR, which is what `RotateLeft32` compiles to there; the arithmetic is the same. On an MT7621:
   ChaCha20 alone 10.1 → 24.4 MB/s.
 - On mipsle, the assembly of Go CL 585755 for both (ChaCha20 from Linux's chacha-core.S, Poly1305
-  from WireGuard's poly1305-mips.S). ChaCha20 has two forms, one with the rotate instruction of
+  from WireGuard's poly1305-mips.S; in r36 both are newer, see below). ChaCha20 has two forms, one with the rotate instruction of
   MIPS32 release 2 and one without, chosen once from the `isa` line of `/proc/cpuinfo`: the rotate
   form only for release 2 or later, because an emulated 4Kc decodes ROTR as a shift and gives a
   wrong key stream without a fault, so the CPU's own word decides. `XCRYPTO_CHACHA20_MIPS=r1` or
@@ -226,7 +227,19 @@ The versions below are those that this patch names, the ones of r35. Since r36 f
   (x/crypto has no logger). On an MT7621 (1004Kc, the rotate form): the AEAD seals 13.4 MB/s with
   the Go code above and 35.1 MB/s with the assembly, Poly1305 alone 31.8 → 144.5 MB/s. Big-endian
   MIPS keeps the Go code. `NOTICE.mipsle` carries the MIT text under which the copy takes the two
-  assembly files ("GPL-2.0 OR MIT").
+  assembly files ("GPL-2.0 OR MIT"; Poly1305 since `pdk.4` under BSD-3-Clause, whose text is there too).
+- r36, `pdk.4`, on mipsle: the same bytes in fewer instructions. Poly1305 is the block function of the Linux kernel of
+  today (`poly1305-mips.pl`, v6.12) in place of WireGuard's older one. ChaCha20 loads and stores whole words when both
+  sides are aligned, no instruction uses a word that the one before it has loaded, and the part of the first round that
+  does not depend on the counter is made once for a packet. `Seal` and `Open` put what is shorter than a block together in
+  whole blocks. Counted under qemu-user (24Kc, the rotate form), a `Seal` of 1,290 bytes takes 7.0 % fewer instructions
+  when the memory is not aligned to a word and 8.8 % fewer when it is; one of 16,385 bytes 5.0 and 7.2 % fewer, one of
+  64 bytes about 15 %. On an MT7621 (1004Kc, the rotate form, 30 December 2026) the cipher alone is 8.6 % faster with
+  memory that is not aligned, the usual case in the engine (2 to 12 % in twelve cells: `Seal` and `Open`, 1,290 to 16,385
+  bytes, one thread and four), and 11.4 % with aligned memory; 40,000 random cases gave the bytes of the generic code. By
+  calculation that is about 1 to 3 % of the engine's processor time; no transfer has been measured with it. More tests come
+  with it: every length up to 1,100 bytes at each offset, Poly1305 against `math/big`, the end of the counter, and `Seal`
+  and `Open` against the generic ones.
 - What gains: what uTLS (REALITY, TLS with a fingerprint) and quic-go (Hysteria2, TUIC, XHTTP over
   HTTP/3) encrypt with ChaCha20-Poly1305 on such a CPU. With the REALITY order of 0904 an MT7621
   router downloaded through VLESS REALITY 71–95 % faster at 53–63 % less engine CPU a GB than with
@@ -2461,7 +2474,7 @@ since r1 · [patch](../patches/v1.12/0002-utls-firefox-Firefox-148-safari-Safari
 | Feature | Patches | Summary |
 |---|---|---|
 | `build-slim` | 0001 | `podkop_slim` and `podkop_full` sets of protocols |
-| `gomod` | 0002, 1039 | the copies of sing-vmess, quic-go, sing-quic, uTLS, cronet-go (r35) and x/crypto; four of them in new versions (r36) |
+| `gomod` | 0002, 1039 | the copies of sing-vmess, quic-go, sing-quic, uTLS, cronet-go (r35) and x/crypto; all but cronet-go in new versions (r36) |
 | `backport-certificate-sha256` | 0102 | `certificate_sha256` and `client_certificate_sha256` of sing-box 1.15 |
 | `dns-udp` | 0201, 0301 | a UDP socket per DNS query, resent at 1 s and 3 s |
 | `dns-nat` | 0202, 0302 | DNS of NAT sessions answered by a handler |

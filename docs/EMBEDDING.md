@@ -8,7 +8,7 @@ podkop-engine is also a Go library. [podkop-experimental](https://github.com/pod
 `sdk/check-engine.sh` refuses any other commit).
 
 This page is the contract between the engine and such a program: everything it relies on beyond
-upstream sing-box, as of r36 (not released yet; fork `6bd278fb369e`). The API of upstream sing-box (`box.New`,
+upstream sing-box, as of r36 (not released yet; fork `e01bbc4d12e0`). The API of upstream sing-box (`box.New`,
 `adapter`, `option`, the registries, the Clash API as upstream has it) is upstream's contract and is
 not repeated here. The options of a configuration are described in [FEATURES.md](FEATURES.md), the
 patches in [PATCHES.md](PATCHES.md).
@@ -354,7 +354,7 @@ inbound connection`).
 
 The package sets `constant.Version` to `<sing-box version>-pdk-r<N>` (`1.14.12-pdk-r36`); podkop-exp
 sets it with its ldflags to `<sing-box version>-pdk-<12 hex digits of the fork commit>`
-(`1.14.12-pdk-6bd278fb369e`) and reads both up to `-pdk-`.
+(`1.14.12-pdk-e01bbc4d12e0`) and reads both up to `-pdk-`.
 
 ## Clash API
 
@@ -398,10 +398,11 @@ What podkop-exp copies by hand from the package (`openwrt/podkop-engine/Makefile
   the modules `cronet-go/all` and `cronet-go/lib/…` stay upstream's; since r34 also uTLS,
   `github.com/metacubex/utls =>
   github.com/podkop-net/utls v1.9.0-alpha.1-pdk.3` (0002, this version since r36: 1039), and x/crypto, `golang.org/x/crypto =>
-  github.com/podkop-net/crypto v0.57.0-pdk.3` (0002)): a replace counts only in the main module, so
+  github.com/podkop-net/crypto v0.57.0-pdk.4` (0002, this version since r36)): a replace counts only in the main module, so
   the program repeats each one; podkop-exp's `sdk/check-engine.sh` compares them with the fork's.
   With the line of r35 for quic-go (`pdk.3`), sing-quic (`pdk.6`) or uTLS (`pdk.2`) the program does not build with r36; with that of
-  sing-vmess (`v0.2.9-pdk.5`) it builds and keeps the two faults of Vision (1039).
+  sing-vmess (`v0.2.9-pdk.5`) it builds and keeps the two faults of Vision (1039), and with that of x/crypto
+  (`v0.57.0-pdk.3`) it builds and has the older cipher code on 32-bit little-endian MIPS.
   With the sing-vmess line of r34 (`v0.2.9-pdk.4`) the padding of Vision and of VMess is old memory of the
   program, sent to the server (changelog of r35).
   Without the uTLS line the program builds stock uTLS, whose `firefox` fails against a server that

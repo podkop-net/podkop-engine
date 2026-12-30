@@ -53,7 +53,8 @@
    [podkop-net/utls](https://github.com/podkop-net/utls),
    [podkop-net/crypto](https://github.com/podkop-net/crypto) и
    [podkop-net/cronet-go](https://github.com/podkop-net/cronet-go): директивы `replace` в `go.mod`,
-   патч 0002; новые версии четырёх копий в r36 — отдельный патч 1039, он стоит перед патчами, которым они нужны.
+   патч 0002; новые версии четырёх копий в r36 — отдельный патч 1039, он стоит перед патчами, которым они нужны
+   (новая версия x/crypto в r36 — в самом 0002).
    Исправление в библиотеке — это коммит в ветке форка (ветка названа по версии sing-box,
    для которой сделан тег: sing-vmess — `pdk-1.14.11`, с r35; quic-go — `pdk-1.14.7`, с r31; sing-quic — `pdk-1.14.12`, с r36;
    uTLS — `pdk-1.14.9`, с r34; x/crypto — по своей версии, `pdk-v0.57.0`, с r34),
