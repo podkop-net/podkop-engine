@@ -3,7 +3,7 @@
 podkop-engine is upstream sing-box at a release tag plus the patches in `patches/v<line>/`, and
 nothing else. The 1.14 line is `v1.14.12` plus the 126 patches of `patches/v1.14`: the commit
 `e01bbc4d12e0e84a89e486af01033bfa1334aa63` of podkop-net/sing-box (`SB_1_14_FORK_COMMIT` in
-`versions.env`; r36, not released yet). podkop-experimental pins the commit of a release in its
+`versions.env`; r36). podkop-experimental pins the commit of a release in its
 `go.mod`. `scripts/check-fork.sh [-C <sing-box clone>]` applies the patches to the tag in a
 scratch index and compares the tree with that commit (CI runs it before every build). The 1.12
 line is `v1.12.25` plus 2 patches, with no fork commit. By hand, in a clone of SagerNet/sing-box:
@@ -2418,8 +2418,9 @@ router and the day.
   With one slowed ARM64 processor a REALITY download is 2 to 8 % slower than without this patch (still about twice as fast as
   with r35) and an XHTTP upload 6 %, REALITY uploads are 3 to 17 % faster. On one slowed x86
   processor, with an earlier form of this patch, half of the answers beside one REALITY upload came about 2 ms later than with r35
-  (×1.22, in four of four rounds) and nine of ten sooner; at the full speed of that processor they were not later. No router with
-  one processor has run it.
+  (×1.22, in four of four rounds) and nine of ten sooner; at the full speed of that processor they were not later. On one
+  fast x86-64 processor with a line of 100 Mbit/s a REALITY upload takes 14 % more processor time a MB than with r35, at the same
+  speed, and without this patch as much as with r35 (12 rounds). No router with one processor has run it.
 
 #### 1059 route: an upload that the peer stopped does not end the download
 `stopped-upload` · since r36 · [patch](../patches/v1.14/1059-route-an-upload-that-the-peer-stopped-does-not-end-t.patch)
