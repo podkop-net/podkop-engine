@@ -206,9 +206,10 @@ moves an upload beside a download at 33.5 in place of 16.2 MB/s and answers nine
 110 ms; a Filogic 820 with a line of 100 Mbit/s spends 14 % less of its processor on a download. **On that router some answers come
 later while uploads and downloads fill the line together:** beside four of each half of the small questions are answered after 100 in
 place of 86 ms, and a call's packets beside one of each need 89 in place of 79 ms. On a line whose provider throws away everything above a
-limit far below the speed of the port, an upload can send several times too much, in r35 just as often. While it does, nine of ten small
-questions are answered after 64 to 73 in place of 35 to 37 ms with `one`, more rarely with `loop`; `batch` and `off` do not have this (seen
-on one line of 100 Mbit/s, with a client with one processor, and on none of the three routers). All the figures and what else is worse: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
+limit far below the speed of the port, an upload can send several times too much, in r35 at least as often. While it does, half of the
+small questions are answered as soon as with r35, but with `one` nine of ten only within 64 to 73 in place of 35 to 37 ms; with `loop` this
+is rarer, and `batch` and `off` do not have it (seen on one line of 100 Mbit/s, with a client with one processor, and on none of the three
+routers). All the figures of the three routers and what else is worse there: [BENCHMARKS.md](BENCHMARKS.md#r36-against-r35-on-three-routers-december-2026).
 
 - The data of a connection is the same in every mode. Above `off` a packet may leave up to 2.5 ms later, together with the next ones.
 - It works on Linux, with port hopping (`server_ports`) and `obfs` too. It has no effect with `realm`, with a `max_packet_size` of `obfs`
